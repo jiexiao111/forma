@@ -1,0 +1,12 @@
+#!/bin/sh
+# Some macOS Git clients do not inherit the interactive shell's PATH.
+if command -v node >/dev/null 2>&1; then
+  exec node scripts/check-docs.mjs --staged
+fi
+for runtime in "/Applications/ChatGPT.app/Contents/Resources/node" "/Applications/Codex.app/Contents/Resources/node"; do
+  if [ -x "$runtime" ]; then
+    exec "$runtime" scripts/check-docs.mjs --staged
+  fi
+done
+echo 'Forma 文档检查需要 Node.js 22 或更高版本。' >&2
+exit 1

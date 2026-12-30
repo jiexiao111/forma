@@ -1,0 +1,7 @@
+{
+  "name": "forma-ui-tests",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test workbench.mjs reader.mjs" },
+  "devDependencies": { "jsdom": "26.1.0" }
+}

@@ -1,0 +1,563 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { mkdtempSync, realpathSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, unlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Workbench } from '../service/workbench.mjs'
+import { serve } from '../service/http.mjs'
+import { bind, decideFolder } from './folder-actions.mjs'
+
+async function setup(t) {
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'forma-recent-')))
+  const home=join(root,'profile'), events=[], created=[], checked=[]
+  const bridge={
+    async rebind(request,commit){ commit() },
+    async create(){ const id=randomUUID(); created.push(id); return id },
+    async checkOrdinary(id){ checked.push(id) },
+    async ordinaryProject(){ return undefined },
+    async verify({threadId}){ assert(created.includes(threadId)); checked.push(threadId) },
+    async read(){return {turns:[],busy:false}},
+    async close(){}
+  }
+  let app,server
+  const stop=async()=>{
+    if (server) await new Promise(resolve=>{ server.close(resolve); server.closeAllConnections() })
+    await app?.close()
+  }
+  async function restart() {
+    await stop()
+    app=new Workbench({home,bridge,notify:event=>events.push(event)})
+    server=await serve(app)
+    server.maxRequestsPerSocket=1
+    return app
+  }
+  t.after(async()=>{await stop();rmSync(root,{recursive:true,force:true})})
+  return {app:await restart(),root,restart,events,created,checked}
+}
+async function draft(app) {
+  await app.command({action:'newDraft'})
+  return app.current
+}
+async function folders(app,v=app.current) {
+  return (await app.request(v,'folders',{documentId:v.doc.id})).folders
+}
+const select=(app,v,item)=>app.request(v,'switchfolder',{documentId:v.doc.id,folderKey:item.key})
+const pick=(app,v,path)=>app.command({action:'bindFolder',docId:v.task.id,path})
+const post=(url,route,body)=>fetch(url+route,{method:'POST',headers:{
+  Origin:new URL(url).origin,'Content-Type':'application/json'},body:JSON.stringify(body)})
+
+test('a recent task restores its nested file without adding a separate task or chat',async t=>{
+  const {app,created,restart}=await setup(t)
+  const original=await draft(app)
+  const folder=original.workspace.folder
+  mkdirSync(join(folder,'项目'))
+  writeFileSync(join(folder,'项目',original.doc.name),'项目正文')
+  const listing=await (await post(original.url,'documents',{documentId:original.doc.id})).json()
+  const child=await (await post(original.url,'select',{documentId:original.doc.id,
+    name:original.doc.name,directoryKey:listing.directories[0].key})).json()
+  assert.equal(child.directory,'项目')
+  const second=await draft(app)
+  const next=await restart()
+  const other=next.resolveView(second.key)
+  const menu=await folders(next,other)
+  assert.equal(menu.length,2)
+  await select(next,other,menu.find(row=>row.name===original.workspace.name))
+  assert.equal(next.current.workspace.folder,folder)
+  assert.equal(next.current.doc.id,child.id)
+  assert.equal(next.state(next.current).text,'项目正文')
+  assert.equal(next.current.task.data.current,original.task.data.current)
+  assert.equal(created.length,2)
+})
+
+test('cancel leaves an empty destination untouched and the original chat and document active',async t=>{
+  const {app,root,events,created}=await setup(t)
+  const source=await draft(app), folder=join(root,'新项目')
+  mkdirSync(folder)
+  const old=source.workspace.folder, id=source.doc.id, chat=source.task.data.current
+  const {confirmation}=await pick(app,source,folder)
+  assert.equal(confirmation.from,source.workspace.name)
+  assert.equal(confirmation.to,'新项目')
+  assert.deepEqual(readdirSync(folder),[])
+  assert.equal(source.workspace.folder,old)
+  await decideFolder(app,confirmation,'cancel')
+  await assert.rejects(decideFolder(app,confirmation,'rebind'),{status:409})
+  assert.deepEqual(readdirSync(folder),[])
+  assert.equal(app.current,source)
+  assert.equal(source.task.data.current,chat)
+  assert.equal(source.doc.id,id)
+  assert.equal(created.length,1)
+  assert.equal(events.length,0)
+  assert.equal(app.library.folderOwners().has(folder),false)
+})
+
+test('new chat opens only the destination, keeping the original ordinary chat, document and materials',async t=>{
+  const {app,root,events,created,restart}=await setup(t)
+  const original=randomUUID()
+  await app.fromThread({action:'open',threadId:original})
+  const source=app.current, old=source.workspace.folder
+  await app.request(source,'create',{documentId:source.doc.id,name:'原稿'})
+  const id=source.doc.id
+  mkdirSync(join(old,'assets'))
+  writeFileSync(join(old,'assets','素材.txt'),'原素材')
+  const folder=join(root,'新项目')
+  mkdirSync(folder)
+  writeFileSync(join(folder,'提纲.md'),'新项目提纲')
+  const {confirmation}=await pick(app,source,folder)
+  assert.equal(created.length,0)
+  await decideFolder(app,confirmation,'new')
+  const target=app.current
+  assert.equal(created.length,1)
+  assert.equal(new URL(events.at(-1).url).pathname,'/'+created[0])
+  assert.equal(events.at(-1).browserUrl,target.url)
+  assert.notEqual(target.url,source.url)
+  assert.equal(target.workspace.folder,folder)
+  assert.equal(target.workspace.bound,true)
+  assert.equal(target.doc.name,'提纲.md')
+  assert.equal(app.state(target).text,'新项目提纲')
+  assert.equal(source.workspace.folder,old)
+  assert.equal(source.task.data.current,original)
+  assert.equal(source.doc.id,id)
+  assert.equal(app.list().drafts.length,1)
+  assert.deepEqual(readdirSync(folder),['提纲.md'])
+  assert.equal(readFileSync(join(old,'assets','素材.txt'),'utf8'),'原素材')
+  const next=await restart()
+  await next.fromThread({action:'open',threadId:original})
+  assert.equal(next.current.doc.id,id)
+  assert.equal(next.current.workspace.folder,old)
+  await pick(next,next.current,folder)
+  assert.equal(next.current.task.data.current,created[0])
+  assert.equal(next.current.doc.id,target.doc.id)
+  assert.equal(created.length,1)
+})
+
+test('only an explicit rebind moves the active chat and creates a document when necessary',async t=>{
+  const {app,root,created,events}=await setup(t)
+  const source=await draft(app), old=source.workspace.folder, original=source.doc.path
+  const folder=join(root,'新项目')
+  mkdirSync(folder)
+  const {confirmation}=await pick(app,source,folder)
+  await decideFolder(app,confirmation,'rebind')
+  assert.equal(app.current,source)
+  assert.equal(source.task.data.current,created[0])
+  assert.equal(created.length,1)
+  assert.equal(events.length,0)
+  assert.equal(source.workspace.folder,folder)
+  assert.deepEqual(readdirSync(folder),['未命名.md'])
+  assert.equal(readFileSync(original,'utf8'),'')
+  assert.equal(app.library.folderOwners().has(old),false)
+  assert.equal(app.library.folderOwners().get(folder).id,source.task.id)
+})
+
+test('a stale confirmation cannot move another document or create a chat',async t=>{
+  const {app,root,created}=await setup(t)
+  const source=await draft(app), old=source.workspace.folder, folder=join(root,'新项目')
+  mkdirSync(folder)
+  const {confirmation}=await pick(app,source,folder)
+  await app.request(source,'create',{documentId:source.doc.id,name:'另一篇'})
+  await assert.rejects(decideFolder(app,confirmation,'new'),{status:409})
+  assert.equal(source.workspace.folder,old)
+  assert.deepEqual(readdirSync(folder),[])
+  assert.equal(created.length,1)
+})
+
+test('a failed new chat never falls back to moving the current chat',async t=>{
+  const {app,root,events,created}=await setup(t)
+  const source=await draft(app), old=source.workspace.folder, folder=join(root,'新项目')
+  mkdirSync(folder)
+  writeFileSync(join(folder,'文档.md'),'保留')
+  const {confirmation}=await pick(app,source,folder)
+  app.bridge.create=async()=>{throw Error('Codex 不可用')}
+  await assert.rejects(decideFolder(app,confirmation,'new'),{status:503})
+  assert.equal(app.current,source)
+  assert.equal(source.workspace.folder,old)
+  assert.equal(source.task.data.current,created[0])
+  assert.equal(readFileSync(join(folder,'文档.md'),'utf8'),'保留')
+  assert.equal(events.length,0)
+  assert((await pick(app,source,folder)).confirmation)
+})
+
+test('picking a folder from a single-file chat with no prior folder binding requires no decision',async t=>{
+  const {app,root,created}=await setup(t)
+  const path=join(root,'单篇.md'), folder=join(root,'项目')
+  writeFileSync(path,'')
+  mkdirSync(folder)
+  await app.command({action:'open',path})
+  const source=app.current
+  assert.equal(source.workspace.bound,false)
+  assert.equal((await pick(app,source,folder)).confirmation,undefined)
+  assert.equal(source.workspace.folder,folder)
+  assert.equal(source.task.data.current,created[0])
+  assert.equal(created.length,1)
+})
+
+test('the workbench header resolves the current project before the folder menu opens',async t=>{
+  const {app,root}=await setup(t)
+  const project=join(root,'02_forma_artifacts'), folder=join(project,'草稿箱','面试')
+  mkdirSync(folder,{recursive:true})
+  const view=await draft(app)
+  assert.equal(app.state(view).folderParent,'本机草稿箱')
+  let calls=0
+  app.bridge.projects=async()=>{ calls++;return [{id:'p',name:'成果',path:project}] }
+  await bind(app,folder)
+  const before=calls
+  const state=await (await fetch(view.url+'state')).json()
+  assert.equal(state.folderParent,'02_forma_artifacts/草稿箱')
+  assert.equal(state.folder,'面试')
+  assert(!JSON.stringify(state).includes(root))
+  assert.equal(app.state(view).folderParent,state.folderParent)
+  assert.equal(calls,before)
+  assert.equal((await folders(app)).find(f=>f.current).parent,state.folderParent)
+})
+
+test('task labels start at the closest real Codex root, including secondary roots and aliases',async t=>{
+  const {app,root,events}=await setup(t)
+  const outer=join(root,'外层'), project=join(outer,'01_forma'), alias=join(root,'别名')
+  for (const dir of [project,join(project,'草稿箱','面试'),join(outer,'01_forma_copy','面试')]) {
+    mkdirSync(dir,{recursive:true})
+    await draft(app)
+    await bind(app,dir)
+  }
+  symlinkSync(project,alias)
+  const local=await draft(app)
+  let calls=0
+  app.bridge.projects=async options=>{
+    calls++
+    return options?.allRoots ? [{id:'a',path:outer},{id:'b',name:'自定义标题',path:alias}] : []
+  }
+  const before=events.length
+  const menu=await folders(app)
+  assert.deepEqual(menu.map(f=>[f.parent,f.name]),[
+    ['本机草稿箱',local.workspace.name],['外层/01_forma_copy','面试'],
+    ['01_forma/草稿箱','面试'],[undefined,'01_forma']
+  ])
+  assert(!JSON.stringify(menu).includes(root))
+  assert.deepEqual(await folders(app),menu)
+  assert.equal(calls,1)
+  assert.equal(events.length,before)
+  assert.equal(app.current,local)
+})
+
+test('unavailable Codex preserves usable parent labels without exposing absolute paths',async t=>{
+  const {app,root}=await setup(t)
+  const dir=join(root,'工作资料','评审')
+  mkdirSync(dir,{recursive:true})
+  await draft(app)
+  await bind(app,dir)
+  await draft(app)
+  app.bridge.projects=async()=>{throw Error('离线')}
+  const menu=await folders(app)
+  assert.equal(menu[1].parent,'工作资料')
+  assert(!JSON.stringify(menu).includes(root))
+  await select(app,app.current,menu[1])
+  assert.equal(app.current.workspace.folder,dir)
+})
+
+test('only five distinct, explicitly opened folders appear, including drafts and excluding loose files',async t=>{
+  const {app,root,restart}=await setup(t)
+  const views=[]
+  for(let i=0;i<7;i++) views.push(await draft(app))
+  const current=views[6], original=views[0]
+  const expected=views.slice(-5).reverse().map(v=>v.workspace.name)
+  const items=await folders(app)
+  assert.deepEqual(items.map(item=>item.name),expected)
+  assert.equal(items.filter(item=>item.current).length,1)
+  assert.equal(items[0].current,true)
+  app.visible(original)
+  app.state(original)
+  const path=join(root,'单独打开.md')
+  writeFileSync(path,'')
+  await app.command({action:'open',path})
+  assert.equal(app.current.workspace.bound,false)
+  assert.deepEqual((await folders(app)).map(item=>item.name),expected)
+  const next=await restart()
+  const source=next.resolveView(current.key)
+  next.visible(next.resolveView(original.key))
+  assert.deepEqual(await folders(next,source),items)
+})
+
+test('a recent selection launches the preferred chat and its own last document, preserving the original view',async t=>{
+  const {app,root,restart,events,created,checked}=await setup(t)
+  const shared=join(root,'论文')
+  mkdirSync(shared)
+  writeFileSync(join(shared,'A.md'),'第一篇')
+  writeFileSync(join(shared,'B.md'),'第二篇')
+  const first=await draft(app)
+  await bind(app,shared)
+  const ordinary=randomUUID()
+  await app.fromThread({action:'open',threadId:ordinary})
+  const target=app.current
+  // Simulate the second binding left by an older version of the picker.
+  target.workspace.bind(shared)
+  target.workspace.recordOpen(++app.openOrder)
+  await app.request(target,'select',{name:'B.md',documentId:target.doc.id})
+  const source=await draft(app)
+  const next=await restart()
+  const payload={documentId:source.doc.id}
+  const menu=await (await post(source.url,'folders',payload)).json()
+  assert(!JSON.stringify(menu).includes(root))
+  assert(!JSON.stringify(menu).includes(ordinary))
+  assert(!JSON.stringify(menu).includes(target.key))
+  assert.equal(menu.folders.filter(f=>f.name==='论文').length,1)
+  const folderKey=menu.folders.find(f=>f.name==='论文').key
+  const result=await post(source.url,'switchfolder',{...payload,folderKey})
+  assert.deepEqual(await result.json(),{ok:true})
+  const event=events.at(-1)
+  assert.equal(event.event,'openWorkbench')
+  assert.equal(new URL(event.url).pathname,'/'+ordinary)
+  assert.equal(new URL(event.url).searchParams.get('browserUrl'),target.url)
+  assert.equal(event.docId,target.doc.id)
+  assert.equal(next.current.doc.name,'B.md')
+  assert.equal(next.state(next.current).text,'第二篇')
+  assert.equal((await folders(next))[0].name,'论文')
+  assert(checked.includes(ordinary))
+  const old=next.resolveView(source.key)
+  assert.equal(old.doc.id,source.doc.id)
+  assert.equal(old.workspace.folder,source.workspace.folder)
+  assert.equal(old.task.data.current,source.task.data.current)
+  const back=(await folders(next)).find(item=>item.name===source.workspace.name)
+  await select(next,next.current,back)
+  assert.equal(new URL(events.at(-1).url).pathname,'/'+source.task.data.current)
+  assert.equal(events.at(-1).browserUrl,source.url)
+  await pick(next,old,shared)
+  assert.equal(new URL(events.at(-1).url).pathname,'/'+ordinary)
+  assert.equal(next.current.doc.name,'B.md')
+  assert.equal(old.workspace.folder,source.workspace.folder)
+  assert.equal(created.length,2)
+})
+
+test('the native picker restores a folder outside the five recent choices after restart',async t=>{
+  const {app,root,events,restart,created}=await setup(t)
+  const folder=join(root,'旧任务')
+  mkdirSync(folder)
+  writeFileSync(join(folder,'A.md'),'提纲')
+  writeFileSync(join(folder,'B.md'),'正文')
+  const target=await draft(app)
+  const chat=target.task.data.current
+  await bind(app,folder)
+  assert.equal(app.current.task.data.current,chat)
+  await app.request(target,'select',{name:'B.md',documentId:target.doc.id})
+  for (let i=0;i<4;i++) await draft(app)
+  const source=await draft(app)
+  const next=await restart(), view=next.resolveView(source.key)
+  assert(!(await folders(next,view)).some(f=>f.name==='旧任务'))
+  await pick(next,view,folder)
+  assert.equal(next.current.doc.id,target.doc.id)
+  assert.equal(next.current.doc.name,'B.md')
+  assert.equal(new URL(events.at(-1).url).pathname,'/'+chat)
+  assert.equal(events.at(-1).browserUrl,target.url)
+  assert.equal(view.workspace.folder,source.workspace.folder)
+  assert.equal(view.task.data.current,source.task.data.current)
+  assert.equal(created.length,6)
+  assert.equal((await folders(next))[0].name,'旧任务')
+})
+
+test('an unavailable chat remains attached to its folder through either entry point',async t=>{
+  const {app,restart,events,created}=await setup(t)
+  const target=await draft(app), source=await draft(app)
+  const next=await restart(), view=next.resolveView(source.key)
+  next.bridge.verify=async()=>{throw Error('Codex 不可用')}
+  const choice=(await folders(next,view)).find(item=>item.name===target.workspace.name)
+  for (const open of [()=>pick(next,view,target.workspace.folder),()=>select(next,view,choice)]) {
+    await open()
+    assert.equal(next.current.task.data.current,target.task.data.current)
+    assert.equal(next.current.doc.id,target.doc.id)
+    assert.equal(events.at(-1).url,target.url)
+    assert.equal(view.workspace.folder,source.workspace.folder)
+    assert.equal(view.task.data.current,source.task.data.current)
+  }
+  assert.equal(created.length,2)
+})
+
+test('no arbitrary path, stale choice, missing file or current-folder click can launch or rebind a task',async t=>{
+  const {app,events,created}=await setup(t)
+  const target=await draft(app), source=await draft(app)
+  const [current,other]=await folders(app)
+  await select(app,source,current)
+  await assert.rejects(select(app,source,{key:target.workspace.folder}),{status:409})
+  await assert.rejects(select(app,source,(await folders(app,target))[1]),{status:409})
+  await app.request(target,'renamefolder',{documentId:target.doc.id,previous:target.workspace.name,name:'已改名'})
+  await assert.rejects(select(app,source,other),{status:409})
+  const renamed=(await folders(app,source)).find(item=>item.name==='已改名')
+  unlinkSync(target.doc.path)
+  await assert.rejects(select(app,source,renamed),/找不到/)
+  const original=source.workspace.folder
+  await assert.rejects(pick(app,source,target.workspace.folder),/找不到/)
+  assert.equal(source.workspace.folder,original)
+  assert.equal(events.filter(event=>event.event==='openWorkbench').length,0)
+  assert.equal(app.current,source)
+  assert.equal(created.length,2)
+})
+
+test('offline folders stay in recent order without creating a chat, and duplicates have parent labels',async t=>{
+  const {app,events,root,created,restart}=await setup(t)
+  for (const parent of ['春天','夏天']) {
+    await draft(app)
+    const path=join(root,parent,'旅行')
+    mkdirSync(path,{recursive:true})
+    await bind(app,path)
+  }
+  const create=app.bridge.create
+  app.bridge.create=async()=>{ throw Error('Codex 不可用') }
+  const offline=await draft(app)
+  app.bridge.create=create
+  const source=await draft(app)
+  const menu=await folders(app)
+  assert.deepEqual(menu.map(item=>item.name),[source.workspace.name,offline.workspace.name,'旅行','旅行'])
+  assert.deepEqual(menu.slice(2).map(item=>item.parent),['夏天','春天'])
+  assert.notEqual(menu[2].key,menu[3].key)
+  const chat=source.task.data.current
+  const original=source.workspace.folder
+  const result=await app.request(source,'switchfolder',{documentId:source.doc.id,folderKey:menu[1].key,decision:'rebind'})
+  assert.deepEqual(result,{ok:true})
+  assert.equal(events.at(-1).event,'confirmFolder')
+  assert.equal(source.workspace.folder,original)
+  await decideFolder(app,events.at(-1).confirmation,'rebind')
+  assert.equal(app.current,source)
+  assert.equal(source.workspace.folder,offline.workspace.folder)
+  assert.equal(source.task.data.current,chat)
+  assert.equal(source.doc.id,offline.doc.id)
+  assert.equal(events.filter(e=>e.event==='openWorkbench').length,0)
+  assert.equal(created.length,3)
+  const next=await restart()
+  const view=next.resolveView(source.key)
+  assert.equal(view.task.data.current,chat)
+  assert.equal(view.doc.id,offline.doc.id)
+  assert.equal((await folders(next,view))[0].name,offline.workspace.name)
+})
+
+test('rebind resolves the nearest project, keeps the original conversation and can reconnect after restart',async t=>{
+  const {app,root,created,restart}=await setup(t)
+  const source=await draft(app), chat=source.task.data.current, key=source.key
+  const project={id:'nested',path:join(root,'B')}, folder=join(project.path,'稿件')
+  mkdirSync(folder,{recursive:true})
+  writeFileSync(join(folder,'正文.md'),'正文')
+  source.task.data.sessions[0].seen.push('first-turn')
+  app.bridge.projects=async()=>[{id:'outer',path:root},project]
+  let called=false
+  app.bridge.rebind=async(request,commit)=>{
+    assert.equal(request.session.id,chat)
+    assert.deepEqual(request.project,project)
+    assert.equal(request.folder,folder)
+    assert.notEqual(source.workspace.folder,folder)
+    called=true
+    commit()
+  }
+  await bind(app,folder)
+  assert(called)
+  assert.deepEqual(created,[chat])
+  assert.equal(source.key,key)
+  assert.equal(source.workspace.folder,folder)
+  assert.deepEqual(source.task.data.sessions[0].seen,['first-turn'])
+  const next=await restart()
+  let check
+  next.bridge.verify=async request=>{check=request}
+  await next.fromThread({action:'open',threadId:chat})
+  assert.deepEqual(check.project,project)
+  assert.equal(check.projectTag,false)
+  assert.equal(next.current.key,key)
+  assert.equal(next.current.doc.name,'正文.md')
+})
+
+test('lookup and writer failures leave the folder, recent order and destination files untouched',async t=>{
+  const {app,root,created}=await setup(t)
+  const source=await draft(app), old=source.workspace.folder, folder=join(root,'B')
+  mkdirSync(folder)
+  const index=readFileSync(app.library.indexPath,'utf8')
+  app.bridge.projects=async()=>{throw Error('offline')}
+  await assert.rejects(bind(app,folder),/保留原文件夹关联/)
+  app.bridge.projects=async()=>[]
+  for (const code of ['BUSY','UNCONFIRMED','UNAVAILABLE']) {
+    app.bridge.rebind=async()=>{throw Object.assign(Error('internal detail'),{code})}
+    await assert.rejects(bind(app,folder),code==='BUSY'?/正在使用/:code==='UNCONFIRMED'?/无法确认/:/保留原文件夹关联/)
+    assert.equal(source.connecting,false)
+    assert.equal(source.workspace.folder,old)
+    assert.equal(source.task.data.current,created[0])
+    assert.equal(readFileSync(app.library.indexPath,'utf8'),index)
+    assert.deepEqual(readdirSync(folder),[])
+  }
+})
+
+test('a local index failure restores the old project, private copy and saved binding without leaving an untitled file',async t=>{
+  const {app,root,restart}=await setup(t)
+  const source=await draft(app),old=source.workspace.folder,folder=join(root,'B')
+  mkdirSync(folder)
+  app.bridge.projects=async()=>[{id:'b',path:folder}]
+  const before=()=>[app.library.indexPath,source.task.metadata,join(source.task.cwd,'current.md')].map(file=>readFileSync(file,'utf8'))
+  const expected=before(), chat=source.task.data.current
+  const select=app.library.select
+  app.library.select=()=>{throw Error('simulated disk failure')}
+  await assert.rejects(bind(app,folder),/保留原文件夹关联/)
+  app.library.select=select
+  assert.deepEqual(before(),expected)
+  assert.deepEqual(readdirSync(folder),[])
+  assert.equal(source.workspace.folder,old)
+  const next=await restart()
+  await next.fromThread({action:'open',threadId:chat})
+  assert.equal(next.current.workspace.folder,old)
+  assert.equal(next.current.task.data.sessions[0].project,undefined)
+})
+
+test('a newer task opened during migration prevents a stale commit',async t=>{
+  const {app,root}=await setup(t)
+  const source=await draft(app), old=source.workspace.folder, folder=join(root,'B')
+  mkdirSync(folder)
+  const waiting=Promise.withResolvers(),go=Promise.withResolvers()
+  app.bridge.rebind=async(request,commit)=>{waiting.resolve();await go.promise;commit()}
+  const pending=bind(app,folder)
+  await waiting.promise
+  const newer=await draft(app)
+  go.resolve()
+  await assert.rejects(pending,{status:409})
+  assert.equal(app.current,newer)
+  assert.equal(source.workspace.folder,old)
+  assert.deepEqual(readdirSync(folder),[])
+})
+
+test('pending desktop verification survives a restart and ignores a result for a previous binding',async t=>{
+  const {app,root,restart}=await setup(t)
+  const v=await draft(app)
+  const threadId=v.task.data.current
+  const a=join(root,'第一项'), b=join(root,'第二项')
+  mkdirSync(a)
+  mkdirSync(b)
+  const bridge=app.bridge
+  bridge.projects=async()=>[a,b].map((path,i)=>({id:String(i),path,name:String(i)}))
+  bridge.rebind=async({session,project},commit)=>commit({
+    project,desktop:{previousProjectId:null,pending:{from:session.project?.path||root,turnId:'before'}}
+  })
+  const wait=Promise.withResolvers()
+  bridge.directoryStatus=()=>wait.promise
+  await bind(app,a)
+  app.poll()
+  await bind(app,b)
+  wait.resolve('verified')
+  await new Promise(resolve=>setImmediate(resolve))
+  assert(v.task.data.sessions[0].desktop.pending)
+  const next=await restart()
+  const view=next.resolveView(v.key)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(view.task.data.current,threadId)
+  assert.equal(view.workspace.folder,b)
+  const session=view.task.data.sessions[0]
+  assert.equal(session.desktop.pending.from,a)
+  let status='mismatch', checks=0
+  bridge.directoryStatus=async s=>{
+    assert.equal(s.id,threadId)
+    checks++
+    return status
+  }
+  next.poll()
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.match(next.state(view).notice,/工作目录/)
+  assert.equal(view.workspace.folder,b)
+  status='verified'
+  view.directoryCheck.next=0
+  next.poll()
+  await new Promise(resolve=>setImmediate(resolve))
+  assert(!next.state(view).notice?.includes('工作目录'))
+  assert.equal(session.desktop.pending,undefined)
+  assert.equal(JSON.parse(readFileSync(view.task.metadata)).sessions[0].desktop.pending,undefined)
+  next.poll()
+  assert.equal(checks,2)
+})

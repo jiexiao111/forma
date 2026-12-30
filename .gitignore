@@ -1,4 +1,32 @@
+# macOS 和 Xcode 个人文件
 .DS_Store
+._*
+xcuserdata/
+*.xcuserstate
+
+# 本机环境变量，保留可共享的示例
 .env
 .env.*
 !.env.example
+
+# Swift 构建、签名应用和发布压缩包
+/build/
+/DerivedData/
+
+# Node.js 依赖及测试产物
+node_modules/
+npm-debug.log*
+coverage/
+
+# Forma 保存文档时的临时文件及本地通信文件
+.forma-*.tmp
+forma-*.sock
+.menu.lock
+
+# 本地设计工具工作目录，正式架构图保存在 docs/
+/.archify/
+/.taste-skill/
+
+# 仅排除开发参考包及其解压目录
+/document-workbench-rewrite-kit-v3.zip
+/rewrite-kit/

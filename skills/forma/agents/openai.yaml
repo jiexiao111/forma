@@ -1,0 +1,4 @@
+interface:
+  display_name: "Forma"
+  short_description: "快速打开当前会话的 Forma 工作台，继续写作或审阅建议"
+  default_prompt: "$forma"

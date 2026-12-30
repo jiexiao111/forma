@@ -1,0 +1,242 @@
+const el=id=>document.getElementById(id)
+function node(tag,text,cls) {
+  const n=document.createElement(tag)
+  if (text!==undefined) n.textContent=text
+  if (cls) n.className=cls
+  return n
+}
+
+export function setupTaskReview(request,ready,submit) {
+  const dialog=el('taskReview'),list=el('trList'),mode=el('trMode'),status=el('trStatus')
+  const all=el('trAll'),accept=el('trAccept'),reject=el('trReject')
+  const toggleAll=el('trToggleAll')
+  const retry=el('trRetry'),latest=el('trLatest'),tools=el('trTools')
+  let items=[]
+  function targets(one) {
+    const ids=new Set(items.filter(s=>s.conflict && (one?s.id===one:!picked.size || picked.has(s.id)))
+      .map(s=>s.latestId||s.id))
+    return items.filter(s=>ids.has(s.id))
+  }
+  let data,busy=false,checks=[]
+  const picked=new Set()
+  // Only document and grouping rows, never the separate conflict actions.
+  const rows='.tr-line > details'
+  function fullyOpen() {
+    return !!items.length && !list.querySelector(rows+':not([open])')
+  }
+  function syncExpansion() {
+    const open=fullyOpen()
+    toggleAll.setAttribute('aria-expanded',String(open))
+    toggleAll.querySelector('span').textContent=open?'全部折叠':'全部展开'
+  }
+  toggleAll.onclick=()=>{
+    const open=!fullyOpen()
+    for (const row of list.querySelectorAll(rows)) row.open=open
+    list.parentElement.scrollTop=0
+    syncExpansion()
+  }
+  list.addEventListener('toggle',event=>{
+    // Bulk changes already updated the button before the toggle events arrive.
+    if (event.target.matches(rows) && event.target.open!==(toggleAll.getAttribute('aria-expanded')==='true')) syncExpansion()
+  },true)
+  function update() {
+    for (const [box,ids] of checks) {
+      const count=ids.filter(id=>picked.has(id)).length
+      box.disabled=busy || !ids.length
+      box.checked=!!count && count===ids.length
+      box.indeterminate=count>0 && count<ids.length
+    }
+    el('trCount').textContent='已选 '+picked.size+' 条'
+    accept.disabled=reject.disabled=busy || !picked.size
+    const groups=targets()
+    const overlaps=groups.filter(s=>s.olderIds)
+    tools.hidden=!items.some(s=>s.conflict)
+    latest.hidden=!items.some(s=>s.olderIds)
+    latest.disabled=busy || !overlaps.length
+    latest.textContent='保留最新建议（'+overlaps.length+' 组）'
+    retry.textContent=(picked.size?'重新生成所选冲突':'重新生成全部冲突')+'（'+groups.length+'）'
+    retry.disabled=busy || !groups.length
+    for (const btn of list.querySelectorAll('button')) btn.disabled=busy
+    mode.disabled=el('trRefresh').disabled=busy
+    toggleAll.disabled=busy || !items.length
+  }
+  function bind(box,items,label) {
+    const ids=items.map(s=>s.id)
+    checks.push([box,ids])
+    box.setAttribute('aria-label',label)
+    box.onchange=()=>{
+      for (const id of ids) box.checked ? picked.add(id) : picked.delete(id)
+      update()
+    }
+  }
+  function render() {
+    list.replaceChildren()
+    list.parentElement.scrollTop=0
+    checks=[]
+    bind(all,items,'全选可处理的建议')
+    function row(parent,label,group,icon,depth,open=false) {
+      const line=el('trRow').content.firstElementChild.cloneNode(true)
+      const details=line.querySelector('details')
+      bind(line.querySelector('input'),group,label)
+      line.style.setProperty('--depth',depth)
+      details.open=open
+      line.querySelector('.tr-icon use').setAttribute('href','#'+icon)
+      line.querySelector('.tr-name').textContent=label
+      const count=group.filter(s=>s.conflict).length
+      if (count) line.querySelector('.tr-label').append(node('span',count+' 条冲突','tr-warn'))
+      line.querySelector('.tr-amount').textContent=group.length+' 条'
+      parent.append(line)
+      return details
+    }
+    function groupBy(group,key) {
+      const map=new Map()
+      for (const s of group) {
+        const k=key(s)
+        if (!map.has(k)) map.set(k,[])
+        map.get(k).push(s)
+      }
+      return map
+    }
+    function file(parent,label,group,depth) {
+      const details=row(parent,label,group,'pageIcon',depth)
+      for (const s of group) {
+        const change=node('div',undefined,'tr-change')
+        const pick=node('label'),box=node('input')
+        box.type='checkbox'
+        bind(box,[s],s.path+'，第 '+s.number+' 条建议'+(s.conflict?'，有冲突':''))
+        pick.append(box)
+        change.append(pick)
+        if (s.conflict) {
+          const hint=s.latestId ? '建议重叠 · '+(s.olderIds?'最新':'较早')+(s.textConflict?' · 正文已变':'') : '正文已变'
+          const actions=node('div',undefined,'tr-options')
+          change.append(node('strong',hint),actions)
+          function action(label,fn) {
+            const button=node('button',label)
+            button.onclick=fn
+            actions.append(button)
+          }
+          if (s.latestId) action('保留最新建议',()=>keep(s.id))
+          action('重新生成',()=>regenerate(s.id))
+          const individual=node('details')
+          individual.append(node('summary','单独审阅'))
+          const acceptOne=node('button',s.textConflict===false?'接受此条':'替换我的内容')
+          acceptOne.onclick=()=>decide('accept',s)
+          const rejectOne=node('button','拒绝此条')
+          rejectOne.onclick=()=>decide('reject',s)
+          individual.append(rejectOne)
+          if (s.start>=0) individual.append(acceptOne)
+          change.append(individual)
+        }
+        change.append(node('pre','原文\n'+(s.before||'（空白）'),'tr-before'))
+        if (s.conflict && s.textConflict!==false) change.append(node('pre','当前内容\n'+(s.current||'无法定位原文'),'tr-current'))
+        change.append(node('pre','建议\n'+(s.after||'（删除原文）'),'tr-after'))
+        details.append(change)
+      }
+    }
+    function folders(parent,group,depth) {
+      for (const [name,subset] of groupBy(group,s=>s.path.split('/')[depth])) {
+        if (subset[0].path.split('/').length===depth+1) file(parent,name,subset,depth)
+        else folders(row(parent,name,subset,'folderIcon',depth,depth===0),subset,depth+1)
+      }
+    }
+    if (mode.value==='batch') {
+      for (const [key,group] of groupBy(items.sort((a,b)=>(b.submittedAt||0)-(a.submittedAt||0)),s=>s.batch)) {
+        const date=group[0].submittedAt
+        const label=(date ? new Date(date).toLocaleString('zh-CN') : '历史提交')+' · '+key.slice(-6)
+        const details=row(list,label,group,'reviewIcon',0)
+        for (const [path,g] of groupBy(group,s=>s.path)) file(details,path,g,1)
+      }
+    } else folders(list,items.sort((a,b)=>a.path.localeCompare(b.path,'zh-CN')),0)
+    if (!items.length && !data.unavailable.length) list.append(node('p','暂无待审建议','tr-empty'))
+    const conflicts=items.filter(s=>s.conflict).length
+
+    if (conflicts) list.prepend(node('p','有 '+conflicts+' 条冲突。批量接受会跳过冲突，批量拒绝会移除所选冲突。','tr-notice'))
+    if (data.unavailable.length) list.prepend(node('p','无法读取：'+data.unavailable.join('、'),'tr-notice'))
+    syncExpansion()
+    update()
+  }
+  async function load(message='', {selectAll=false}={}) {
+    busy=true
+    picked.clear()
+    items=[]
+    checks=[]
+    el('trTotal').textContent=''
+    list.replaceChildren()
+    syncExpansion()
+    bind(all,[],'全选可处理的建议')
+    update()
+    status.textContent='正在加载…'
+    try {
+      data=await request('taskreview',{})
+      items=data.documents.flatMap(doc=>doc.items.map((s,i)=>({...s,path:doc.name,number:i+1})))
+      if (selectAll) for (const item of items) picked.add(item.id)
+      const files=data.documents.filter(doc=>doc.items.length).length
+      el('trTotal').textContent=items.length ? files+' 篇文档 · '+items.length+' 条建议' : ''
+      render()
+      status.textContent=message
+    } catch(e) { data=null; status.textContent=message+' '+e.message }
+    finally { busy=false; update() }
+  }
+  async function regenerate(one) {
+    if (busy || !data) return
+    const chosen=targets(one)
+    const groups=Object.fromEntries(chosen.filter(s=>s.olderIds).map(s=>[s.id,s.olderIds]))
+    const wanted=new Set(chosen.map(s=>s.id))
+    const jobs=[]
+    for (const {id,name,version,items} of data.documents) {
+      const ids=items.filter(s=>wanted.has(s.id)).map(s=>s.id)
+      for (let i=0;i<ids.length;i+=100) jobs.push({id,name,version,groups,ids:ids.slice(i,i+100)})
+    }
+    const total=jobs.reduce((n,j)=>n+j.ids.length,0)
+    if (!total || !confirm('请 Codex 根据最新正文和每组最新建议重新生成 '+total+' 条建议？成功后替换整组旧建议（含其他批次的重叠项），正文不变。')) return
+    busy=true
+    update()
+    let done=0,processed=0
+    const errors=[]
+    for (const job of jobs) {
+      status.textContent='正在生成 '+job.name+'（已处理 '+done+' / '+total+'）'
+      try {
+        const result=await request('regenerate',{scope:data.scope,...job})
+        processed+=result.processed
+        if (result.retained) errors.push(job.name+' 部分建议未生成')
+      } catch(e) { errors.push(job.name+' '+e.message) }
+      done+=job.ids.length
+    }
+    await load('已重新生成 '+processed+' 条。'+errors.join(' '))
+  }
+  retry.onclick=()=>regenerate()
+  latest.onclick=()=>keep()
+  function keep(one) {
+    const groups=targets(one).filter(s=>s.olderIds)
+    const ids=new Set(groups.flatMap(s=>[s.id,...s.olderIds]))
+    if (!ids.size || !confirm('保留 '+groups.length+' 组中的最新建议，移除 '+(ids.size-groups.length)+' 条旧建议（含其他批次的重叠项）？最新建议仍待审，正文不变。')) return
+    return decide('latest',null,ids)
+  }
+  async function decide(decision,one,ids=one?new Set([one.id]):picked) {
+    if (busy || !data || !ids.size) return
+    const selection=data.documents.map(({id,name,version,items})=>({id,name,version,
+      ids:items.filter(s=>ids.has(s.id)).map(s=>s.id)})).filter(d=>d.ids.length)
+    const verb=decision==='latest'?'移除旧建议':decision==='accept'?'接受':'拒绝'
+    const note=decision==='reject'?'所选建议将从待审列表移除，正文不变。':
+      one?'这会将此条建议写入原文。':'将跳过冲突。'
+    if (decision!=='latest' && !confirm('确认'+verb+' '+selection.length+' 篇文档中的 '+ids.size+' 条建议？'+note)) return
+    busy=true
+    update()
+    status.textContent='正在处理…'
+    try {
+      const r=await submit({scope:data.scope,selection,decision,individual:!!one})
+      await load('已'+verb+' '+r.processed+' 条。'+(r.skipped?'有 '+r.skipped+' 条冲突，请保留最新建议、重新生成或单独审阅。':'')+
+        (r.failed.length?'处理失败：'+r.failed.join('、'):''))
+    } catch(e) { await load(e.message) }
+  }
+  el('taskPending').onclick=async()=>{
+    if (busy || dialog.open || !await ready()) return
+    dialog.showModal()
+    await load('',{selectAll:true})
+  }
+  el('trClose').onclick=()=>dialog.close()
+  el('trRefresh').onclick=()=>load()
+  mode.onchange=()=>{if (data) render()}
+  accept.onclick=()=>decide('accept')
+  reject.onclick=()=>decide('reject')
+}

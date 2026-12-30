@@ -1,0 +1,166 @@
+import { Failure } from './library.mjs'
+import { desktopNote, isTransientConnectionError, verifyHistory } from './session-binding.mjs'
+import { detectSidebar } from './sidebar-session.mjs'
+
+const obsolete=()=>new Failure('此页面对应的会话已解绑，请从 Forma 菜单重新打开文档。',410)
+const stale=()=>new Failure('此页面与所选会话不一致，请重新打开会话菜单。',409)
+const operations=new Set(['session','bindoptions','bindsession','reconnect','openincodex',
+  'sessionarchive','unbind','choose','switchfolder'])
+
+// Only the URL issued by the local service identifies a sidebar. Visibility
+// is a hint for polling, never authority to change the selected conversation.
+export function pageBinding(app,view,key) {
+  const {addresses}=app, {task}=view
+  if (addresses.owners.get(key)!==task.id) throw obsolete()
+  const threadId=addresses.threads.get(key)
+  if (threadId) {
+    if (!task.data.sessions.some(s=>s.id===threadId)) throw obsolete()
+    return {threadId,pinned:true}
+  }
+  // Shared addresses from earlier releases cannot identify their host chat.
+  if (task.data.sessions.length>1) return {threadId:null,needsSelection:true}
+  return {threadId:task.data.current ?? null}
+}
+
+export function pageConnection(view,id) {
+  if (id===view.task.data.current) return view.session
+  return view.connections.get(id) ?? {status:'offline',busy:false}
+}
+
+// Recovery is owned by the failed connection. Replacing that connection
+// (e.g. on archive, manual reconnect or rebind) discards its retry budget.
+const retries=new WeakMap()
+const delays=[1500,3000,6000]
+
+export function restoreFailure(status,previous,binding,error) {
+  const count=retries.get(previous)?.count ?? 0
+  if (binding && isTransientConnectionError(error) && count<delays.length) {
+    retries.set(status,{binding,count:count+1,at:Date.now()+delays[count]})
+    status.retrying=true
+  }
+  return status
+}
+
+// Restore a background page after restart without activating it or changing
+// task recency. A failed verification cannot borrow another page's status.
+async function checkPage(app,view,key,id) {
+  const binding=view.task.data.sessions.find(s=>s.id===id)
+  if (!binding) throw obsolete()
+  const previous=view.connections.get(id)
+  const valid=()=>view.task.data.current!==id && app.addresses.threads.get(key)===id &&
+    view.task.data.sessions.includes(binding) && view.connections.get(id)===previous
+  let verified
+  try {
+    if (previous?.retrying) {
+      // Query only this ID. A missing index entry is not proof of archive.
+      const result=await app.bridge.preferredThread?.([id])
+      if (!valid()) return
+      if (result?.allArchived) {
+        view.connections.set(id,{status:'archived',busy:false})
+        return
+      }
+    }
+    verified=await verifyHistory(app.bridge,view.task,binding)
+  } catch (error) {
+    if (valid()) {
+      const status=error.code==='DELETED' ? {status:'deleted',busy:false,message:'原会话已删除。'}
+        : {status:'offline',busy:false,message:'暂时无法核对这条会话，请重新连接。'}
+      view.connections.set(id,restoreFailure(status,previous,binding,error))
+    }
+    return
+  }
+  if (!valid()) {
+    if (!view.task.data.sessions.some(s=>s.id===id) || view.connections.get(id)?.status==='archived') {
+      app.bridge.forget?.(id)
+    }
+    return
+  }
+  const message=verified.desktopReadOnly ? desktopNote : undefined
+  if (binding.kind!=='ordinary') {
+    view.watching.set(id,{next:0,reading:false,until:Date.now()+90000,message})
+  }
+  view.connections.set(id,{status:'connected',busy:false,message})
+}
+
+export async function readPage(app,view,key,visible) {
+  if (view.local) return app.state(view)
+  const page=pageBinding(app,view,key), id=page.threadId
+  if (visible) app.visible(view,id)
+  // Let the existing visible page poll drive recovery. No timers, 'open'
+  // or user-initiated 'reconnect' operations may select a different chat.
+  const current=id===view.task.data.current
+  const retry=visible && id && !view.connecting && retries.get(pageConnection(view,id))
+  const due=retry && Date.now()>=retry.at && retry.binding.id===id &&
+    view.task.data.sessions.includes(retry.binding)
+  if (current && due) void app.connect(view,'resume',{page:id})
+  if (id && !current && (!view.connections.has(id) || due)) {
+    let check=view.checking.get(id)
+    if (!check) {
+      check=checkPage(app,view,key,id).finally(()=>view.checking.delete(id))
+      view.checking.set(id,check)
+    }
+    await check
+  }
+  return app.state(view,pageBinding(app,view,key))
+}
+
+function checkTarget(view,page,op,body) {
+  const restore=op==='session' && body.action==='restore'
+  if (page.needsSelection && !restore) throw stale()
+  if (restore && !view.task.data.sessions.some(s=>s.id===body.threadId)) {
+    throw new Failure('只能恢复当前任务曾使用的会话。',403)
+  }
+  if (body.documentId!==view.doc.id ||
+      (body.currentId!==undefined && body.currentId!==page.threadId)) throw stale()
+  if (op==='unbind' || op==='sessionarchive') {
+    const current=body.threadId===page.threadId
+    if (!page.threadId || body.currentId!==page.threadId ||
+        (body.target ?? 'current')!==(current ? 'current' : 'history') ||
+        !view.task.data.sessions.some(s=>s.id===body.threadId)) throw stale()
+    if (op==='sessionarchive' && body.archived) {
+      const target=pageConnection(view,body.threadId)
+      if (target.busy) throw new Failure('会话正在处理请求，请在完成后归档。',409)
+      if (target.status==='archived') throw stale()
+    }
+  }
+  if (restore && body.threadId===page.threadId) throw stale()
+  return restore
+}
+
+export async function requestFromPage(app,view,key,op,body) {
+  if (view.local) return app.request(view,op,body)
+  const page=pageBinding(app,view,key)
+  if (op==='sessiondetect') return detectSidebar(app,view,key,page,body)
+  let restore=false
+  if (operations.has(op)) {
+    restore=checkTarget(view,page,op,body)
+    if (restore) {
+      // The destination is explicit and connect() verifies it again. Do
+      // not activate the source merely to switch away from it.
+      body={...body,currentId:view.task.data.current ?? null}
+    } else if (page.threadId && page.threadId!==view.task.data.current) {
+      // Existing task-level operations (including automatic replacements)
+      // must start from the validated source, even after a sidebar switch.
+      if (op==='bindsession') throw stale()
+      await app.connect(view,'restore',{chosen:page.threadId})
+      if (view.task.data.current!==page.threadId) throw stale()
+      checkTarget(view,pageBinding(app,view,key),op,body)
+    }
+  }
+  const result=await app.request(view,op,body)
+  if (!result?.session) return result
+  if (restore && app.notify && result.session.currentId===body.threadId) {
+    result.browserUrl=view.urlFor(body.threadId)
+  }
+  if (op==='unbind' && body.threadId===page.threadId) {
+    // Only the initiating page can continue on the task address. Other
+    // copies of the revoked session URL must stop sending requests.
+    if (page.pinned && !result.session.currentId) result.detachedPath=new URL(view.urlFor(null)).pathname
+    return result
+  }
+  if (op==='sessionarchive' && result.created) result.createdKind=result.session.kind
+  // save/select/decide and session mutations can all return a full state.
+  // Keep the destination link, but never paint it as the source's identity.
+  result.session=app.sessionState(view,pageBinding(app,view,key))
+  return result
+}

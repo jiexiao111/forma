@@ -1,0 +1,318 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Workbench } from '../service/workbench.mjs'
+import { Failure } from '../service/library.mjs'
+
+function setup(t) {
+  const root=fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(),'forma-move-')))
+  const home=join(root,'profile'), destination=join(root,'归档'), events=[]
+  fs.mkdirSync(destination)
+  const bridge={async checkOrdinary(){},async projects(){return []},async close(){}}
+  function start() {
+    const app=new Workbench({home,bridge,notify:event=>events.push(event)})
+    app.origin='http://127.0.0.1:12345'
+    app.addresses.pin(12345)
+    return app
+  }
+  let app=start()
+  t.after(async()=>{await app.close();fs.rmSync(root,{recursive:true,force:true})})
+  async function open(threadId=randomUUID()) {
+    await app.fromThread({action:'open',threadId})
+    return app.current
+  }
+  const restart=async()=>{await app.close();app=start();return app}
+  const request=(v,op,body)=>app.request(v,op,{documentId:v.doc.id,version:app.state(v).version,...body})
+  const key=async(v,target=v,op='folders')=>{
+    const {folders}=await request(v,op)
+    return folders.find(f=>f.name===target.workspace.name).key
+  }
+  async function ask(v,op,body) {
+    const before=events.length
+    assert.deepEqual(await request(v,op,body),{ok:true})
+    const prompt=events.slice(before).find(e=>e.event==='chooseMove')?.move
+    assert(prompt?.token)
+    assert.equal(prompt.folder,op==='movefolder')
+    return prompt
+  }
+  const moveDoc=(v,name=v.doc.name)=>ask(v,'movedocument',{name})
+  const moveFolder=async(v,target=v,op)=>ask(v,'movefolder',{folderKey:await key(v,target,op)})
+  const decide=(prompt,path=destination,choice='move')=>app.command({
+    action:'resolveMove',path,decision:{token:prompt.token,choice}
+  })
+  return {app,root,destination,open,restart,request,key,events,moveDoc,moveFolder,decide}
+}
+
+const read=file=>fs.readFileSync(file,'utf8')
+const exists=file=>fs.existsSync(file)
+const rejected=promise=>assert.rejects(promise,error=>error instanceof Failure && error.status>=400 && error.status<500)
+
+test('moving a task keeps its files, materials, URL and chat together after restart',async t=>{
+  const {app,destination,open,restart,moveFolder,decide}=setup(t)
+  const v=await open(), thread=v.task.data.current, url=v.url, original=v.workspace.folder
+  const target=join(destination,v.workspace.name), first=v.doc.name
+  fs.mkdirSync(join(original,'assets'))
+  fs.writeFileSync(join(original,'assets','依据.txt'),'资料')
+  const active=v.workspace.select('正文',true)
+  active.suggest(active.synced,[{before:'',after:'首段'}])
+  const prompt=await moveFolder(v)
+  assert.equal(prompt.path,original)
+  await decide(prompt)
+  assert(!exists(original))
+  assert(exists(join(target,first)))
+  assert.equal(read(join(target,'assets','依据.txt')),'资料')
+  assert.equal(v.doc.path,join(target,'正文.md'))
+  assert.equal(v.url,url)
+  assert.equal(app.current,v)
+  const next=await restart(), restored=await open(thread)
+  assert.equal(restored.url,url)
+  assert.equal(restored.workspace.folder,target)
+  assert.equal(restored.doc.id,active.id)
+  assert.equal(next.state(restored).suggestions[0].after,'首段')
+  assert.equal(next.list().drafts.length,0)
+})
+
+test('moving another task by its recent or all-tasks key never switches the originating page',async t=>{
+  const {app,root,open,key,request,moveFolder,decide}=setup(t)
+  const target=await open(), source=await open(), active=source.doc.path
+  const old=target.workspace.folder, name=target.workspace.name
+  const staleKey=await key(source,target)
+  await rejected(request(source,'movefolder',{folderKey:old}))
+  await rejected(request(target,'movefolder',{folderKey:staleKey}))
+  for (const op of ['folders','tasks']) {
+    const parent=join(root,op)
+    fs.mkdirSync(parent)
+    const prompt=await moveFolder(source,target,op)
+    assert.equal(prompt.path,target.workspace.folder)
+    await decide(prompt,parent)
+    assert.equal(target.workspace.folder,join(parent,name))
+    assert.equal(source.doc.path,active)
+    assert.equal(app.current,source)
+  }
+  await rejected(request(source,'movefolder',{folderKey:staleKey}))
+  assert(!exists(old))
+})
+
+test('moving the original document transfers pending review and keeps both task conversations and assets in place',async t=>{
+  const {app,open,restart,request,moveDoc,decide}=setup(t)
+  const from=await open(), original=from.doc, id=original.id, old=original.path
+  const folder=from.workspace.folder, thread=from.task.data.current
+  fs.mkdirSync(join(folder,'assets'))
+  fs.writeFileSync(join(folder,'assets','共享.txt'),'共享')
+  fs.writeFileSync(join(folder,'相邻.md'),'原任务')
+  const {version}=await app.fromThread({action:'read',threadId:thread})
+  const edits=[{before:'',after:'建议内容'}]
+  await app.fromThread({action:'suggest',threadId:thread,version,edits})
+  const to=await open(), other=to.task.data.current, active=to.doc.id
+  if (to.doc.name===original.name) await request(to,'renamedocument',{previous:to.doc.name,name:'目标文档'})
+  const prompt=await moveDoc(from)
+  assert.equal(prompt.path,old)
+  await decide(prompt,to.workspace.folder)
+  assert(!exists(old))
+  assert.equal(read(join(folder,'assets','共享.txt')),'共享')
+  assert(!exists(join(to.workspace.folder,'assets','共享.txt')))
+  assert.equal(from.doc.name,'相邻.md')
+  assert.equal(to.doc.id,active)
+  assert.equal(from.task.data.current,thread)
+  assert.equal(to.task.data.current,other)
+  await rejected(app.request(from,'save',{documentId:id,text:'旧窗口'}))
+  await rejected(app.fromThread({action:'suggest',threadId:thread,version,edits}))
+  const next=await restart(), source=await open(thread), receiver=await open(other)
+  assert.equal(next.state(source).text,'原任务')
+  assert.equal(receiver.doc.id,active)
+  const list=await request(receiver,'documents')
+  assert.equal(list.documents.find(f=>f.name===original.name).pending,1)
+  const moved=await request(receiver,'select',{name:original.name})
+  assert.equal(moved.id,id)
+  assert.equal(moved.suggestions[0].after,'建议内容')
+  await request(receiver,'decide',{decision:'accept',ids:[moved.suggestions[0].id]})
+  assert.equal(read(join(receiver.workspace.folder,original.name)),'建议内容')
+  assert.equal(read(source.doc.path),'原任务')
+})
+
+test('moving a background document keeps the editor in place and moving the last leaves a usable empty task',async t=>{
+  const {app,destination,open,restart,request,moveDoc,decide}=setup(t)
+  const v=await open(), current=v.doc, thread=v.task.data.current, folder=v.workspace.folder
+  fs.writeFileSync(join(folder,'另存.markdown'),'未打开的文档')
+  await decide(await moveDoc(v,'另存.markdown'))
+  assert.equal(read(join(destination,'另存.markdown')),'未打开的文档')
+  assert.equal(v.doc.id,current.id)
+  await decide(await moveDoc(v))
+  assert(app.state(v).empty)
+  assert.deepEqual(fs.readdirSync(folder),[])
+  const next=await restart(), restored=await open(thread)
+  assert(next.state(restored).empty)
+  assert.equal(restored.workspace.folder,folder)
+  const fresh=await request(restored,'create',{name:current.name})
+  assert.notEqual(fresh.id,current.id)
+  assert(exists(join(destination,current.name)))
+})
+
+test('only a native single-use decision can move a file, and cancellation leaves all files untouched',async t=>{
+  const {app,destination,open,request,events,moveDoc,decide}=setup(t)
+  const v=await open(), path=v.doc.path
+  await rejected(request(v,'movedocument',{name:v.doc.name,path:destination}))
+  assert(!events.some(e=>e.event==='chooseMove'))
+  const prompt=await moveDoc(v)
+  const decision={token:prompt.token,choice:'move'}
+  await rejected(app.request(v,'resolveMove',{path:destination,decision}))
+  await rejected(app.fromThread({threadId:v.task.data.current,action:'resolveMove',path:destination,decision}))
+  await rejected(app.command({action:'resolveRename',decision:{token:prompt.token,choice:'rename'}}))
+  await rejected(decide({token:randomUUID()}))
+  await app.command({action:'resolveMove',decision:{token:prompt.token,choice:'cancel'}})
+  await rejected(decide(prompt))
+  assert(exists(path))
+  assert.deepEqual(fs.readdirSync(destination),[])
+})
+
+test('moving a legacy flat draft only grants access to that file, including after restart',async t=>{
+  const {app,destination,moveDoc,decide,request,restart}=setup(t)
+  const path=join(app.library.localDraftsPath,'旧文档.md')
+  fs.writeFileSync(path,'历史稿件')
+  fs.writeFileSync(join(destination,'未选中.md'),'其他内容')
+  await app.command({action:'open',path})
+  const v=app.current
+  assert(!v.task.workspace)
+  await decide(await moveDoc(v))
+  const check=async view=>{
+    assert.equal(view.doc.path,join(destination,'旧文档.md'))
+    assert.equal(view.workspace.folder,destination)
+    assert(!view.workspace.bound)
+    assert.deepEqual((await request(view,'documents')).documents.map(d=>d.name),['旧文档.md'])
+    await rejected(request(view,'movedocument',{name:'未选中.md'}))
+  }
+  await check(v)
+  const next=await restart()
+  await check(next.resolveView(v.key))
+})
+
+test('a bound task cannot attach unrelated materials to a separately opened file during a move',async t=>{
+  const {app,root,destination,open,moveDoc,decide}=setup(t)
+  const dir=join(root,'稿件'), path=join(dir,'正文.md')
+  fs.mkdirSync(dir)
+  fs.writeFileSync(path,'原文')
+  fs.mkdirSync(join(destination,'正文.assets'))
+  await app.command({action:'open',path})
+  const loose=app.current, task=await open()
+  task.workspace.bind(dir)
+  assert.equal(loose.doc.id,task.doc.id)
+  await rejected(decide(await moveDoc(task)))
+  assert.equal(loose.doc.path,path)
+  assert.equal(read(path),'原文')
+})
+
+test('existing destinations, recursive moves and failed index writes preserve the source and never replace a sibling',async t=>{
+  const {app,destination,open,moveDoc,moveFolder,decide}=setup(t)
+  const v=await open(), source=v.doc.path, folder=v.workspace.folder
+  const file=join(destination,v.doc.name), dir=join(destination,v.workspace.name)
+  fs.writeFileSync(file,'保留')
+  fs.mkdirSync(dir)
+  await rejected(decide(await moveDoc(v)))
+  await rejected(decide(await moveFolder(v)))
+  await rejected(decide(await moveFolder(v),folder))
+  await rejected(decide(await moveDoc(v),app.library.draftsPath))
+  assert.equal(read(file),'保留')
+  assert.deepEqual(fs.readdirSync(dir),[])
+  fs.writeFileSync(join(folder,'相邻.md'),'原文')
+  const index=app.library.indexPath, before=read(index), prompt=await moveDoc(v)
+  app.library.indexPath=join(destination,'不存在','library.json')
+  await assert.rejects(decide(prompt,dir))
+  app.library.indexPath=index
+  assert.equal(read(index),before)
+  assert.equal(v.doc.path,source)
+  assert.equal(read(join(folder,'相邻.md')),'原文')
+  assert.equal(read(source),'')
+  assert.deepEqual(fs.readdirSync(dir),[])
+})
+
+test('a native picker cannot move a replacement file or folder at the same path',async t=>{
+  const {destination,open,moveDoc,moveFolder,decide}=setup(t)
+  const v=await open(), path=v.doc.path, folder=v.workspace.folder
+  const doc=await moveDoc(v)
+  fs.renameSync(path,path+'.bak')
+  fs.writeFileSync(path,'')
+  await rejected(decide(doc))
+  const task=await moveFolder(v)
+  fs.renameSync(folder,folder+' 旧')
+  fs.mkdirSync(folder)
+  fs.writeFileSync(path,'')
+  await rejected(decide(task))
+  assert(exists(path))
+  assert.deepEqual(fs.readdirSync(destination),[])
+})
+
+test('background rename targets only the chosen Markdown file and preserves its suffix and pending review',async t=>{
+  const {open,request}=setup(t)
+  const v=await open(), folder=v.workspace.folder, current=v.doc
+  const rename=(targetName,name)=>request(v,'renamedocument',{targetName,previous:targetName,name})
+  fs.writeFileSync(join(folder,'采访.markdown'),'记录')
+  await rename('采访.markdown','素材')
+  assert.equal(v.doc.id,current.id)
+  assert.equal(read(join(folder,'素材.markdown')),'记录')
+  const doc=v.workspace.select('素材.markdown')
+  doc.suggest(doc.synced,[{before:'记录',after:'现场记录'}])
+  v.workspace.select(current.name)
+  await rejected(rename(doc.name,current.name))
+  await rename(doc.name,'整理')
+  assert.equal(v.doc.id,current.id)
+  const moved=await request(v,'select',{name:'整理.markdown'})
+  assert.equal(moved.id,doc.id)
+  assert.equal(moved.suggestions[0].after,'现场记录')
+})
+
+test('move and rename reject sibling access from a loose file, links and paths outside the task',async t=>{
+  const {app,root,destination,open,request,moveDoc,decide}=setup(t)
+  const v=await open(), dir=v.workspace.folder, outside=join(root,'外部.md')
+  fs.writeFileSync(outside,'保留')
+  fs.symlinkSync(outside,join(dir,'链接.md'))
+  fs.linkSync(outside,join(dir,'硬链接.md'))
+  const denied=async(view,name)=>{
+    await rejected(request(view,'movedocument',{name}))
+    await rejected(request(view,'renamedocument',{targetName:name,previous:name,name:'新名称'}))
+  }
+  for (const name of [outside,'../外部.md','链接.md','硬链接.md']) await denied(v,name)
+  fs.writeFileSync(join(root,'单篇.md'),'单篇')
+  await app.command({action:'open',path:join(root,'单篇.md')})
+  const loose=app.current
+  assert(!loose.workspace.bound)
+  fs.writeFileSync(join(root,'邻居.md'),'邻居')
+  await denied(loose,'邻居.md')
+  fs.writeFileSync(join(destination,'另一篇.md'),'未授权')
+  await decide(await moveDoc(loose))
+  assert.equal(loose.doc.path,join(destination,'单篇.md'))
+  assert.equal(read(loose.doc.path),'单篇')
+  const list=await request(loose,'documents')
+  assert(!list.bound)
+  assert.deepEqual(list.documents.map(f=>f.name),['单篇.md'])
+  await denied(loose,'另一篇.md')
+  assert.equal(read(join(root,'邻居.md')),'邻居')
+  assert.equal(read(outside),'保留')
+})
+
+test('renaming another task requires native confirmation and never renames the current task',async t=>{
+  const {app,open,key,request,events}=setup(t)
+  const other=await open(), v=await open(), dir=v.workspace.folder, original=other.workspace.folder
+  const folderKey=await key(v,other,'tasks')
+  const ask=async()=>{
+    await request(v,'renamefolder',{folderKey,previous:other.workspace.name,name:'新任务'})
+    assert.equal(events.at(-1).event,'confirmRename')
+    const prompt=events.at(-1).rename
+    assert.equal(prompt.path,original)
+    assert.equal(prompt.name,'新任务')
+    return prompt.token
+  }
+  const resolve=(token,choice)=>app.command({action:'resolveRename',decision:{token,choice}})
+  const token=await ask()
+  await resolve(token,'cancel')
+  await rejected(resolve(token,'rename'))
+  assert(exists(original))
+  await resolve(await ask(),'rename')
+  assert.equal(other.workspace.name,'新任务')
+  assert(exists(other.doc.path))
+  assert(!exists(original))
+  assert.equal(v.workspace.folder,dir)
+  assert.equal(app.current,v)
+})

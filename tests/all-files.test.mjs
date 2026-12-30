@@ -1,0 +1,903 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {randomUUID} from 'node:crypto'
+import {existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync,
+  symlinkSync, writeFileSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {promises as fs} from 'node:fs'
+import {dirname, join} from 'node:path'
+import {Workbench} from '../service/workbench.mjs'
+import {serve} from '../service/http.mjs'
+
+function setup(t) {
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'forma-catalog-')))
+  const home=join(root,'home'), events=[], calls=[]
+  const bridge={
+    async checkOrdinary() { calls.push('check') },
+    async create() { calls.push('create'); return randomUUID() },
+    async verify() { calls.push('verify') },
+    async projects() { calls.push('projects'); return [] },
+    async read() { calls.push('read'); return {turns:[]} },
+    async close() {}
+  }
+  const start=()=>new Workbench({home,bridge,notify:e=>events.push(e),trash:({file})=>renameSync(file,join(root,'trash'))})
+  let app=start(),server
+  async function restart() {
+    server?.closeAllConnections()
+    if (server) await new Promise(done=>server.close(done))
+    await app.close()
+    app=start()
+    server=await serve(app)
+    return app
+  }
+  t.after(async()=>{
+    server?.closeAllConnections()
+    server?.close()
+    await app.close()
+    rmSync(root,{recursive:true,force:true})
+  })
+  return {root,app,events,calls,restart}
+}
+
+const list=async app=>(await app.command({action:'allFiles'})).folders
+const manage=(app,path,operation,folder=false,name)=>app.command({action:'manageFile',file:{path,operation,folder,name}})
+const session=(app,doc,choice)=>app.command({action:'manageFile',file:{
+  path:doc.path,docId:doc.id,folder:false,operation:choice ? 'launch' : 'sessions',choice
+}})
+const preview=(app,doc)=>app.command({action:'manageFile',file:{
+  path:doc.path,docId:doc.id,folder:false,operation:'preview'
+}})
+
+test('the file window opens the selected sibling in the most recent active chat or a chosen history entry',async t=>{
+  const {app,calls}=setup(t)
+  app.origin='http://127.0.0.1:12345'
+  const task=app.library.newDocument()
+  const first=randomUUID(), second=randomUUID(), archived=randomUUID(), foreign=randomUUID()
+  for (const id of [first,second,archived]) task.attach(id)
+  const path=join(dirname(task.path),'目标.md')
+  writeFileSync(path,'# 要带到右侧的文档')
+  app.library.newDocument().attach(foreign)
+  app.bridge.preferredThread=async ids=>{
+    assert.deepEqual(ids,[archived,second,first])
+    return {id:second}
+  }
+  app.bridge.sessionLabels=async entries=>{
+    assert.deepEqual(new Set(entries.map(s=>s.id)),new Set([first,second,archived]))
+    return [first,foreign,archived,second].map(id=>({id,title:id===first ? '提纲' : '正文',project:'写作',archived:id===archived}))
+  }
+  const open=await manage(app,path,'open')
+  const doc={id:open.docId,path}
+  assert(open.hasFileSessions)
+  const {fileSessions}=await session(app,doc)
+  assert.deepEqual(fileSessions.map(s=>s.id),[second,first,archived])
+  assert.equal(fileSessions[1].title,'提纲')
+  assert.equal(fileSessions[1].project,'写作')
+  assert.equal(fileSessions[2].archived,true)
+  assert.equal(task.workspace.activeId,doc.id)
+  assert.equal(app.current.task,task)
+  assert.equal(task.data.current,second)
+  assert.deepEqual(calls,['verify'])
+  await assert.rejects(session(app,doc,foreign))
+  await assert.rejects(session(app,doc,'new'))
+  await assert.rejects(session(app,{...doc,id:task.id},'recent'))
+  const activeTab=url=>{
+    const tab=url.searchParams.get('browserTabId')
+    assert.match(tab,/^[\w-]{1,128}$/)
+    assert.equal(url.searchParams.get('browserActive'),'true')
+    return tab
+  }
+  const launch=async (choice,id)=>{
+    const result=await session(app,doc,choice)
+    const url=new URL(result.url)
+    assert.equal(url.pathname,'/'+id)
+    assert.equal(result.docId,doc.id)
+    assert.equal(url.searchParams.get('browserUrl'),app.current.url)
+    assert.equal(app.current.task.data.current,id)
+    assert.equal(app.current.doc.path,path)
+    assert.equal(app.current.doc.state().text,'# 要带到右侧的文档')
+    return activeTab(url)
+  }
+  const secondTab=await launch('recent',second)
+  const firstTab=await launch(first,first)
+  assert.notEqual(firstTab,secondTab)
+  assert.equal(await launch('recent',first),firstTab)
+  const local=app.resolveView(new URL(open.url).pathname.split('/')[2])
+  await app.request(local,'save',{documentId:doc.id,version:app.state(local).version,text:'最新修改'})
+  assert.match(readFileSync(join(task.cwd,'current.md'),'utf8'),/最新修改/)
+  await session(app,doc,'recent')
+  assert.match(readFileSync(join(task.cwd,'current.md'),'utf8'),/最新修改/)
+  const history=new URL((await session(app,doc,archived)).url)
+  assert.equal(history.pathname,'/'+archived)
+  assert.equal(history.searchParams.get('browserUrl'),open.url)
+  assert.notEqual(activeTab(history),firstTab)
+  assert.equal(activeTab(new URL((await session(app,doc,archived)).url)),activeTab(history))
+  assert.equal(task.data.current,first)
+  await manage(app,task.path,'open')
+  assert.equal(activeTab(new URL((await session(app,task,first)).url)),firstTab)
+  assert.equal(app.current.doc.path,task.path)
+  assert(!calls.includes('create'))
+})
+
+function twoFileChats(t) {
+  const {app,calls}=setup(t)
+  app.origin='http://127.0.0.1:12345'
+  const doc=app.library.newDocument()
+  const current={id:randomUUID(),title:'正在讨论',project:'写作',archived:false}
+  const recent={id:randomUUID(),title:'上次使用',project:'草稿',archived:false}
+  const archived={id:randomUUID(),title:'归档',project:'写作',archived:true}
+  const foreign={id:randomUUID(),title:'无关',project:'写作',archived:false}
+  for (const row of [current,recent,archived]) doc.attach(row.id)
+  app.bridge.sessionLabels=async()=>[foreign,archived,current,recent]
+  app.bridge.listThreads=async()=>({threads:[current]})
+  const checks=[]
+  app.detectSession=async request=>{checks.push(request);return {threadId:current.id}}
+  return {app,doc,calls,current,recent,archived,foreign,checks}
+}
+
+test('Files previews the actual launch target without activating it or reserving an open order',async t=>{
+  const {app,doc,calls,current,recent}=twoFileChats(t)
+  await manage(app,doc.path,'open')
+  await app.fileSelection.pending
+  const order=app.openOrder, last=doc.data.current
+  calls.length=0
+  current.title='一条很长的会话名称'.repeat(18)
+  const before=await preview(app,doc)
+  assert.equal(before.hasFileSessions,true)
+  assert.equal(before.fileTarget.id,current.id)
+  assert.equal(before.fileTarget.title,current.title)
+  assert.equal(before.fileTarget.project,current.project)
+  assert.equal(before.url,undefined)
+  assert.equal(app.openOrder,order)
+  assert.equal(doc.data.current,last)
+  assert.deepEqual(calls,[])
+  const opened=await session(app,doc,'recent')
+  assert.deepEqual(opened.fileTarget,before.fileTarget)
+  assert.equal(new URL(opened.url).pathname,'/'+before.fileTarget.id)
+  current.archived=true
+  const next=await preview(app,doc)
+  assert.equal(next.fileTarget.id,recent.id)
+  assert.equal(doc.data.current,current.id)
+})
+
+test('Files previews the recent fallback and distinguishes new, unbound and unnamed sessions without creating chats',async t=>{
+  const {app,doc,calls,current,recent}=twoFileChats(t)
+  app.detectSession=async()=>({reason:'permission'})
+  assert.equal((await preview(app,doc)).fileTarget.id,recent.id)
+  recent.title=''
+  assert((await preview(app,doc)).fileTarget.title.endsWith(recent.id.slice(-4)))
+  recent.archived=current.archived=true
+  const archive=await preview(app,doc)
+  assert.equal(archive.hasFileSessions,true)
+  assert.equal(archive.fileTarget,undefined)
+  const empty=await preview(app,app.library.newDocument())
+  assert.equal(empty.hasFileSessions,false)
+  assert.equal(empty.fileTarget,undefined)
+  assert.deepEqual(calls,[])
+})
+
+test('Files rejects an old preview after switching to a different file',async t=>{
+  const {app,doc}=twoFileChats(t)
+  const other=app.library.newDocument()
+  app.bridge.sessionLabels=async()=>{
+    await manage(app,other.path,'open')
+    return []
+  }
+  await assert.rejects(preview(app,doc),/已变化/)
+  assert.equal(app.fileSelection.doc,other)
+})
+
+test('Files prefers the selected Codex chat over a more recent binding, reuses its tab and respects explicit history',async t=>{
+  const {app,doc,calls,current,recent,checks}=twoFileChats(t)
+  const open=async choice=>new URL((await session(app,doc,choice)).url)
+  const tab=(await open(current.id)).searchParams.get('browserTabId')
+  await open(recent.id)
+  await session(app,doc)
+  assert.equal(checks.length,0)
+  const chosen=await open('recent')
+  assert.equal(chosen.pathname,'/'+current.id)
+  assert.equal(chosen.searchParams.get('browserTabId'),tab)
+  assert.equal(chosen.searchParams.get('browserActive'),'true')
+  assert.equal(checks.length,2)
+  assert(checks.every(c=>c.fileLaunch && !c.url))
+  assert.deepEqual(new Set(checks[0].choices.map(c=>c.id)),new Set([current.id,recent.id]))
+  assert.equal((await open(recent.id)).pathname,'/'+recent.id)
+  assert.equal(checks.length,2)
+  assert(!calls.includes('create'))
+})
+
+test('Files falls back to the recent unarchived chat when the Codex selection is not reliable',async t=>{
+  const {app,doc,calls,current,recent,foreign,archived}=twoFileChats(t)
+  const expectRecent=async()=>{
+    const url=new URL((await session(app,doc,'recent')).url)
+    assert.equal(url.pathname,'/'+recent.id)
+    assert.equal(doc.data.current,recent.id)
+  }
+  for (const threadId of [foreign.id,archived.id,undefined]) {
+    app.detectSession=async()=>({threadId})
+    await expectRecent()
+  }
+  app.detectSession=async()=>{throw Error('permission')}
+  await expectRecent()
+  let read=0
+  app.detectSession=async()=>({threadId:++read===1 ? current.id : foreign.id})
+  await expectRecent()
+  assert.equal(read,2)
+  app.detectSession=async()=>({threadId:current.id})
+  for (const result of [
+    {threads:[current,{...foreign,title:current.title}]},
+    {threads:[current],nextCursor:'more'},
+    {threads:[{...current,project:'别的工程'}]}
+  ]) {
+    app.bridge.listThreads=async()=>result
+    await expectRecent()
+  }
+  assert(!calls.includes('create'))
+})
+
+test('Files discards stale selection checks and never revives a binding removed during identification',async t=>{
+  const {app,doc,current,calls}=twoFileChats(t)
+  app.detectSession=async()=>{
+    app.library.unbind(doc,current.id)
+    return {threadId:current.id}
+  }
+  await assert.rejects(session(app,doc,'recent'),/已变化/)
+  assert(!doc.data.sessions.some(s=>s.id===current.id))
+  assert.deepEqual(calls,[])
+})
+
+test('switching to an unbound file while checking Codex cancels the original launch',async t=>{
+  const {app,doc,current,calls}=twoFileChats(t)
+  const other=app.library.newDocument()
+  app.detectSession=async()=>{
+    await manage(app,other.path,'open')
+    return {threadId:current.id}
+  }
+  await assert.rejects(session(app,doc,'recent'),/已变化/)
+  assert.equal(app.fileSelection.doc.id,other.id)
+  assert.deepEqual(calls,[])
+})
+
+test('the file window can create the first chat using Codex defaults without granting a loose file’s parent',async t=>{
+  const {app,root}=setup(t)
+  app.origin='http://127.0.0.1:12345'
+  const path=join(root,'单篇.md')
+  writeFileSync(path,'原稿')
+  const doc=app.library.open({path})
+  await manage(app,path,'open')
+  let input
+  app.bridge.create=async data=>{input=data;return randomUUID()}
+  const result=await session(app,doc,'new-ordinary')
+  const id=new URL(result.url).pathname.slice(1)
+  assert.equal(input.kind,'ordinary')
+  assert.notEqual(input.cwd,dirname(path))
+  assert.notEqual(input.cwd,doc.cwd)
+  assert(existsSync(input.cwd))
+  assert.equal(app.library.ordinaryOwner(id)?.id,doc.id)
+  await assert.rejects(session(app,doc,'new-ordinary'))
+  assert.equal((await session(app,doc)).fileSessions[0].kind,'ordinary')
+})
+
+test('only the explicit new action creates the first Codex session and archived chats stay in history',async t=>{
+  const {app,calls}=setup(t)
+  app.origin='http://127.0.0.1:12345'
+  const doc=app.library.newDocument()
+  assert.equal((await manage(app,doc.path,'open')).hasFileSessions,false)
+  assert.deepEqual((await session(app,doc)).fileSessions,[])
+  await assert.rejects(session(app,doc,'recent'))
+  assert.deepEqual(calls,[])
+  await app.command({action:'setDefaultSessionMode',mode:'ordinary'})
+  const first=new URL((await session(app,doc,'new')).url).pathname.slice(1)
+  assert.equal(app.state(app.current).session.kind,'readonly')
+  assert.equal(first,doc.data.current)
+  assert.equal((await app.command({action:'allFiles',docId:doc.id})).hasFileSessions,true)
+  await assert.rejects(session(app,doc,'new'))
+  app.bridge.sessionLabels=async()=>[{id:first,archived:true}]
+  const next=new URL((await session(app,doc,'recent')).url).pathname.slice(1)
+  assert.equal(app.state(app.current).session.kind,'ordinary')
+  assert.notEqual(first,next)
+  assert.equal(doc.data.current,next)
+  assert(doc.data.sessions.some(s=>s.id===first))
+  assert.equal(calls.filter(c=>c==='create').length,2)
+})
+
+test('a stale history selection cannot open a different task or start a new chat',async t=>{
+  const {app,calls}=setup(t)
+  const doc=app.library.newDocument(), id=randomUUID()
+  doc.attach(id)
+  await manage(app,doc.path,'open')
+  const opened=app.current
+  const before=[...calls]
+  app.bridge.sessionLabels=async()=>{
+    app.library.unbind(doc,id)
+    return [{id,title:'失效会话',archived:false}]
+  }
+  await assert.rejects(session(app,doc,id),/已变化/)
+  await assert.rejects(session(app,doc,id))
+  assert.equal(app.current,opened)
+  assert.deepEqual(calls,before)
+})
+
+test('the file window prefers verified active chats and never creates a replacement on a lookup or connection error',async t=>{
+  const {app,calls}=setup(t)
+  app.origin='http://127.0.0.1:12345'
+  const doc=app.library.newDocument()
+  const active=randomUUID(), other=randomUUID()
+  doc.attach(active)
+  doc.attach(other)
+  await manage(app,doc.path,'open')
+  app.bridge.sessionLabels=async()=>[{id:active,archived:false},{id:other}]
+  assert.equal(new URL((await session(app,doc,'recent')).url).pathname,'/'+active)
+  app.bridge.sessionLabels=async()=>{throw Error('离线')}
+  app.bridge.verify=async()=>{throw Error('无法验证')}
+  await assert.rejects(session(app,doc,other))
+  assert.equal(doc.data.current,active)
+  assert(!calls.includes('create'))
+})
+
+test('the catalog merges known files with unopened Markdown under default project roots only',async t=>{
+  const {root,app,calls,events}=setup(t)
+  const project=join(root,'01_forma'), nested=join(project,'docs','独立工程')
+  const first=join(project,'docs','产品','写作'), second=join(project,'docs','设计','写作')
+  const empty=join(root,'空项目'), outside=join(root,'01_forma_other')
+  for (const dir of [first,second,nested,empty,outside]) mkdirSync(dir,{recursive:true})
+  const known=join(first,'说明.md'), fresh=join(second,'说明.md')
+  for (const file of [known,fresh,join(first,'2.MARKDOWN'),join(first,'10.MD'),join(project,'首页.md'),
+    join(nested,'首页.md'),join(outside,'未选择.md')]) writeFileSync(file,file)
+  app.library.open({path:known})
+  const before=readFileSync(app.library.indexPath)
+  app.bridge.projects=async ({allRoots=false}={})=>{
+    assert.equal(allRoots,false)
+    return [project,nested,empty,project].map((path,i)=>({id:String(i),name:'名称',path}))
+  }
+  await assert.rejects(manage(app,fresh,'open'))
+  const rows=await list(app)
+  assert.deepEqual(new Set(rows.map(r=>r.path)),new Set([project,nested,empty]))
+  const main=rows.find(r=>r.path===project)
+  assert.deepEqual(main.documents,['首页.md'])
+  assert.equal(main.directories.length,1)
+  const [docs]=main.directories
+  assert.equal(docs.name,'docs')
+  assert.deepEqual(docs.documents,[])
+  const leaves=docs.directories.flatMap(r=>r.directories)
+  assert.equal(leaves.length,2)
+  assert.deepEqual(leaves.find(r=>r.path===first).documents,['2.MARKDOWN','10.MD','说明.md'])
+  assert.deepEqual(leaves.find(r=>r.path===second).documents,['说明.md'])
+  assert.deepEqual(rows.find(r=>r.path===nested).documents,['首页.md'])
+  assert.deepEqual(rows.find(r=>r.path===empty).directories,[])
+  assert.deepEqual(readFileSync(app.library.indexPath),before)
+  assert(!main.manageable && !main.removable && !docs.manageable)
+  await assert.rejects(manage(app,docs.path,'trash',true))
+  await assert.rejects(manage(app,join(outside,'未选择.md'),'open'))
+  const opened=await manage(app,fresh,'open')
+  assert.equal(opened.hasFileSessions,false)
+  assert.equal(app.library.opened.get(opened.docId).state().text,fresh)
+  assert.equal(app.library.index.length,2)
+  assert.equal(app.current,null)
+  assert.deepEqual(calls,[])
+  assert.deepEqual(events,[])
+})
+
+test('refresh discovers new files, drops stale paths, and keeps local browsing available offline',async t=>{
+  const {root,app}=setup(t)
+  const project=join(root,'项目'), file=join(project,'新增.md')
+  mkdirSync(project)
+  app.bridge.projects=async()=>[{path:project}]
+  assert.deepEqual((await list(app))[0].documents,[])
+  writeFileSync(file,'新内容')
+  await assert.rejects(manage(app,file,'open'))
+  app.bridge.projects=async()=>{throw Error('offline')}
+  assert.deepEqual((await list(app))[0].documents,['新增.md'])
+  renameSync(file,join(project,'改名.md'))
+  await assert.rejects(manage(app,file,'open'))
+  assert.deepEqual((await list(app))[0].documents,['改名.md'])
+  app.bridge.projects=async()=>[]
+  assert.deepEqual(await list(app),[])
+  await assert.rejects(manage(app,join(project,'改名.md'),'open'))
+  assert.equal(app.library.index.length,0)
+})
+
+test('catalog includes reference and dependency Markdown but cannot follow links or expose private records',async t=>{
+  const {root,app}=setup(t)
+  const project=join(root,'项目'), sub=join(project,'正文'), other=join(root,'外部')
+  const included=['assets','旧.assets','node_modules','.github']
+  for (const dir of [sub,other,...['.git',...included].map(name=>join(project,name))]) {
+    mkdirSync(dir,{recursive:true})
+    writeFileSync(join(dir,'笔记.md'),'内容')
+  }
+  symlinkSync(other,join(project,'链接'))
+  symlinkSync(join(other,'笔记.md'),join(project,'链接.md'))
+  linkSync(join(other,'笔记.md'),join(project,'硬链接.md'))
+  writeFileSync(join(project,'.隐藏.md'),'')
+  writeFileSync(join(project,'图片.png'),'')
+  app.bridge.projects=async()=>[project,app.library.home,'/'].map(path=>({path}))
+  const rows=await list(app)
+  assert.equal(rows.length,1)
+  assert.deepEqual(new Set(rows[0].directories.map(r=>r.name)),new Set(['正文',...included]))
+  assert.deepEqual(rows[0].documents,['.隐藏.md'])
+  await assert.rejects(manage(app,join(project,'.git','笔记.md'),'open'))
+  renameSync(sub,join(project,'旧正文'))
+  symlinkSync(other,sub)
+  await assert.rejects(manage(app,join(sub,'笔记.md'),'open'))
+  assert.equal(app.library.index.length,0)
+})
+
+test('ignoring a catalog directory skips its subtree, including known files and nested projects, across restarts',async t=>{
+  const {root,app,restart}=setup(t)
+  const project=join(root,'工程'), hidden=join(project,'tests','node_modules')
+  const nested=join(hidden,'包'), sibling=join(project,'tests','node_modules-other')
+  const known=join(hidden,'已有.md')
+  for (const dir of [nested,sibling]) {
+    mkdirSync(dir,{recursive:true})
+    writeFileSync(join(dir,'说明.md'),'原文')
+  }
+  writeFileSync(known,'已打开')
+  app.library.open({path:known})
+  app.bridge.projects=async()=>[project,nested].map(path=>({path}))
+  const index=readFileSync(app.library.indexPath)
+  const scan=t.mock.method(fs,'readdir')
+  const [main]=(await list(app)).filter(r=>r.path===project)
+  assert(main.directories[0].directories.some(row=>row.path===hidden && !row.manageable))
+  await assert.rejects(manage(app,join(root,'未展示'),'ignore',true))
+  await assert.rejects(manage(app,hidden,'ignore'))
+  await manage(app,hidden,'ignore',true)
+  scan.mock.resetCalls()
+  const {folders,ignoredPaths}=await app.command({action:'allFiles'})
+  assert.deepEqual(ignoredPaths,[{path:hidden,folder:true}])
+  assert.equal(folders.length,1)
+  assert.deepEqual(folders[0].directories[0].directories.map(r=>r.path),[sibling])
+  assert(!scan.mock.calls.some(c=>[hidden,nested].includes(c.arguments[0])))
+  assert.deepEqual(readFileSync(app.library.indexPath),index)
+  const reopened=await restart()
+  assert.equal((await list(reopened)).length,1)
+  await manage(reopened,hidden,'restore',true)
+  assert.equal((await list(reopened)).length,2)
+  assert.equal(readFileSync(known,'utf8'),'已打开')
+})
+
+test('a global folder rule skips current and future projects without replacing a path rule',async t=>{
+  const {root,app,restart}=setup(t)
+  const projects=['甲','乙','丙'].map(name=>join(root,name))
+  const [a,b,c]=projects, first=join(a,'node_modules'), second=join(b,'tests','node_modules')
+  const nested=join(second,'包'), third=join(c,'node_modules'), other=join(c,'node_modules-old')
+  const sample=dir=>{
+    mkdirSync(dir,{recursive:true})
+    writeFileSync(join(dir,'说明.md'),'原文')
+  }
+  for (const dir of [first,second,nested,third,other]) sample(dir)
+  projects.push(nested)
+  app.library.open({path:join(nested,'说明.md')})
+  app.bridge.projects=async()=>projects.map(path=>({path}))
+  const paths=async target=>{
+    const flatten=row=>[row.path,...(row.directories ?? []).flatMap(flatten)]
+    return (await list(target)).flatMap(flatten).sort()
+  }
+  const config=join(app.library.home,'ignored-paths.json')
+  assert.deepEqual(await paths(app),[...projects,first,join(b,'tests'),second,third,other].sort())
+  assert(!existsSync(config))
+  await manage(app,first,'ignore',true)
+  assert(!(await paths(app)).includes(first))
+  await assert.rejects(manage(app,first,'ignoreGlobal',true))
+  await manage(app,second,'ignoreGlobal',true)
+  await manage(app,third,'ignoreGlobal',true)
+  const scan=t.mock.method(fs,'readdir')
+  assert.deepEqual(await paths(app),[a,b,c,other].sort())
+  assert(!scan.mock.calls.some(c=>[first,second,nested,third].includes(c.arguments[0])))
+  assert.deepEqual(JSON.parse(readFileSync(config,'utf8')),[
+    {path:first,folder:true},{name:'node_modules',folder:true}
+  ])
+  const next=join(root,'新项目'), fourth=join(next,'node_modules')
+  sample(fourth)
+  projects.push(next)
+  const reopened=await restart()
+  assert.deepEqual(await paths(reopened),[a,b,c,other,next].sort())
+  await manage(reopened,'node_modules','restoreGlobal',true)
+  assert.deepEqual(await paths(reopened),[...projects,join(b,'tests'),second,third,other,fourth].sort())
+  assert.deepEqual(JSON.parse(readFileSync(config,'utf8')),[{path:first,folder:true}])
+  await manage(reopened,first,'restore',true)
+  assert((await paths(reopened)).includes(first))
+  assert.equal(readFileSync(join(first,'说明.md'),'utf8'),'原文')
+})
+
+test('global names are literal, typed and apply to both project and individually opened documents',async t=>{
+  const {root,app}=setup(t)
+  const project=join(root,'工程'), filename='CHANGELOG.md', folder=join(project,'资料',filename)
+  mkdirSync(folder,{recursive:true})
+  for (const file of [join(folder,'保留.md'),join(project,filename),join(project,'CHANGELOG.md.md'),join(root,filename)])
+    writeFileSync(file,'原文')
+  app.library.open({path:join(root,filename)})
+  app.bridge.projects=async()=>[{path:project}]
+  const catalog=()=>app.command({action:'allFiles'})
+  assert.equal((await catalog()).folders.length,2)
+  await manage(app,join(project,filename),'ignoreGlobal')
+  const files=await catalog()
+  assert.equal(files.folders.length,1)
+  assert.deepEqual(files.folders[0].documents,['CHANGELOG.md.md'])
+  assert.equal(files.folders[0].directories[0].directories[0].path,folder)
+  await manage(app,folder,'ignoreGlobal',true)
+  assert.deepEqual((await catalog()).folders[0].directories,[])
+  await manage(app,filename,'restoreGlobal')
+  const restored=await catalog()
+  assert.equal(restored.folders.length,2)
+  assert(restored.folders.every(row=>row.documents.includes(filename)))
+  assert.deepEqual(restored.ignoredPaths,[{name:filename,folder:true}])
+  await assert.rejects(manage(app,'../'+filename,'restoreGlobal',true))
+  await assert.rejects(manage(app,filename,'ignoreGlobal'))
+  await manage(app,filename,'restoreGlobal',true)
+  assert.deepEqual((await catalog()).ignoredPaths,[])
+})
+
+test('a file rule survives restoring its folder and does not change the active document, task or session',async t=>{
+  const {app,events}=setup(t)
+  const doc=app.library.newDocument(), dir=dirname(doc.path), other=join(dir,'不隐藏.md')
+  const thread=randomUUID()
+  doc.attach(thread)
+  writeFileSync(other,'另一篇')
+  await manage(app,doc.path,'open')
+  await app.fileSelection.pending
+  const selected=app.fileSelection, index=readFileSync(app.library.indexPath)
+  const current=()=>app.command({action:'allFiles',docId:doc.id})
+  await current()
+  await manage(app,doc.path,'ignore')
+  assert.deepEqual((await current()).folders[0].documents,['不隐藏.md'])
+  await manage(app,dir,'ignore',true)
+  const hidden=await current()
+  assert.deepEqual(hidden.folders,[])
+  assert.equal(hidden.path,doc.path)
+  assert.equal(hidden.hasFileSessions,true)
+  await manage(app,dir,'restore',true)
+  assert.deepEqual((await current()).folders[0].documents,['不隐藏.md'])
+  await manage(app,doc.path,'restore')
+  assert.equal((await current()).folders[0].documents.length,2)
+  assert.deepEqual(JSON.parse(readFileSync(join(app.library.home,'ignored-paths.json'),'utf8')),[])
+  assert.deepEqual(readFileSync(app.library.indexPath),index)
+  assert.equal(doc.data.current,thread)
+  assert.equal(app.fileSelection,selected)
+  assert.deepEqual(events,[])
+})
+
+test('an ignore during an in-flight scan wins, and invalid preferences are never overwritten',async t=>{
+  const {root,app}=setup(t)
+  const file=join(root,'一篇.md'), config=join(app.library.home,'ignored-paths.json')
+  writeFileSync(file,'正文')
+  app.library.open({path:file})
+  await list(app)
+  let finish
+  app.bridge.projects=()=>new Promise(resolve=>{finish=resolve})
+  const scanning=list(app)
+  await manage(app,file,'ignore')
+  app.bridge.projects=async()=>[]
+  finish([])
+  assert.deepEqual(await scanning,[])
+  writeFileSync(config,'{broken')
+  assert.deepEqual(await list(app),[])
+  await assert.rejects(manage(app,file,'restore'),/忽略列表/)
+  assert.equal(readFileSync(config,'utf8'),'{broken')
+  assert.equal(readFileSync(file,'utf8'),'正文')
+})
+
+test('all files lists whole tasks and loose documents without opening files or connecting chats',async t=>{
+  const {root,app,calls,events}=setup(t)
+  assert.deepEqual(await list(app),[])
+  const task=app.library.newDocument()
+  const dir=dirname(task.path)
+  for (const name of ['10 笔记.md','2 笔记.markdown','.隐藏.md','其他.txt']) writeFileSync(join(dir,name),'')
+  mkdirSync(join(dir,'assets'))
+  writeFileSync(join(dir,'assets','素材.md'),'')
+  const loose=join(root,'单篇.md')
+  writeFileSync(loose,'内容')
+  writeFileSync(join(root,'未选择.md'),'')
+  symlinkSync(loose,join(dir,'外部链接.md'))
+  app.library.open({path:loose})
+  for (let i=0;i<16;i++) app.library.newDocument()
+  const before=readFileSync(app.library.indexPath)
+  const rows=await list(app)
+  assert.equal(rows.length,18)
+  assert.deepEqual(rows.find(r=>r.path===dir).documents,['2 笔记.markdown','10 笔记.md',task.name])
+  const last=rows.find(r=>r.path===root)
+  assert(!last.bound && !last.manageable && !last.removable)
+  assert.deepEqual(last.documents,['单篇.md'])
+  assert.deepEqual(readFileSync(app.library.indexPath),before)
+  assert.equal(app.current,null)
+  assert.equal(app.views.size,0)
+  assert.deepEqual(calls,['projects','projects'])
+  assert.deepEqual(events,[])
+  await assert.rejects(manage(app,join(root,'未选择.md'),'open'))
+  await assert.rejects(manage(app,join(dir,'外部链接.md'),'open'))
+  await assert.rejects(manage(app,root,'trash',true))
+  await assert.rejects(manage(app,join(dir,'assets','素材.md'),'rename',false,'新建'))
+  assert.deepEqual(events,[])
+})
+
+test('Files reviews an offline task after restart without opening an editor or admitting an unregistered sibling',async t=>{
+  const {app,restart,calls}=setup(t)
+  const owner=app.library.newDocument()
+  const folder=dirname(owner.path)
+  const w=app.view(owner).workspace
+  w.bind(folder)
+  const other=join(folder,'第二篇.md'),loose=join(folder,'未加入.md')
+  writeFileSync(other,'正文')
+  writeFileSync(loose,'其他')
+  const doc=app.library.open({path:other})
+  w.remember(doc,folder)
+  doc.suggest(doc.synced,[{before:'正文',after:'新版'}])
+  const next=await restart()
+  const open=async path=>{
+    const {url}=await manage(next,path,'open')
+    return next.resolveView(url.split('/').at(-2))
+  }
+  const file=await open(owner.path),documentId=owner.id
+  assert.equal(next.state(file).taskPendingCount,1)
+  const {scope,documents:[item]}=await next.request(file,'taskreview',{documentId})
+  assert.equal(item.id,doc.id)
+  const selection=[{name:item.name,version:item.version,id:item.id,ids:item.items.map(s=>s.id)}]
+  const result=await next.request(file,'taskdecide',{documentId,scope,selection,decision:'accept'})
+  assert.equal(result.processed,1)
+  assert.equal(readFileSync(other,'utf8'),'新版')
+  const outside=await open(loose)
+  assert.equal(next.state(outside).taskPendingCount,undefined)
+  await assert.rejects(next.request(outside,'taskreview',{documentId:outside.doc.id}),{status:403})
+  assert.equal(next.views.size,0)
+  assert.equal(next.current,null)
+  assert(!calls.includes('create'))
+})
+
+test('the file window restores the task on restart and switches only the document within a task',async t=>{
+  const {restart,calls,events}=setup(t)
+  const app=await restart()
+  const threadId=randomUUID()
+  await app.fromThread({action:'open',threadId})
+  const original=app.current, first=original.doc
+  const second=join(original.workspace.folder,'第二篇.md')
+  writeFileSync(second,'# 正文')
+  events.length=calls.length=0
+  const {url}=await manage(app,second,'open')
+  assert.notEqual(url,original.url)
+  // The test closes and rebinds the same loopback port immediately.
+  const headers={connection:'close'}
+  const state=async()=>(await fetch(url+'state?visible=1',{headers})).json()
+  assert.equal((await fetch(url,{headers})).status,200)
+  const local=await state()
+  assert.equal(local.local,true)
+  assert.equal(local.text,'# 正文')
+  assert.equal(local.folderBound,true)
+  assert.equal(local.session.status,'connected')
+  assert(local.session.bound)
+  assert(!JSON.stringify(local).includes(threadId))
+  const post=(route,body={})=>fetch(url+route,{method:'POST',headers:{...headers,origin:app.origin,
+    'content-type':'application/json'},body:JSON.stringify({documentId:local.id,...body})})
+  for (const op of ['reconnect','session','tasks','switchfolder','select','openincodex','unbind']) {
+    assert.equal((await post(op,{action:'new'})).status,403)
+  }
+  assert.equal((await post('save',{text:'修改后',version:local.version})).status,200)
+  assert.equal(readFileSync(second,'utf8'),'修改后')
+  assert.equal(app.current,original)
+  assert.equal(app.current.doc.id,local.id)
+  assert.equal(first.workspace.activeId,local.id)
+  assert.equal((await app.fromThread({action:'read',threadId})).text,'修改后')
+  assert.equal(first.data.current,threadId)
+  assert.deepEqual(calls,['check'])
+  assert.deepEqual(events,[])
+  const next=await restart()
+  assert.equal((await state()).text,'修改后')
+  assert.equal(next.current,null)
+  assert.equal(next.views.size,0)
+  assert.equal((await fetch(url+'?surface=files',{headers})).status,200)
+  assert.equal((await state()).session.status,'connected')
+  assert.equal(next.current.doc.id,local.id)
+  assert.equal(next.current.task.data.current,threadId)
+  const {url:bound}=await manage(next,first.path,'open')
+  assert.notEqual(bound,original.url)
+  assert.equal((await (await fetch(bound+'state?visible=1')).json()).local,true)
+  next.poll()
+  assert.equal(next.current.doc.id,first.id)
+  assert.equal(next.current.task.data.current,threadId)
+  assert.equal((await state()).text,'修改后')
+  assert.equal(next.current.doc.id,first.id)
+  assert.deepEqual(calls,['check','check'])
+  assert.deepEqual(events,[])
+})
+
+test('a live task shares busy state and its working copy across files without another resume',async t=>{
+  const {app,calls,events}=setup(t)
+  app.origin='http://127.0.0.1:12345'
+  const one=app.library.newDocument(), two=app.library.newDocument()
+  const a=randomUUID(), b=randomUUID()
+  one.attach(a)
+  two.attach(b)
+  const sibling=join(dirname(one.path),'另一个文件.md')
+  writeFileSync(sibling,'正文')
+  const open=async file=>{
+    const {url}=await manage(app,file,'open')
+    await app.fileSelection.pending
+    return app.resolveView(new URL(url).pathname.split('/')[2])
+  }
+  const first=await open(one.path)
+  const view=app.current
+  view.session.busy=true
+  const second=await open(sibling)
+  assert.equal(app.current,view)
+  assert.equal(view.task.data.current,a)
+  assert.equal(view.doc,second.doc)
+  assert.equal(app.state(second).session.busy,true)
+  assert.equal(app.state(first).session.busy,true)
+  assert.equal(view.doc,second.doc)
+  assert.match(readFileSync(join(one.cwd,'current.md'),'utf8'),/正文/)
+  assert.deepEqual(calls,['verify'])
+  const third=await open(two.path)
+  assert.equal(app.current.task.data.current,b)
+  assert.equal(app.state(third).session.status,'connected')
+  assert.equal(app.state(third).session.busy,false)
+  assert.equal(app.state(first).session.busy,true)
+  await open(one.path)
+  assert.equal(app.current,view)
+  assert.equal(view.doc,one)
+  assert.equal(view.task.data.current,a)
+  assert.deepEqual(calls,['verify','verify'])
+  assert.deepEqual(events,[])
+})
+
+test('the file window distinguishes unbound, connecting, offline, deleted and archived tasks without creating chats',async t=>{
+  const {app,calls,events}=setup(t)
+  app.origin='http://127.0.0.1:12345'
+  const task=app.library.newDocument()
+  const {url}=await manage(app,task.path,'open')
+  const local=app.resolveView(new URL(url).pathname.split('/')[2])
+  const state=()=>app.state(local).session
+  assert.equal(state().bound,false)
+  assert.deepEqual(calls,[])
+  const id=randomUUID()
+  task.attach(id)
+  let fail
+  app.bridge.verify=()=>new Promise((_,reject)=>{fail=reject})
+  await manage(app,task.path,'open')
+  assert.equal(state().status,'connecting')
+  fail(Error('unavailable'))
+  await app.fileSelection.pending
+  assert.equal(state().bound,true)
+  assert.equal(state().status,'offline')
+  app.bridge.verify=async()=>{throw Object.assign(Error('deleted'),{code:'DELETED'})}
+  await manage(app,task.path,'open')
+  await app.fileSelection.pending
+  assert.equal(state().status,'deleted')
+  app.bridge.preferredThread=async()=>({allArchived:true})
+  await manage(app,task.path,'open')
+  await app.fileSelection.pending
+  assert.equal(state().status,'archived')
+  assert.equal(task.data.current,id)
+  assert.deepEqual(calls,[])
+  assert.deepEqual(events,[])
+})
+
+test('changing files during verification keeps one connection and publishes the latest file even without archive metadata',async t=>{
+  const {app,calls}=setup(t)
+  app.origin='http://127.0.0.1:12345'
+  const task=app.library.newDocument(), threadId=randomUUID()
+  task.attach(threadId)
+  const sibling=join(dirname(task.path),'最新.md')
+  writeFileSync(sibling,'最新文档')
+  app.bridge.preferredThread=async()=>{ throw Error('archive index unavailable') }
+  let ready,finish
+  const started=new Promise(resolve=>{ ready=resolve })
+  app.bridge.verify=({threadId})=>new Promise(resolve=>{
+    calls.push(threadId)
+    finish=resolve
+    ready()
+  })
+  const first=await manage(app,task.path,'open')
+  await started
+  const last=await manage(app,sibling,'open')
+  const local=app.resolveView(new URL(first.url).pathname.split('/')[2])
+  assert.equal(app.state(local).session.status,'connecting')
+  finish()
+  await app.fileSelection.pending
+  assert.equal(app.current.doc.id,last.docId)
+  assert.equal(app.state(local).session.status,'connected')
+  assert.deepEqual(calls,[threadId])
+  assert.match(readFileSync(join(task.cwd,'current.md'),'utf8'),/最新文档/)
+})
+
+test('slow catalog lookups cannot supersede another task or restore a stale file selection',async t=>{
+  const {app,calls}=setup(t)
+  app.origin='http://127.0.0.1:12345'
+  const first=app.library.newDocument(), second=app.library.newDocument()
+  const a=randomUUID(),b=randomUUID()
+  first.attach(a)
+  second.attach(b)
+  let finish
+  app.bridge.preferredThread=async ([id])=>id===a ? new Promise(resolve=>{finish=resolve}) : undefined
+  await manage(app,first.path,'open')
+  const slow=app.fileSelection.pending
+  await manage(app,second.path,'open')
+  await app.fileSelection.pending
+  assert.equal(app.current.task,second)
+  finish({id:a})
+  await slow
+  assert.equal(app.current.task,second)
+  assert(!app.views.has(first.id))
+  assert.deepEqual(calls,['verify'])
+})
+
+test('the native editor follows its document through renames and moves until it is trashed',async t=>{
+  const {app,calls,events}=setup(t)
+  const doc=app.library.newDocument()
+  const dest=dirname(app.library.newDocument().path)
+  const {docId,url}=await manage(app,doc.path,'open')
+  assert.equal(docId,doc.id)
+  const refresh=()=>app.command({action:'allFiles',docId})
+  const original=doc.path
+  await manage(app,original,'rename',false,'记录')
+  writeFileSync(original,'同名的新文档')
+  assert.equal((await refresh()).path,join(dirname(original),'记录.md'))
+  await manage(app,dirname(original),'rename',true,'资料')
+  assert.equal((await refresh()).path,join(dirname(dirname(original)),'资料','记录.md'))
+  await manage(app,doc.path,'move')
+  await app.command({action:'resolveMove',decision:{choice:'move',token:events.at(-1).move.token},path:dest})
+  const current=await refresh()
+  assert.equal(current.docId,docId)
+  assert.equal(current.path,join(dest,'记录.md'))
+  assert.equal((await manage(app,current.path,'open')).url,url)
+  await manage(app,current.path,'trash')
+  await app.command({action:'resolveTrash',decision:{choice:'trash',token:events.at(-1).trash.token}})
+  assert.equal((await refresh()).path,undefined)
+  assert.deepEqual(calls,Array(4).fill('projects'))
+})
+
+test('native file actions revalidate paths, preserve associations, and require native move and trash decisions',async t=>{
+  const {app,calls,events}=setup(t)
+  const first=app.library.newDocument()
+  const other=app.library.newDocument()
+  const old=dirname(first.path), dest=dirname(other.path)
+  const thread=randomUUID()
+  first.attach(thread)
+  writeFileSync(join(old,'第二篇.md'),'原文')
+  const file=join(old,'第二篇.md')
+  await assert.rejects(manage(app,file,'rename',false,first.name))
+  await manage(app,file,'rename',false,'正文')
+  const renamed=join(old,'正文.md')
+  assert.equal(readFileSync(renamed,'utf8'),'原文')
+  await manage(app,renamed,'move')
+  const move=events.at(-1).move
+  assert.equal(move.path,renamed)
+  assert(existsSync(renamed))
+  await app.command({action:'resolveMove',decision:{choice:'move',token:move.token},path:dest})
+  const moved=join(dest,'正文.md')
+  assert(existsSync(moved))
+  await manage(app,old,'rename',true,'写作')
+  assert.equal(first.workspace.folder,join(dirname(old),'写作'))
+  assert.equal(first.data.current,thread)
+  await manage(app,moved,'trash')
+  const deleted=events.at(-1).trash
+  assert.equal(deleted.path,moved)
+  assert(existsSync(moved))
+  await app.command({action:'resolveTrash',decision:{choice:'cancel',token:deleted.token}})
+  assert(existsSync(moved))
+  await manage(app,moved,'trash')
+  await app.command({action:'resolveTrash',decision:{choice:'trash',token:events.at(-1).trash.token}})
+  assert(!existsSync(moved))
+  await manage(app,first.workspace.folder,'remove',true)
+  assert(!(await list(app)).some(r=>r.path===first.workspace.folder))
+  await assert.rejects(manage(app,first.path,'open'))
+  assert(existsSync(first.path))
+  assert.equal(app.library.managedBinding(thread),first.id)
+  assert.deepEqual(calls,['projects'])
+})
+
+test('Finder drafts appear without a chat and a changed target cannot complete a pending move',async t=>{
+  const {app,events,calls}=setup(t)
+  const dir=join(app.library.draftsPath,'离线任务')
+  mkdirSync(dir)
+  const file=join(dir,'创作.md')
+  writeFileSync(file,'草稿')
+  const [row]=await list(app)
+  assert.deepEqual(row.documents,['创作.md'])
+  assert.equal(app.library.index.length,0)
+  const target=app.library.newDocument()
+  await manage(app,file,'move')
+  const {token}=events.at(-1).move
+  renameSync(file,join(dir,'备份.md'))
+  writeFileSync(file,'新文件')
+  await assert.rejects(app.command({action:'resolveMove',decision:{token,choice:'move'},path:dirname(target.path)}))
+  assert.equal(readFileSync(file,'utf8'),'新文件')
+  assert.equal(app.current,null)
+  assert.deepEqual(calls,['projects'])
+})

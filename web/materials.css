@@ -1,0 +1,73 @@
+/* Mirror the editor's text inset and use the remaining height for files. */
+#materials {
+  display:flex; flex-direction:column; height:100%; min-width:0; overflow:hidden;
+  position:relative; border-radius:inherit; color:var(--type); font-size:.8125rem;
+  --list-edge:min(24px,var(--inset));
+}
+.mat-actions {display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:8px var(--list-edge)}
+.mat-actions button {min-width:28px;padding-inline:6px;gap:4px;color:var(--muted);font-size:.75rem}
+.mat-actions .mat-add {margin-left:2px;padding-inline:9px;background:var(--accent);color:var(--on-accent);font-weight:520}
+.mat-actions .mat-add:enabled:hover {background:var(--strong);color:var(--on-accent)}
+.mat-search {position:relative;flex:1;min-width:78px;margin-right:2px}
+.mat-search svg {position:absolute;top:50%;left:7px;transform:translateY(-50%);color:var(--muted);pointer-events:none}
+.mat-search input {
+  display:block;width:100%;min-height:28px;padding:4px 6px 4px 27px;font:inherit;line-height:1.45;
+  border-radius:6px;border:1px solid transparent;background:var(--track);color:var(--ink);
+}
+.mat-search input::placeholder {color:var(--muted)}
+.mat-search input:focus-visible,.mat-preview pre:focus-visible {outline:2px solid var(--ring);outline-offset:1px}
+.mat-status,.mat-error {padding:5px var(--list-edge);color:var(--muted);font-size:.75rem;overflow-wrap:anywhere}
+.mat-error {background:var(--amber);color:var(--alert);white-space:pre-wrap;max-height:24%;overflow:auto;overscroll-behavior:contain}
+.mat-error:empty,.mat-status:empty,.mat-list:empty {display:none}
+.mat-empty {padding:clamp(18px,10vh,80px) var(--list-edge) 8px;text-align:center;overflow:auto}
+.mat-empty svg {width:30px;height:30px;color:var(--accent);stroke-width:1.3}
+.mat-empty h2 {font-size:.875rem;font-weight:550;margin:6px 0 3px}
+.mat-empty p {max-width:19em;margin:auto;font-size:.8125rem;line-height:1.6;text-wrap:pretty;color:var(--muted)}
+.mat-list {list-style:none;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;margin:0;padding:3px calc(var(--list-edge) - 6px) 14px}
+.mat-list li {
+  display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:2px;
+  content-visibility:auto;contain-intrinsic-size:auto 50px
+}
+.mat-copy {width:32px;min-height:32px;padding:0;color:var(--muted)}
+.mat-copy:enabled:hover,.mat-copy.copied {color:var(--accent);background:var(--tint)}
+.mat-copy:focus-visible {outline-offset:-2px}
+.mat-row {
+  text-align:left;justify-content:flex-start;width:100%;gap:9px;padding:6px;
+  border-radius:7px;line-height:1.45;scroll-margin-block:4px
+}
+.mat-row:focus-visible {outline-offset:-2px}
+.mat-row[aria-expanded=true] {background:var(--track)}
+.mat-row .mini {color:var(--muted)}
+.mat-row[aria-expanded=true] .mini {transform:rotate(180deg)}
+.mat-icon {display:grid;place-items:center;flex:none;width:34px;height:34px;overflow:hidden;border-radius:5px;background:var(--track);color:var(--muted)}
+.mat-icon svg {width:20px;height:20px;stroke-width:1.4}
+.mat-icon img {object-fit:cover}
+.mat-info {display:grid;gap:1px;min-width:0;flex:1}
+.mat-name {text-overflow:ellipsis;overflow:hidden;white-space:nowrap;font-weight:500}
+.mat-row[aria-expanded=true] .mat-name {white-space:normal;overflow-wrap:anywhere}
+.mat-size,.mat-used {font-size:.75rem;color:var(--muted);font-variant-numeric:tabular-nums}
+.mat-size,.mat-reference code {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mat-used {flex:none}
+.mat-row[data-used=true] .mat-used {color:var(--accent)}
+.mat-preview,.mat-manual {grid-column:1/-1;min-width:0}
+.mat-preview {padding:8px 6px 12px;overflow-wrap:anywhere;line-height:1.6;color:var(--muted)}
+.mat-preview img {display:block;width:100%;height:clamp(110px,35dvh,360px);object-fit:contain;background:var(--track);border-radius:6px}
+.mat-preview pre {color:var(--type);font:inherit;margin:0;white-space:pre-wrap;overflow:auto;overscroll-behavior:contain;max-height:38dvh}
+.mat-reference {display:flex;align-items:center;gap:8px;margin-top:6px;font-size:.75rem}
+.mat-reference code {flex:1;min-width:0;font:inherit;user-select:text}
+.mat-reference button {color:var(--accent);flex:none}
+.mat-manual {display:flex;align-items:center;gap:8px;padding:6px;font-size:.75rem;color:var(--muted)}
+.mat-manual input {flex:1;min-width:0;font:inherit;color:var(--ink);background:var(--track);padding:5px;border:0;border-radius:4px}
+.mat-manual input:focus {outline:2px solid var(--ring)}
+.mat-drop {
+  display:grid;place-content:center;position:absolute;inset:6px;pointer-events:none;
+  border:1px dashed var(--accent);border-radius:8px;background:var(--tint);color:var(--accent)
+}
+@media(max-width:490px),(max-width:31em) {
+  .mat-folder span {display:none}
+}
+@media(pointer:coarse) {
+  .mat-copy {width:44px}
+  .mat-actions button {min-width:40px}
+  .mat-search input {min-height:40px}
+}

@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="forma-build" content="__FORMA_BUILD__">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme:light)">
+  <meta name="theme-color" content="#212121" media="(prefers-color-scheme:dark)">
+  <title>Forma</title>
+  <link rel="stylesheet" href="./fonts/font.css">
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./materials.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <a id="skip" href="#workbench">跳到正文</a>
+  <svg class="symbols" width="0" height="0" aria-hidden="true">
+    <defs>
+      <symbol id="folderIcon" viewBox="0 0 20 20"><path d="M2 5a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z"/><path d="M2 8h16"/></symbol>
+      <symbol id="pageIcon" viewBox="0 0 20 20"><path d="M4 4a2 2 0 0 1 2-2h6l4 4v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM11.5 2v4.5H16M7 10h6M7 13h4"/></symbol>
+      <symbol id="mediaIcon" viewBox="0 0 20 20"><rect x="2.25" y="2.75" width="15.5" height="14.5" rx="2.5"/><circle cx="7" cy="7.5" r="1.3"/><path d="m3 15 4-4 2.5 2.5 4-5 4 4"/></symbol>
+      <symbol id="mark" viewBox="0 0 26 26">
+        <path fill="currentColor" stroke="none" d="M4 3.5A2.5 2.5 0 0 1 6.5 1H23l-4.6 6.1H10v3.2h8.8l-4.3 5.8H10v5.2L4 25Z"/>
+        <path fill="currentColor" stroke="none" opacity=".52" d="M13 19.2h5L13 25Z"/>
+      </symbol>
+      <symbol id="chevron" viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></symbol>
+      <symbol id="next" viewBox="0 0 20 20"><path d="m8 5 5 5-5 5"/></symbol>
+      <symbol id="close" viewBox="0 0 20 20"><path d="M5 5l10 10M15 5 5 15"/></symbol>
+      <symbol id="removeTaskIcon" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><path d="M6.5 10h7"/></symbol>
+      <symbol id="unlinkIcon" viewBox="0 0 20 20"><path d="M8 5.5 10 3a4.8 4.8 0 0 1 7 6.5L14.5 12M12 14.5 10 17a4.8 4.8 0 0 1-7-6.5L5.5 8M2.5 2.5l15 15"/></symbol>
+      <symbol id="moreIcon" viewBox="0 0 20 20"><path d="M4 10h.1M10 10h.1M16 10h.1" stroke-width="3"/></symbol>
+      <symbol id="archiveIcon" viewBox="0 0 20 20"><rect x="2" y="3" width="16" height="4" rx="1"/><path d="M3.5 7v9a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V7M8 10.5h4"/></symbol>
+      <symbol id="unarchiveIcon" viewBox="0 0 20 20"><path d="M3 10v6a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-6M10 12V2.5M6 6.5l4-4 4 4M2 10h3m10 0h3"/></symbol>
+      <symbol id="moveIcon" viewBox="0 0 20 20"><path d="M8 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v1M9 13h9m-4-4 4 4-4 4"/></symbol>
+      <symbol id="trashIcon" viewBox="0 0 20 20"><path d="M2.5 5h15M7 5V3a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M4.5 5l.8 11a2 2 0 0 0 2 1.8h5.4a2 2 0 0 0 2-1.8l.8-11M8 8.5v6M12 8.5v6"/></symbol>
+      <symbol id="check" viewBox="0 0 20 20"><path d="m4 10 4 4 8-9"/></symbol>
+      <symbol id="file" viewBox="0 0 20 20"><path d="M4 4a2 2 0 0 1 2-2h6l4 4v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM11.5 2v4.5H16M7 10l2 2 4-4"/></symbol>
+      <symbol id="saveIcon" viewBox="0 0 20 20"><path d="M3 4v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7l-5-5H5a2 2 0 0 0-2 2ZM7 3v4h5V3M7 17v-6h6v6"/></symbol>
+      <symbol id="reviewIcon" viewBox="0 0 20 20"><path d="M16 10v4a2 2 0 0 1-2 2H8l-4 2v-2a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6M6 12h4l8-8-3-3-8 8zM13 3l3 3"/></symbol>
+      <symbol id="link" viewBox="0 0 20 20"><path d="M7 4H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-2M10 10l7-7M11 3h6v6"/></symbol>
+      <symbol id="plus" viewBox="0 0 20 20"><path d="M10 3v14M3 10h14"/></symbol>
+      <symbol id="restore" viewBox="0 0 20 20"><path d="M2 8a8 8 0 1 1 1 6M2 3v5h5M10 5v5l4 2"/></symbol>
+      <symbol id="refreshIcon" viewBox="0 0 20 20"><path d="M17 8a7.2 7.2 0 1 0-.6 5.5M17 3v5h-5"/></symbol>
+      <symbol id="edit" viewBox="0 0 20 20"><path d="m4 13 11-11 3 3L7 16l-5 2zM13 4l3 3"/></symbol>
+      <symbol id="source" viewBox="0 0 20 20"><path d="m6 5-5 5 5 5M14 5l5 5-5 5M12 3 8 17"/></symbol>
+      <symbol id="read" viewBox="0 0 20 20"><path d="M10 5c-2-2-5-2-8-2v12q5 0 8 2 3-2 8-2V3c-3 0-6 0-8 2v12"/></symbol>
+      <symbol id="alert" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/><path d="M10 6v5m0 3v.2"/></symbol>
+    </defs>
+  </svg>
+  <header class="top">
+    <div class="brand" aria-label="Forma" role="img" translate="no">
+      <span class="seal"><svg aria-hidden="true"><use href="#mark"/></svg></span>
+      <span class="wordmark">Forma</span>
+    </div>
+    <span class="divider"></span>
+    <div class="folder-title">
+      <h1><button id="chooseFolder" disabled title="切换任务文件夹" aria-expanded="false" aria-controls="foldersPanel"><svg aria-hidden="true"><use href="#folderIcon"/></svg><span id="folderName" translate="no">Forma</span><svg class="mini" aria-hidden="true"><use href="#chevron"/></svg></button></h1>
+      <aside id="foldersPanel" aria-label="任务文件夹" hidden>
+        <div class="folder-heading">
+          <button id="backToRecent" aria-label="返回最近打开" title="返回最近打开" hidden><svg class="reverse" aria-hidden="true"><use href="#next"/></svg></button>
+          <h2 id="folderHeading">最近打开</h2>
+          <button id="allTasks" aria-controls="folderList">全部任务<svg class="mini" aria-hidden="true"><use href="#next"/></svg></button>
+          <span id="taskCount" aria-live="polite" hidden></span>
+        </div>
+        <label id="taskFilter" hidden>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.8"/><path d="m13 13 4.4 4.4"/></svg>
+          <input id="taskSearch" type="search" aria-label="搜索任务" aria-controls="folderList" placeholder="搜索任务" autocomplete="off" spellcheck="false">
+        </label>
+        <div id="folderList" role="group" aria-labelledby="folderHeading"></div>
+        <p id="folderTip" role="status" hidden></p>
+        <button id="pickFolder"><svg aria-hidden="true"><use href="#folderIcon"/></svg>选择其他文件夹…</button>
+      </aside>
+    </div>
+    <button id="connection" aria-expanded="false" aria-controls="sessionPanel" disabled>
+      <span class="dot" aria-hidden="true"></span><span id="connectionText" aria-live="polite">正在连接…</span><svg class="mini" aria-hidden="true"><use href="#chevron"/></svg>
+    </button>
+    <template id="sessionLabel">
+      <span class="session-heading">
+        <span class="session-name" dir="auto"></span>
+        <span class="session-current" aria-hidden="true" hidden>当前</span>
+        <span class="session-archive" hidden></span>
+      </span>
+      <small><svg class="mini" aria-hidden="true"><use href="#folderIcon"/></svg><span dir="auto"></span><span class="session-permission" hidden></span></small>
+    </template>
+    <template id="sessionOptions">
+      <button class="session-more" aria-expanded="false"><svg aria-hidden="true"><use href="#moreIcon"/></svg></button>
+      <div class="session-actions" role="group" aria-label="会话操作" hidden>
+        <button class="archive-thread"><svg aria-hidden="true"><use href="#archiveIcon"/></svg><span>归档会话</span></button>
+        <button class="unbind-thread" aria-controls="unbindPrompt"><svg aria-hidden="true"><use href="#unlinkIcon"/></svg>解绑会话…</button>
+        <p role="alert" hidden></p>
+      </div>
+    </template>
+    <aside id="sessionPanel" aria-label="会话" hidden>
+      <div class="session-row" id="currentSession" hidden><a id="currentThread" aria-current="true" hidden></a></div>
+      <p id="sessionDesc" hidden></p>
+      <a id="openThread" hidden><svg aria-hidden="true"><use href="#link"/></svg>在 Codex 中打开</a>
+      <button id="reconnect"><svg aria-hidden="true"><use href="#restore"/></svg>重新连接</button>
+      <button id="newThread" aria-controls="newThreadPicker" aria-expanded="false"><svg aria-hidden="true"><use href="#plus"/></svg>新建会话<svg aria-hidden="true"><use href="#next"/></svg></button>
+      <section id="newThreadPicker" aria-label="新建会话" hidden>
+        <button id="newThreadBack" aria-label="返回会话菜单"><svg class="reverse" aria-hidden="true"><use href="#next"/></svg>新建会话</button>
+        <button data-kind="readonly">
+          <svg aria-hidden="true" viewBox="0 0 20 20"><rect x="4" y="8" width="12" height="9" rx="2"/><path d="M6.5 8V6a3.5 3.5 0 0 1 7 0v2M10 12v1.5"/></svg>
+          <span>只读<small>只提建议，你确认后由 Forma 写入。</small></span>
+        </button>
+        <button data-kind="ordinary">
+          <svg aria-hidden="true" viewBox="0 0 20 20"><rect x="2" y="3" width="16" height="14" rx="3"/><path d="m6 8 2 2-2 2m4 0h4"/></svg>
+          <span>沿用 Codex<small>按默认权限运行，可能直接修改文件。</small></span>
+        </button>
+      </section>
+      <button id="bindThread" aria-controls="bindPicker"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M8 6.5 10 4a4.25 4.25 0 0 1 6 6l-2.5 2.5M12 13.5 10 16a4.25 4.25 0 0 1-6-6l2.5-2.5M7 13l6-6"/></svg>绑定已有会话…</button>
+      <div id="history" hidden><h2>历史会话</h2><div id="historyButtons"></div></div>
+      <section id="bindPicker" aria-label="绑定已有会话" hidden>
+        <div id="bindBrowse">
+          <button id="bindBack" aria-label="返回会话菜单"><svg class="reverse" aria-hidden="true"><use href="#next"/></svg>绑定已有会话</button>
+          <label id="bindFilter">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.8"/><path d="m13 13 4.4 4.4"/></svg>
+            <input id="bindSearch" type="search" name="conversation" aria-label="搜索 Codex 会话" placeholder="搜索会话名称…" maxlength="200" autocomplete="off" spellcheck="false" aria-controls="bindResults">
+          </label>
+          <div id="bindScroll">
+            <div id="bindResults" role="group" aria-label="可选会话"></div>
+            <p id="bindStatus" role="status"></p>
+            <button id="bindMore" hidden>加载更多</button>
+          </div>
+        </div>
+        <div id="bindPrompt" role="group" aria-labelledby="bindTitle bindTarget" aria-describedby="bindDetails" hidden>
+          <h2 id="bindTitle"></h2>
+          <p id="bindTarget"></p>
+          <p id="bindDetails"></p>
+          <div class="row"><button id="cancelBind">取消</button><button id="confirmBind">确认绑定</button></div>
+        </div>
+      </section>
+      <div id="unbindPrompt" role="group" aria-labelledby="unbindTitle unbindTarget" aria-describedby="unbindDetails" hidden>
+        <h2 id="unbindTitle"></h2>
+        <p id="unbindTarget"></p>
+        <p id="unbindDetails"></p>
+        <div class="row">
+          <button id="cancelUnbind">取消</button>
+          <button id="confirmUnbind">确认解绑</button>
+        </div>
+      </div>
+    </aside>
+  </header>
+  <div id="taskBar" hidden>
+    <div role="tablist" aria-label="任务视图" id="taskTabs">
+      <button id="assetsTab" role="tab" aria-selected="false" aria-controls="materials" tabindex="-1"><svg aria-hidden="true"><use href="#mediaIcon"/></svg>素材整理</button>
+      <button id="writeTab" role="tab" aria-selected="true" aria-controls="writingPane"><svg aria-hidden="true"><use href="#edit"/></svg>文档创作</button>
+    </div>
+    <div class="document-title">
+      <button id="filesButton" aria-expanded="false" aria-controls="filesPanel" title="切换文档">
+        <svg aria-hidden="true"><use href="#pageIcon"/></svg><span id="filename" translate="no"></span><svg class="mini" aria-hidden="true"><use href="#chevron"/></svg>
+      </button>
+    </div>
+    <span id="fileConnection" role="status"><span class="dot" aria-hidden="true"></span><span id="fileConnectionText"></span></span>
+    <form id="renameForm" role="dialog" aria-labelledby="renameLabel" hidden novalidate>
+      <label for="renameInput" id="renameLabel"></label>
+      <div class="rename-field">
+        <input type="text" id="renameInput" name="newName" maxlength="255" autocomplete="off" spellcheck="false" required aria-describedby="renameHint renameError">
+        <span id="renameSuffix" translate="no"></span>
+      </div>
+      <p id="renameHint"></p>
+      <p id="renameError" role="alert"></p>
+      <div class="actions"><button id="renameCancel" type="button">取消</button><button type="submit" id="renameConfirm">确定</button></div>
+    </form>
+    <aside id="filesPanel" aria-label="任务文档" hidden>
+      <button id="upDirectory" hidden><svg class="reverse" aria-hidden="true"><use href="#next"/></svg><span id="documentDirectory" translate="no"></span></button>
+      <div id="fileList"></div>
+      <p id="fileTip" role="status" hidden></p>
+      <button id="newFile"><svg aria-hidden="true"><use href="#plus"/></svg>新建文档</button>
+      <form id="newFileForm" hidden>
+        <input id="newFileName" name="filename" aria-label="新文档名称" placeholder="新文档名称…" required maxlength="240" autocomplete="off">
+        <button type="submit">创建</button><button type="button" id="cancelFile" aria-label="取消新建"><svg aria-hidden="true"><use href="#close"/></svg></button>
+      </form>
+    </aside>
+  </div>
+  <aside id="messages" hidden>
+    <div id="updateAvailable" role="status" aria-atomic="true" hidden>
+      <span>工作台有新版本</span>
+      <button id="refreshApp" title="保存文档并刷新工作台"><svg aria-hidden="true"><use href="#refreshIcon"/></svg>点击刷新</button>
+      <button id="dismissUpdate" aria-label="关闭本次更新提示" title="关闭本次更新提示"><svg aria-hidden="true"><use href="#close"/></svg></button>
+    </div>
+    <div id="notice" role="status" hidden><span></span><button aria-label="关闭提示"><svg aria-hidden="true"><use href="#close"/></svg></button></div>
+    <div id="failure" role="alert" hidden><span></span><button id="retry">重试</button></div>
+    <div id="changed" role="alert" hidden>
+      <strong id="conflictMessage">磁盘上的文档也有修改，已暂停自动保存。</strong>
+      <details><summary>查看磁盘内容</summary><pre id="diskText"></pre></details>
+      <div class="actions">
+        <button id="reload" title="放弃未保存的编辑，载入磁盘文件">载入磁盘版本</button>
+        <button id="overwrite" title="用编辑器中的内容覆盖磁盘文件">用我的内容覆盖</button>
+      </div>
+    </div>
+  </aside>
+  <div id="starting" role="status">正在打开文档…</div>
+  <main id="workbench" tabindex="-1" hidden>
+    <section id="noDocument" hidden>
+      <p role="status"></p>
+      <button id="startDocument"><svg aria-hidden="true"><use href="#plus"/></svg>新建文档</button>
+      <button id="startFolder"><svg aria-hidden="true"><use href="#folderIcon"/></svg>选择文件夹…</button>
+    </section>
+    <div id="writingPane" role="tabpanel" aria-labelledby="writeTab">
+    <div id="editor" translate="no"></div>
+    <div id="emptyHelp" hidden aria-hidden="true">
+      <p>也可以在 Codex 会话中起草，回到这里审阅。</p>
+      <div class="shortcuts">
+        <span><kbd>⌘</kbd><kbd>B</kbd> 加粗</span>
+        <span><kbd>⌘</kbd><kbd>I</kbd> 斜体</span>
+        <span><kbd>⌘</kbd><kbd>S</kbd> 保存</span>
+      </div>
+    </div>
+    <div id="selectionTools" role="group" aria-label="选区排版" hidden>
+      <button data-wrap="**" aria-label="粗体" title="粗体 ⌘B"><b>B</b></button>
+      <button data-wrap="*" aria-label="斜体" title="斜体 ⌘I"><i>I</i></button>
+      <button data-wrap="~~" aria-label="删除线" title="删除线"><s>S</s></button>
+      <button data-wrap="&#96;" aria-label="行内代码" title="行内代码"><svg aria-hidden="true"><use href="#source"/></svg></button>
+    </div>
+    <section id="review" aria-label="原文审阅" hidden>
+      <div id="reviewTop">
+        <div class="row">
+          <button id="previous" aria-label="上一条" title="上一条"><svg class="reverse" aria-hidden="true"><use href="#next"/></svg></button>
+          <output id="position"></output>
+          <button id="nextButton" aria-label="下一条" title="下一条"><svg aria-hidden="true"><use href="#next"/></svg></button>
+        </div>
+        <div id="bulk" class="row">
+          <button id="rejectAll">全部拒绝</button>
+          <button id="acceptAll">全部接受</button>
+        </div>
+        <button id="done" aria-label="退出审阅" title="退出审阅 Esc" aria-keyshortcuts="Escape"><svg aria-hidden="true"><use href="#close"/></svg></button>
+      </div>
+      <div id="sheets">
+        <article translate="no">
+          <div id="prefix" class="context"></div>
+          <section id="comparison" tabindex="-1" aria-label="修改对照">
+            <p id="clash" hidden></p>
+            <div class="retry-actions" id="retryActions" hidden>
+              <button id="keepLatest" hidden>保留最新建议</button>
+              <button id="retryOne">重新生成</button>
+              <button id="retryAll">重新生成全部冲突</button>
+              <span id="retryStatus" role="status"></span>
+            </div>
+            <div class="change was"><h3 id="originalLabel">原文</h3><p id="original"></p></div>
+            <div class="change local" id="localBlock" hidden><h3>你现在的内容</h3><p id="local"></p></div>
+            <div class="change proposed"><h3>Codex 建议</h3><p id="proposed"></p></div>
+            <div class="actions">
+              <button id="reject"><svg aria-hidden="true"><use href="#close"/></svg>拒绝</button>
+              <button id="accept" class="approve ts-button"><svg aria-hidden="true"><use href="#check"/></svg><span>接受</span></button>
+            </div>
+          </section>
+          <div id="suffix" class="context"></div>
+        </article>
+      </div>
+    </section>
+    </div>
+    <section id="materials" role="tabpanel" aria-labelledby="assetsTab" hidden></section>
+  </main>
+  <footer hidden>
+    <div class="file-status">
+      <button id="save" aria-label="保存文档" aria-keyshortcuts="Meta+S Control+S" title="立即保存 ⌘S">
+        <svg aria-hidden="true"><use href="#file"/></svg><span>已保存</span>
+      </button>
+      <span id="count"></span>
+    </div>
+    <div id="modes" role="group" aria-label="显示模式">
+      <button data-mode="edit" title="实时预览" aria-label="编辑" aria-pressed="true"><svg aria-hidden="true"><use href="#edit"/></svg><span>编辑</span></button>
+      <button data-mode="source" title="源码" aria-label="源码" aria-pressed="false"><svg aria-hidden="true"><use href="#source"/></svg><span>源码</span></button>
+      <button data-mode="read" title="阅读" aria-label="阅读" aria-pressed="false"><svg aria-hidden="true"><use href="#read"/></svg><span>阅读</span></button>
+    </div>
+    <div class="review-entry" role="group" aria-label="待审建议">
+      <span class="review-label">待审</span>
+      <button id="pending" aria-label="待审建议" disabled>
+        <span id="pendingScope">本篇</span><span class="review-count" id="pendingCount">0</span>
+      </button>
+      <button id="taskPending" hidden aria-haspopup="dialog" title="批量审阅全部文档" aria-label="批量审阅全部文档">
+        全部<span class="review-count" id="taskPendingCount">0</span>
+      </button>
+    </div>
+    <span class="sr-only" id="announcements" role="status" aria-atomic="true"></span>
+  </footer>
+  <dialog id="taskReview" aria-labelledby="taskReviewTitle">
+    <div class="tr-bar tr-heading">
+      <h2 id="taskReviewTitle" tabindex="-1" autofocus>批量审阅</h2>
+      <span id="trTotal"></span>
+      <button id="trRefresh" title="刷新并清空勾选" aria-label="刷新"><svg aria-hidden="true"><use href="#refreshIcon"/></svg></button>
+      <button id="trClose" title="关闭 (Esc)" aria-label="关闭"><svg aria-hidden="true"><use href="#close"/></svg></button>
+    </div>
+    <div class="tr-bar tr-filter">
+      <label><input id="trAll" type="checkbox">全选</label>
+      <button id="trToggleAll" type="button" aria-controls="trList" aria-expanded="false" disabled>
+        <svg aria-hidden="true" viewBox="0 0 20 20"><path d="m5 5 5 5 5-5M5 11l5 5 5-5"/></svg>
+        <span>全部展开</span>
+      </button>
+      <div class="tr-group">
+        <select id="trMode" aria-label="审阅分组"><option value="path">按目录和文档</option><option value="batch">按提交批次</option></select>
+        <svg aria-hidden="true" class="mini"><use href="#chevron"/></svg>
+      </div>
+    </div>
+    <div class="tr-body">
+      <div id="trTools" hidden>
+        <button id="trLatest" hidden>保留最新建议</button>
+        <button id="trRetry">重新生成全部冲突</button>
+      </div>
+      <div id="trList"></div>
+    </div>
+    <p id="trStatus" role="status"></p>
+    <div class="tr-bar tr-actions">
+      <span id="trCount" role="status"></span>
+      <button id="trReject">批量拒绝</button><button class="approve" id="trAccept">批量接受</button>
+    </div>
+  </dialog>
+  <template id="trRow">
+    <div class="tr-line">
+      <label><input type="checkbox"></label>
+      <details>
+        <summary>
+          <svg class="tr-chevron" aria-hidden="true"><use href="#next"/></svg>
+          <svg class="tr-icon" aria-hidden="true"><use/></svg>
+          <span class="tr-label"><span class="tr-name" translate="no"></span></span>
+          <span class="tr-amount"></span>
+        </summary>
+      </details>
+    </div>
+  </template>
+  <dialog id="fileViewer" aria-labelledby="fileCaption">
+    <div class="row image-controls">
+      <button id="closeFileViewer" type="button" title="返回正文 (Esc)" aria-keyshortcuts="Escape" autofocus><svg aria-hidden="true"><use href="#pageIcon"/></svg>返回正文</button>
+      <button id="backFile" type="button" hidden><svg class="reverse" aria-hidden="true"><use href="#next"/></svg>返回上一级</button>
+      <span id="fileCaption" translate="no"></span>
+    </div>
+    <div id="fileReader" translate="no"></div>
+  </dialog>
+</body>
+</html>

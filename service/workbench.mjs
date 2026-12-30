@@ -1,0 +1,817 @@
+import { WorkbenchAddresses, codexLink } from './addresses.mjs'
+import { pageBinding, pageConnection, readPage, requestFromPage, restoreFailure } from './session-pages.mjs'
+import { allFiles, fileConnection, localFileView, manageFile, restoreFileTask } from './all-files.mjs'
+import { Library, Failure, isOrdinary, sessionKind } from './library.mjs'
+import { activate, bindOptions, bindSession, desktopNote, unbindSession, verifyHistory } from './session-binding.mjs'
+import { projectInstructions } from './review.mjs'
+import { checkDirectory } from './desktop-move.mjs'
+import {regenerate} from './regenerate.mjs'
+import { reviewContext, taskReview, taskPendingCount } from './task-review.mjs'
+import { Workspace } from './workspace.mjs'
+import { containsDirectory } from './task-directories.mjs'
+import { agentMaterial, imageName, imageReferences, readTaskMaterial, materialDirectory, materialScope } from './materials.mjs'
+import { agentScope, listAgentDocuments, readNamedDocuments, submitDocuments } from './agent-documents.mjs'
+import { managedReferences } from './material-reader.mjs'
+import { canRenameFolder } from './rename.mjs'
+import { requestRelocation, resolveRelocation } from './move.mjs'
+import { folderParent, listFolders, openFolder, recentDirectory, removeFromList, resolveFolder, switchFolder } from './recent-folders.mjs'
+import { askTrash, moveToTrash, resolveTrash } from './trash.mjs'
+import path from 'node:path'
+import { mkdir, realpath } from 'node:fs/promises'
+
+const label = new Intl.DateTimeFormat('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})
+const sessionTitle = s => '会话 · '+label.format(s.createdAt)+' · '+s.id.slice(-4)
+const ordinaryInstructions = '处理当前会话关联的 Forma 文档或素材时，使用 Forma 技能的普通会话流程。通过本机服务读取当前任务、提交正文修改建议，等用户在工作台审阅。不要直接改写原稿、代替用户接受建议或自行搜索其他文件。关联无法确认时请用户核对。'
+
+function unavailable(error) {
+  const status = error.code === 'DELETED' ? 'deleted' : 'offline'
+  const message = status === 'deleted' ? '原会话已删除，你可以新建会话。'
+    : /[\u4e00-\u9fa5]/.test(error.message) ? error.message : 'Codex 暂时不可用，可以继续独立编辑。'
+  return {status,message,busy:false}
+}
+
+export class Workbench {
+  constructor({home,bridge,notify,onVisible,detectSession,timeout=10000,trash=moveToTrash}) {
+    this.library = new Library(home)
+    this.trash=trash
+    // Reserve an order before awaiting Codex. A slow earlier request must
+    // not supersede a later open, including within the same millisecond.
+    this.openOrder=this.library.index.reduce((max,item)=>Math.max(max,item.workspace?.openOrder??0,item.workspace?.recentOrder??0),0)
+    this.addresses = new WorkbenchAddresses(this.library)
+    this.bridge = bridge
+    this.notify = notify
+    this.onVisible = onVisible
+    this.detectSession = detectSession
+    this.foregroundEpoch = 0
+    this.timeout = timeout
+    this.generating=new Map()
+    this.views = new Map()
+    this.access = new Map()
+    this.current = null
+    this.timer = setInterval(()=>this.poll(),1200)
+    this.timer.unref()
+  }
+  view(doc,selected) {
+    if (this.views.has(doc.id)) return this.views.get(doc.id)
+    const workspace=new Workspace(this.library,doc,selected)
+    const {addresses,origin}=this
+    const taskKey=addresses.keyFor(doc.id)
+    // Documents and background replies belong to a task. A page opened in
+    // a Codex sidebar always retains its own session, even after a switch.
+    let connection={status:'offline',busy:false}
+    const view = {task:doc,workspace,get doc(){return workspace.doc},taskKey,
+      keyFor(id){return id ? addresses.keyFor(doc.id,id) : taskKey},
+      urlFor(id){return origin+'/d/'+this.keyFor(id)+'/'},
+      get key(){return this.keyFor(doc.data.current)},
+      get url(){return this.urlFor(doc.data.current)},
+      connections:new Map(),checking:new Map(),seenPages:new Map(),
+      get session(){return connection},
+      set session(status){
+        connection=status
+        if (doc.data.current && status.status!=='connecting') this.connections.set(doc.data.current,status)
+      },
+      watching:new Map(),lastVisible:0,connecting:false}
+    this.views.set(doc.id,view)
+    return view
+  }
+  // Restore only the requested task. Never fall back to another task, open
+  // a new tab, or start a chat just because a browser has reloaded.
+  resolveView(key,filesWindow=false) {
+    const id=this.addresses.owners.get(key)
+    if (!id) throw new Failure('请从 Forma 菜单重新打开文档。',404)
+    if (id.startsWith('file:')) {
+      const local=localFileView(this,key,id.slice(5))
+      // After a service restart only the actual Files window may restore its
+      // selection. A preview link or an old tab polling state must not do so.
+      if (filesWindow && !this.fileSelection) restoreFileTask(this,local.doc,true)
+      return local
+    }
+    const view=this.views.get(id) ?? this.view(this.library.sessionOwner(id))
+    if (view.task.id!==id) throw new Failure('无法核对工作台地址。',404)
+    const {threadId}=pageBinding(this,view,key)
+    if (!view.connecting && threadId && threadId===view.task.data.current &&
+        view.session.status==='offline' && !view.session.message) void this.connect(view,'resume',{page:threadId})
+    return view
+  }
+  async connect(view, action='resume', options={}) {
+    if (view.connecting) throw new Failure('正在连接当前任务，请稍候。',409)
+    const doc=view.task
+    const restoringBinding=options.page && doc.data.sessions.find(s=>s.id===options.page)
+    if (options.page && (!restoringBinding || doc.data.detached || doc.data.current!==options.page)) return
+    // A refresh stays detached. A later explicit open can reuse a remaining
+    // conversation instead of silently abandoning the rest of the history.
+    const chosen=options.chosen ?? (action==='resume' && doc.data.detached && !options.allArchived
+      ? doc.data.sessions[0]?.id : undefined)
+    const restoring=action==='restore' || (action==='resume' && !!chosen && chosen!==doc.data.current)
+    const selected=restoring && doc.data.sessions.find(s=>s.id===chosen)
+    if (restoring && !selected) {
+      throw new Failure('只能恢复当前任务曾使用的会话。',403)
+    }
+    view.connecting=true
+    const last = view.session
+    view.session={status:'connecting',busy:false}
+    try {
+      if (restoring) {
+        const previous=doc.data.current, file=view.doc
+        // Never race the same thread's in-flight page verification.
+        if (view.checking.has(chosen)) await view.checking.get(chosen)
+        const verified=await verifyHistory(this.bridge,doc,selected)
+        try {
+          if (doc.data.current!==previous || view.doc!==file) throw new Failure('任务已变化，请重新选择会话。',409)
+          const workspace=options.order && view.workspace.openRecord(options.order,true)
+          this.library.activateSession(doc,verified,workspace)
+        } catch (error) {
+          if (selected.kind!=='ordinary' && !view.watching.has(selected.id)) this.bridge.forget?.(selected.id)
+          throw error
+        }
+        activate(view,selected,verified.desktopReadOnly)
+        return
+      }
+      let id=doc.data.current
+      let observing=false
+      let message=''
+      if (action==='new' || !id || options.allArchived) {
+        const previous=id, file=view.doc, folder=view.workspace.folder
+        const kind=options.kind ?? this.library.defaultSessionMode
+        // Folder switches resolve the source project before opening the
+        // destination. An explicit undefined means neither project was set.
+        const project=Object.hasOwn(options,'project') ? options.project :
+          await this.projectForCreation(doc,action,options.openFolder)
+        const title='Forma · '+(doc.workspace ? view.workspace.name : view.doc.name)
+        if (kind==='ordinary') {
+          let cwd=project?.path ?? folder
+          if (!project && !view.workspace.bound) {
+            // A single opened file does not grant its parent as a workspace.
+            cwd=path.join(this.library.home,'Workspaces',doc.id)
+            await mkdir(cwd,{recursive:true,mode:0o700})
+          }
+          id=await this.bridge.create({kind:'ordinary',cwd,title,project,instructions:ordinaryInstructions})
+          if (doc.data.current!==previous || view.doc!==file || view.workspace.folder!==folder) {
+            throw new Failure('任务已变化，请重新选择会话。',409)
+          }
+          const session={id,kind:'ordinary',createdAt:Date.now(),seen:[]}
+          this.library.bindSession(doc,session)
+          activate(view,session)
+          return
+        }
+        const request={cwd:doc.cwd,title,instructions:projectInstructions(doc.cwd)}
+        if (project) request.project=project
+        id = await this.bridge.create(request)
+        doc.attach(id,project)
+      } else {
+        const binding=doc.data.sessions.find(s=>s.id===id)
+        if (restoringBinding && last.retrying && (await this.bridge.preferredThread?.([id]))?.allArchived) {
+          view.session={status:'archived',busy:false}
+          return
+        }
+        if (binding?.kind==='ordinary') {
+          if (!isOrdinary(doc,id)) throw new Failure('无法核对当前任务的会话关联。')
+          if (await this.bridge.checkOrdinary(id)===false) throw new Failure('无法核对当前任务的会话关联。')
+          view.session={kind:'ordinary',status:'connected',busy:false}
+          return
+        }
+        const current=doc.data.current===id && !!binding
+        if (!view.watching.has(id) || last.status!=='connected') {
+          const mode=await this.bridge.verify({cwd:doc.cwd,threadId:id,current,project:binding?.project,
+            projectTag:binding?.projectTag,desktop:binding?.desktop})
+          if (mode===false) throw new Failure('无法核对会话的只读权限，请检查 Codex 设置。')
+          observing=mode==='observing'
+          if (mode?.desktopReadOnly) message=desktopNote
+        } else {
+          observing=!!last.observing
+          message=last.message
+        }
+      }
+      if (observing) message='暂时无法确认 Codex 的写入权限。请在 Codex 中保持只读设置。'
+      view.session={status:'connected',message,busy:false,observing}
+      view.watching.set(id,{next:0,reading:false,until:Date.now()+90000,message,observing})
+    } catch(e) {
+      if (action==='new' || action==='restore') {
+        view.session=last
+        if (e instanceof Failure) throw e
+        if (restoring && e.code==='DELETED') throw new Failure('所选会话已被删除，请选择其他会话。',409)
+        if (restoring && e.code==='BUSY') throw new Failure('Codex 正在使用这条会话，暂时无法核对只读权限或文档副本。请稍后重试。',409)
+        throw new Failure(unavailable(e).message,503)
+      }
+      view.session=restoreFailure(unavailable(e),last,restoringBinding,e)
+    } finally { view.connecting=false }
+  }
+  // Continue polling the originating conversation after the user has moved on.
+  poll() {
+    const now=Date.now()
+    for (const v of this.views.values()) {
+      const session=v.task.data.sessions.find(s=>s.id===v.task.data.current)
+      const waiting=session?.desktop?.pending
+      if (waiting && !v.connecting) checkDirectory(this,v,session,now)
+      for (const [id,watch] of v.watching) {
+        if (waiting && id===session.id) continue
+        if (watch.reading || watch.next>now || v.connecting) continue
+        const doc=v.task
+        const foreground = now-v.seenPages.get(id)<5000 || this.current===v && id===doc.data.current
+        watch.reading=true
+        watch.next=now+(foreground||watch.until>now?1100:15000)
+        this.bridge.read(id).then(({turns,busy})=>{
+          if (v.watching.get(id)!==watch) return
+          doc.collect(id,turns,key=>v.workspace.byRevision(key))
+          if (busy) watch.until=Date.now()+60000
+          const status={status:'connected',busy,message:watch.message,observing:watch.observing}
+          if (doc.data.current===id) v.session=status
+          else v.connections.set(id,status)
+        }).catch(e=>{
+          if (v.watching.get(id)!==watch) return
+          if (doc.data.current===id) v.session=unavailable(e)
+          else v.connections.set(id,unavailable(e))
+          watch.next=Date.now()+10000
+          if (e.code==='DELETED') v.watching.delete(id)
+        }).finally(()=>{watch.reading=false})
+      }
+    }
+  }
+  link(v,id=v.task.data.current) {
+    if (!id || pageConnection(v,id).status!=='connected') return undefined
+    return codexLink(id,v.urlFor(id))
+  }
+  sessionState(v,page) {
+    const {task:d}=v
+    const currentId=page ? page.threadId : d.data.current
+    const binding=d.data.sessions.find(s=>s.id===currentId)
+    const history=d.data.sessions.filter(s=>s.id!==currentId).map(s=>({
+      id:s.id,title:sessionTitle(s),kind:sessionKind(s)
+    }))
+    return {...pageConnection(v,currentId),kind:binding && sessionKind(binding),currentId,
+      currentTitle:binding && '当前'+sessionTitle(binding),detached:!!d.data.detached,
+      history,url:this.link(v,currentId),canReadLabels:!!this.bridge.sessionLabels,
+      ...(page?.pinned ? {pageId:currentId} : {}),
+      ...(page?.needsSelection ? {needsSelection:true,canDetect:!!this.detectSession && !!this.bridge.sessionLabels,
+        foregroundEpoch:this.foregroundEpoch} : {})}
+  }
+  pageState(v,key,visible) { return readPage(this,v,key,visible) }
+  pageRequest(v,key,op,body) { return requestFromPage(this,v,key,op,body) }
+  state(v,page) {
+    if (v.local) {
+      const {folder,bound}=v.workspace
+      const state=v.doc.state()
+      const review=reviewContext(this,v)
+      return {...state,local:true,folder:path.basename(folder),folderBound:bound,
+        folderParent:folderParent(folder,this.recentRoots,this.library),materialScope:materialScope(v),
+        taskPendingCount:review ? taskPendingCount(review) : undefined,
+        images:imageReferences(v),imageWindow:!!this.notify,session:fileConnection(this,v.doc)}
+    }
+    const d=v.task
+    const state=v.doc.state()
+    const session=this.sessionState(v,page)
+    const binding=d.data.sessions.find(s=>s.id===session.currentId)
+    const pending=binding?.desktop?.pending
+    if (pending && pending===v.directoryCheck?.pending && v.directoryCheck.warning) {
+      state.notice=[state.notice,v.directoryCheck.warning].filter(Boolean).join(' ')
+    }
+    v.workspace.mirror()
+    return {...state,folder:v.workspace.name,directory:v.workspace.directory,folderBound:v.workspace.bound,materialScope:materialScope(v),
+      taskPendingCount:v.workspace.bound ? taskPendingCount(v) : undefined,
+      images:imageReferences(v),imageWindow:!!this.notify,
+      folderParent:v.task.workspace?.closed ? undefined : folderParent(v.workspace.folder,this.recentRoots,this.library),
+      canRenameFolder:canRenameFolder(v.workspace),
+      session}
+  }
+  visible(v,id=v.task?.data.current) {
+    if (v.local) return
+    this.current=v
+    const first=!v.lastVisible
+    v.lastVisible=Date.now()
+    if (id) v.seenPages.set(id,v.lastVisible)
+    if (id===v.task.data.current) clearTimeout(v.fallback)
+    if (first) this.onVisible?.(v.doc.id)
+  }
+  async request(v,op,body) {
+    if (v.local && !['save','decide','reveal','regenerate','taskreview','taskdecide','imagewindow'].includes(op)) {
+      throw new Failure('请在菜单栏的「所有文件」中管理文档。',403)
+    }
+    const requiresId = (v.local || v.task.workspace) && (op==='save' || op==='decide')
+    if ((requiresId || body.documentId!==undefined) && body.documentId!==v.doc.id) {
+      throw new Failure('工作台已切换文档，请先核对当前文件。',409)
+    }
+    if (v.doc.empty && ['save','decide'].includes(op)) {
+      throw new Failure('请先选择文档。',409)
+    }
+    switch(op) {
+      case 'imagewindow': {
+        if (!this.notify || !body.documentId || v.doc.empty) throw new Failure('独立预览窗口不可用。',409)
+        const name=imageName(v,body.imageId)
+        // Only a service-issued image ID can be handed to the menu. The
+        // viewer still loads through the scoped, image-only GET endpoint.
+        this.notify({event:'imageWindow',imageName:name,url:v.url+'zoom.html?id='+body.imageId})
+        return {ok:true}
+      }
+      case 'folders': case 'tasks': return {folders:await listFolders(this,v,op==='tasks')}
+      case 'removerecent': case 'removetask': return removeFromList(this,v,body,op==='removetask')
+      case 'trashfolder': case 'trashdocument': return askTrash(this,v,op==='trashfolder',body)
+      case 'movefolder': case 'movedocument':
+        requestRelocation(this,v,op,body)
+        return {ok:true}
+      case 'switchfolder': return switchFolder(this,v,body)
+      case 'documents': return v.workspace.documentMenu(body.directoryKey)
+      case 'bindoptions': return bindOptions(this,v,body)
+      case 'bindsession':
+        await bindSession(this,v,body)
+        break
+      case 'sessionlabels': {
+        // Use only this task's bindings. Recheck after the asynchronous lookup.
+        const task=v.task, doc=v.doc
+        const labels=await this.bridge.sessionLabels(task.data.sessions.slice())
+        if (v.task!==task || v.doc!==doc) return {labels:[]}
+        const bound=new Set(task.data.sessions.map(s=>s.id))
+        return {labels:labels.filter(s=>bound.has(s.id)).map(({id,title,project,archived})=>({
+          id,title,project,...(typeof archived==='boolean' ? {archived} : {})
+        }))}
+      }
+      case 'openincodex':
+        if (!body.documentId || !this.link(v)) throw new Failure('请重新确认当前文档和会话。',409)
+        v.workspace.recordOpen(++this.openOrder)
+        return {ok:true}
+      case 'renamedocument': case 'renamefolder':
+        requestRelocation(this,v,op,body)
+        break
+      case 'choose':
+        this.notify?.({event:'chooseFolder',docId:v.task.id,path:v.task.workspace?.closed ? undefined : v.workspace.folder})
+        return {ok:true}
+      case 'reveal':
+        if (body.scope!==undefined && body.scope!==materialScope(v)) throw new Failure('素材库已切换，请刷新列表。',409)
+        this.notify?.({event:'revealMaterials',path:materialDirectory(v.doc,true,v.workspace)})
+        return {ok:true}
+      case 'select': case 'create':
+        if (v.connecting || !body.documentId) throw new Failure('请先确认当前文档。',409)
+        if (op==='create' && this.library.isDraftRoot(v.workspace.folder)) {
+          await this.prepareDrafts()
+          if (v.connecting || v.doc.id!==body.documentId) throw new Failure('工作台已切换，请重新确认当前文档。',409)
+        }
+        v.workspace.select(body.name,op==='create',body.directoryKey)
+        this.current=v
+        break
+      case 'save': v.doc.save(body); break
+      case 'regenerate': return regenerate(this,v,body)
+      case 'taskreview': case 'taskdecide': {
+        const review=reviewContext(this,v)
+        if (!review) throw new Failure('当前文档未关联可审阅的任务，请重新选择文档。',403)
+        return taskReview(review,body,op==='taskdecide')
+      }
+      case 'decide': v.doc.decide(body); break
+      case 'sessionarchive': {
+        const {threadId,currentId,archived,documentId}=body
+        if (v.connecting || !documentId || currentId!==v.task.data.current ||
+            typeof archived!=='boolean' || typeof threadId!=='string' || !threadId) {
+          throw new Failure('会话或文档已变化，请重新打开会话菜单。',409)
+        }
+        if (!v.task.data.sessions.some(session=>session.id===threadId)) {
+          throw new Failure('只能操作当前任务关联的会话。',403)
+        }
+        const replace=archived && threadId===currentId
+        if (replace && v.session.busy) {
+          throw new Failure('会话正在处理请求，请在完成后归档。',409)
+        }
+        const order=++this.openOrder
+        let preferred
+        v.connecting=true
+        try {
+          await this.bridge.setArchived(threadId,archived)
+          if (archived) {
+            v.watching.delete(threadId)
+            const status={status:'archived',busy:false}
+            if (threadId===v.task.data.current) v.session=status
+            else v.connections.set(threadId,status)
+          } else v.connections.delete(threadId)
+          if (!replace) return {archived}
+          this.bridge.forget?.(threadId)
+          preferred=await this.preferredSession(v.task,[],threadId)
+        } catch (error) {
+          if (error instanceof Failure) throw error
+          throw new Failure(unavailable(error).message,503)
+        } finally { v.connecting=false }
+        // Archiving is already complete. Keep its binding even if the next
+        // chat cannot be verified, and never redirect a later navigation.
+        if (order!==this.openOrder || currentId!==v.task.data.current || documentId!==v.doc.id) return {archived}
+        if (!preferred || preferred.id===threadId) {
+          const warning='当前会话已归档，暂时无法确认其他会话的状态。请稍后重新打开文档。'
+          v.session={status:'offline',busy:false,message:warning}
+          return {archived,warning,session:this.state(v).session}
+        }
+        const created=!!preferred.allArchived
+        await this.connect(v,'resume',{chosen:preferred.id,allArchived:created,openFolder:v.workspace.folder,order})
+        if (order!==this.openOrder || documentId!==v.doc.id) return {archived}
+        const openUrl=this.link(v)
+        if (created && openUrl) v.workspace.recordOpen(order)
+        const warning=openUrl ? undefined : '当前会话已归档，暂时无法打开下一条会话。请稍后重新打开文档。'
+        return {archived,session:this.state(v).session,openUrl,created,warning}
+      }
+      case 'unbind': {
+        const {threadId,currentId,documentId}=body
+        if (v.connecting || !documentId || typeof threadId!=='string' || !threadId ||
+            currentId!==v.task.data.current) {
+          throw new Failure('会话或文档已变化，请重新确认解绑。',409)
+        }
+        await unbindSession(this,v,threadId)
+        break
+      }
+      case 'reconnect': case 'session': {
+        if (op==='session' && !['new','restore'].includes(body.action)) throw new Failure('请选择会话。')
+        if (body.kind!==undefined && (op!=='session' || body.action!=='new' ||
+            !['readonly','ordinary'].includes(body.kind))) throw new Failure('请选择新会话的权限模式。')
+        const restore=op==='session' && body.action==='restore'
+        if (op==='session' && body.currentId!==undefined && body.currentId!==(v.task.data.current ?? null)) {
+          throw new Failure('当前会话已变化，请重新选择。',409)
+        }
+        const order=++this.openOrder
+        await this.connect(v,op==='reconnect' ? op : body.action,{chosen:body.threadId,kind:body.kind,
+          order:restore ? order : undefined,
+          openFolder:op==='reconnect' ? v.workspace.folder : undefined})
+        // Browser user activation may have expired during verification. Use
+        // the menu app's native deep link exactly once, after durable selection.
+        if (restore && this.notify) {
+          const state=this.state(v)
+          if (order===this.openOrder && state.session.currentId===body.threadId && state.session.url) {
+            this.notify({event:'openWorkbench',url:state.session.url,browserUrl:v.url,docId:v.doc.id})
+          }
+          return state
+        }
+        if (!restore && v.session.status==='connected') v.workspace.recordOpen(order)
+        break
+      }
+      default: throw new Failure('没有这个操作。',404)
+    }
+    const state=this.state(v)
+    if (op==='session'||op==='reconnect'||op==='bindsession'||
+        op==='unbind' && body.threadId===body.currentId && state.session.currentId) state.openUrl=this.link(v)
+    return state
+  }
+  list() {
+    const result=this.library.list()
+    result.recent=result.recent.map(doc=>({...doc,directory:recentDirectory(doc.path,this.recentRoots,this.library)}))
+    return {...result,currentId:this.current?.doc.id??null}
+  }
+  async projects(options) {
+    try { return await this.bridge.projects(options) }
+    catch { throw new Failure('无法读取本机 Codex 工程。请检查 Codex，或在「默认会话工程」中选择「不指定工程」。',503) }
+  }
+  async findProject(id) {
+    const project=(await this.projects()).find(p=>p.id===id)
+    if (!project) throw new Failure('找不到所选工程。请从 Forma 菜单重新选择「默认会话工程」，或选择「不指定工程」。')
+    return project
+  }
+  async projectRoots(projects) {
+    if (!this.bridge.projects) return new Map()
+    projects ??= await this.projects({allRoots:true})
+    // Library.open already resolves the selected file. Compare its actual
+    // ancestors against every project root, including aliases and extra roots.
+    const roots=new Map()
+    await Promise.all(projects.map(async project=>{
+      if (typeof project.path!=='string' || !path.isAbsolute(project.path)) return
+      const root=await realpath(project.path).catch(()=>null)
+      if (!root) return
+      if (!roots.has(root)) roots.set(root,new Map())
+      roots.get(root).set(project.id,{...project,path:root})
+    }))
+    // Update display paths without asking Codex on every editor refresh.
+    this.recentRoots=roots
+    return roots
+  }
+  async projectForFolder(folder) {
+    const roots=await this.projectRoots()
+    for (let dir=folder;dir!==path.dirname(dir);dir=path.dirname(dir)) {
+      const matches=roots.get(dir)
+      if (!matches) continue
+      if (matches.size===1) return matches.values().next().value
+      const preferred=matches.get(this.library.defaultProject?.id)
+      if (preferred) return preferred
+      throw new Failure('多个 Codex 工程共用这个目录。请在「默认会话工程」中选定其中一个，再重新打开文档。',409)
+    }
+    return undefined
+  }
+  // Earlier releases stored only the project ID and display name. Resolve
+  // by ID before a first draft, even if the menu's project list isn't ready.
+  async prepareDrafts() {
+    const selected=this.library.defaultProject
+    if (!selected || this.library.projectPath) return
+    const project=await this.findProject(selected.id)
+    if (this.library.defaultProject?.id!==selected.id) throw new Failure('默认工程已更改，请重新打开草稿箱。',409)
+    this.library.setDefaultProject(project)
+  }
+  async currentProject(doc) {
+    if (!doc.data.current) return
+    const active=doc.data.sessions.find(s=>s.id===doc.data.current)
+    if (!active) throw new Failure('无法核对当前任务的会话关联。')
+    if (active.kind!=='ordinary' || active.desktop) {
+      if (!active.project) return
+      const roots=(await this.bridge.projects({allRoots:true})).filter(p=>p.id===active.project.id)
+      const project=roots.find(p=>p.path===active.project.path) ?? roots[0]
+      if (!project) throw new Failure('找不到当前会话所属的 Codex 工程，请检查工程后重试。')
+      return project
+    }
+    if (!isOrdinary(doc,active.id)) throw new Failure('无法核对当前任务的会话关联。')
+    try { return await this.bridge.ordinaryProject(active.id) }
+    catch (error) {
+      // A deleted ordinary chat no longer has a project to look up.
+      if (error.code!=='DELETED') throw error
+    }
+  }
+  async projectForCreation(doc,action,openFolder) {
+    if (action!=='new') {
+      // Opening an existing file uses only a containing project. The menu
+      // default applies to new drafts and explicit new-chat actions.
+      if (!doc.data.initialProjectId) return openFolder ? this.projectForFolder(openFolder) : undefined
+      // Preserve an offline draft's original selection until an explicit retry.
+      if (action==='resume') return this.findProject(doc.data.initialProjectId)
+    } else {
+      try {
+        const project=await this.currentProject(doc)
+        if (project) return project
+      } catch (error) {
+        throw new Failure(unavailable(error).message,503)
+      }
+    }
+    const id=this.library.defaultProject?.id
+    if (id) return this.findProject(id)
+  }
+  // Only the local Codex client can request these operations. Never route
+  // chat IDs from the document's browser or process past conversation text.
+  async fromThread(request) {
+    const {action,threadId,version,edits,name}=request
+    if (!['open','read','suggest','status','documents','batch','materials','material'].includes(action)) {
+      throw new Failure('不支持此会话操作。')
+    }
+    if (typeof threadId!=='string' || !threadId) throw new Failure('会话编号无效。')
+    const opening=action==='open'
+    const order=opening ? ++this.openOrder : undefined
+    const managedId=this.library.managedBinding(threadId)
+    let doc
+    if (managedId) {
+      const result=managedReferences(this.library.home,request)
+      if (result) return result
+      // A managed chat can reopen its UI. It still uses the read-only
+      // working copy and diff protocol, never the ordinary editing channel.
+      if (!opening && action!=='status') throw new Failure('请在当前会话中使用文档工作副本提交修改建议。',403)
+      doc=opening ? this.library.sessionOwner(managedId) : this.library.opened.get(managedId)
+      if (!doc || doc.id!==managedId || !doc.data.sessions.some(s=>s.id===threadId && s.kind!=='ordinary')) {
+        throw new Failure('无法核对会话关联，请从 Forma 菜单打开原文档。',409)
+      }
+    } else {
+      const owner=this.library.ordinaryOwner(threadId)
+      try { await this.bridge.checkOrdinary(threadId) }
+      catch(e) { throw new Failure(unavailable(e).message,503) }
+      if (owner && this.library.ordinaryOwner(threadId)!==owner) {
+        throw new Failure('会话已解绑，请重新打开工作台。',409)
+      }
+      if (opening && !this.library.ordinaryOwner(threadId)) await this.prepareDrafts()
+      doc=this.library.ordinaryDocument(threadId,opening)
+    }
+    const v=this.view(doc)
+    if (v.connecting) throw new Failure('正在切换会话，请稍后重试。',409)
+    const info={document:v.doc.name,kind:managedId?'readonly':'ordinary'}
+    if (v.workspace.directory) info.directory=v.workspace.directory
+    if (opening) {
+      if (doc.workspace?.openOrder>order && doc.data.current!==threadId) {
+        throw new Failure('工作台已在另一个会话中打开。请重新选择要使用的会话。',409)
+      }
+      if (!v.doc.empty) v.doc.sync()
+      v.workspace.mirror()
+      if (managedId) {
+        if (doc.data.current!==threadId) await this.connect(v,'restore',{chosen:threadId})
+        else if (!v.watching.has(threadId) || v.session.status!=='connected') await this.connect(v)
+        if (v.session.status!=='connected') throw new Failure(v.session.message,503)
+      } else {
+        if (doc.data.current!==threadId) doc.attach(threadId)
+        v.session={kind:'ordinary',status:'connected',busy:false}
+      }
+      v.lastVisible=0
+      const launch=this.present(v,false,order)
+      this.notify?.({event:'openWorkbench',...launch})
+      return {...info,opening:true}
+    }
+    const visible=Date.now()-v.seenPages.get(threadId)<5000
+    if (doc.data.current!==threadId && !(visible && pageConnection(v,threadId).status==='connected')) {
+      throw new Failure('文档已切换会话，请在这里重新打开工作台。',409)
+    }
+    if (action==='status') return {...info,visible,pending:v.doc.data.pending.length}
+    const scope=agentScope(v.workspace)
+    if (action==='documents') {
+      // Named CLI operations stay relative to the task root. A browser's
+      // navigation must never retarget an outstanding named edit.
+      if (request.directory!==undefined && (!scope || request.scope!==scope)) {
+        throw new Failure('请重新获取当前任务的文件列表，确认任务没有切换。',409)
+      }
+      const list=scope ? listAgentDocuments(v.workspace,request.directory) : {bound:false,documents:v.doc.empty ? [] : [
+        {name:v.doc.name,current:true,pending:v.doc.data.pending.length}
+      ]}
+      return {...info,scope,folder:scope ? v.workspace.name : undefined,...list}
+    }
+    const named=action==='read' && (request.names!==undefined || name!==undefined || request.scope!==undefined)
+    if (action==='batch' || action==='materials' || action==='material' || named) {
+      if (!scope) throw new Failure('请先选择任务文件夹。',403)
+      if (action==='materials') return {scope,folder:v.workspace.name,...readTaskMaterial(v.workspace,request)}
+      if (request.scope!==scope) throw new Failure('请重新获取当前任务的文件列表，确认任务没有切换。',409)
+      if (action==='batch') return submitDocuments(v.workspace,request.documents,request.directories,threadId)
+      if (action==='material') {
+        const reading=request.create===undefined && request.version===undefined && request.text===undefined
+        return {scope,...(reading ? readTaskMaterial(v.workspace,request,{editable:true}) : agentMaterial(v,request))}
+      }
+      const documents=readNamedDocuments(v.workspace,request.names===undefined ? [name] : request.names,threadId)
+      v.workspace.mirror()
+      return documents.length===1 ? {...info,scope,...documents[0]} : {...info,scope,documents}
+    }
+    if (v.doc.empty) throw new Failure('请先选择文档。',409)
+    const {text}=v.doc.sync()
+    v.workspace.mirror()
+    if (action==='read') return {...info,scope,version:v.doc.synced,text,pendingEdits:v.doc.pendingEdits(threadId)}
+    const target=v.workspace.byRevision(version)
+    if (!target) throw new Failure('建议对应的文稿版本已过期，请重新读取原文档。')
+    return {...info,document:target.name,added:target.suggest(version,edits,threadId),pending:target.data.pending.length}
+  }
+  async command(cmd) {
+    if (cmd.action==='allFiles') return allFiles(this,cmd.docId)
+    if (cmd.action==='manageFile') return manageFile(this,cmd.file)
+    if (cmd.action==='list') return this.list()
+    if (cmd.action==='resolveMove' || cmd.action==='resolveRename') {
+      resolveRelocation(this,cmd)
+      return this.list()
+    }
+    if (cmd.action==='resolveTrash') {
+      resolveTrash(this,cmd.decision)
+      return this.list()
+    }
+    if (cmd.action==='bindFolder') {
+      const v=this.views.get(cmd.docId)
+      if (!v) throw new Failure('请重新打开工作台后再选择文件夹。')
+      const {confirmation}=await openFolder(this,v,cmd.path)
+      if (confirmation) return {confirmation}
+      return this.list()
+    }
+    if (cmd.action==='resolveFolder') {
+      await resolveFolder(this,cmd.decision)
+      return this.list()
+    }
+    if (cmd.action==='projects') {
+      const selected=this.library.defaultProject
+      // One lookup supplies every root for labels, but only the first
+      // directory of each project belongs in the default-project menu.
+      const all=await this.projects({allRoots:true})
+      const primary=new Map()
+      for (const p of all) if (!primary.has(p.id)) primary.set(p.id,p)
+      const projects=[...primary.values()]
+      await this.projectRoots(all)
+      const current=selected && projects.find(p=>p.id===selected.id)
+      if (current && selected===this.library.defaultProject &&
+          (current.path!==this.library.projectPath || current.name!==selected.name)) {
+        this.library.setDefaultProject(current)
+        return {projects,...this.list()}
+      }
+      const {recent,defaultProject}=this.list()
+      return {projects,defaultProject,recent}
+    }
+    if (cmd.action==='setDefaultSessionMode') {
+      this.library.setDefaultSessionMode(cmd.mode)
+      return {defaultSessionMode:this.library.defaultSessionMode}
+    }
+    if (cmd.action==='setDefaultProject') {
+      this.library.setDefaultProject(cmd.projectId==null ? null : await this.findProject(cmd.projectId))
+      return this.list()
+    }
+    if (cmd.action==='showDrafts') {
+      await this.prepareDrafts()
+      return {draftsPath:this.library.draftDirectory(true)}
+    }
+    if (!['new','newDraft','open','browser'].includes(cmd.action)) throw new Failure('无法识别的菜单操作。')
+    const useBrowser=cmd.action==='browser'
+    const order=++this.openOrder
+    if (useBrowser && this.current && (!cmd.docId || this.current.doc.id===cmd.docId)) return this.present(this.current,true,order)
+    const active=this.current
+    if (cmd.action==='new' && active?.workspace.bound && !this.library.isDraftRoot(active.workspace.folder) &&
+        !this.library.isDraftTask(active.workspace.folder)) {
+      if (active.connecting) throw new Failure('正在连接当前任务，请稍候。',409)
+      active.workspace.createUntitled()
+      return this.present(active,false,order)
+    }
+    const creating=cmd.action==='new' || cmd.action==='newDraft'
+    if (creating) await this.prepareDrafts()
+    const doc=creating ? this.library.newDocument() : this.library.open(cmd)
+    const {task,others}=creating ? {task:doc} : this.taskFor(doc)
+    let preferred
+    if (cmd.action==='open' && (task.data.current || task.data.detached && task.data.sessions.length) && this.bridge.preferredThread) {
+      const file=doc.path, current=task.data.current
+      preferred=await this.preferredSession(task,others)
+      if (order!==this.openOrder || file!==doc.path || task.data.current!==current) {
+        throw new Failure('任务已变化，请重新打开文档。',409)
+      }
+    }
+    const v=await this.openSelection(doc,preferred?.task ?? task,preferred,useBrowser,creating)
+    return this.present(v,useBrowser,order)
+  }
+  selectDocument(doc,task) {
+    const v=this.view(task,doc)
+    if (v.connecting) throw new Failure('正在连接当前任务，请稍候。',409)
+    if (v.doc.id!==doc.id) {
+      if (v.workspace.bound) v.workspace.activate(doc,true,v.workspace.folder)
+      else v.workspace.activate(doc,false) // Only the file chosen by the native picker.
+    }
+    return v
+  }
+  async openSelection(doc,task,preferred,useBrowser=false,creating=false) {
+    const v=this.selectDocument(doc,task)
+    if (!useBrowser || v.task.data.current && !v.watching.has(v.task.data.current)) {
+      await this.connect(v,'resume',{chosen:preferred?.id,allArchived:preferred?.allArchived,kind:preferred?.kind,
+        openFolder:creating ? undefined : v.workspace.folder})
+    }
+    return v
+  }
+  taskFor(doc) {
+    const [owner,...others]=this.taskOwners(doc)
+    if (owner) return {task:this.library.record(owner),others}
+    return {task:doc.workspace ? this.library.independentTask(doc) : doc}
+  }
+  // Looking at a file in the catalog must not create a task or a chat.
+  taskOwners(doc) {
+    const folder=path.dirname(doc.path)
+    // Drafts from unrelated chats share a physical directory. Preserve each
+    // original binding when opening them from the menu.
+    const drafts=this.library.isDraftRoot(folder)
+    if (drafts && doc.data?.current && (!doc.workspace || doc.workspace.folder===folder)) return [doc]
+    const folders=this.library.folderOwners()
+    // A file explicitly selected inside a task reopens in that task.
+    // Never infer a parent task from the path of an unselected file.
+    let root=folder
+    if (!drafts && !folders.has(folder)) {
+      let parent
+      for (const {workspace:w} of this.library.index) {
+        if (!w || w.closed || w.single || !w.members.includes(doc.id) || !containsDirectory(w.folder,folder)) continue
+        if (!parent || (w.openOrder ?? 0)>(parent.openOrder ?? 0)) parent=w
+      }
+      if (parent) root=parent.folder
+    }
+    const recent=folders.get(root)
+    // Prefer an established binding over an offline record. For a loose
+    // file, keep its own history first, then reuse the latest conversation
+    // in this exact directory. Never borrow one from a sibling task.
+    const matches=this.library.index.filter(item=>{
+      if (item.workspace) return !item.workspace.closed && item.workspace.folder===root &&
+        (!drafts || item.workspace.members.includes(doc.id))
+      return !drafts && item.path && path.dirname(item.path)===root && item.threadIds?.length
+    })
+    const includesFile=item=>item.id===doc.id || item.workspace?.members.includes(doc.id)
+    const linked=matches.filter(item=>item.ordinaryThreadId || item.threadIds?.length || item.workspace?.openOrder)
+    linked.sort((a,b)=>(b.workspace?.openOrder??0)-(a.workspace?.openOrder??0))
+    const own=linked.filter(includesFile)
+    const candidates=recent?.workspace.openOrder ? linked.filter(item=>item.workspace && !item.workspace.single)
+      : own.length ? own : linked
+    const owner=candidates[0] ?? matches.find(includesFile) ?? recent
+    return owner ? [owner,...candidates.slice(1)] : []
+  }
+  async preferredSession(task,others=[],justArchived) {
+    // Try the current chat of each eligible binding before older history.
+    const owners=new Map()
+    if (task.data.current) owners.set(task.data.current,task)
+    const history=task.data.sessions.map(s=>[s.id,task])
+    let id, complete=true
+    try {
+      for (const info of others) {
+        const [current,...previous]=this.library.sessionOrder(info)
+        if (!current) complete=false
+        if (current && !owners.has(current)) owners.set(current,info)
+        for (const old of previous) history.push([old,info])
+      }
+      for (const [old,info] of history) if (!owners.has(old)) owners.set(old,info)
+      const result=await this.bridge.preferredThread([...owners.keys()],justArchived)
+      if (result?.allArchived) return complete ? result : undefined
+      id=result?.id
+    } catch {
+      // Older or offline Codex versions still get the normal resume path.
+      return
+    }
+    const owner=owners.get(id)
+    if (!owner) return
+    if (owner!==task && !this.library.index.includes(owner)) throw new Failure('任务已变化，请重新打开文档。',409)
+    return {task:owner===task ? task : this.library.record(owner),id}
+  }
+  present(v,useBrowser,order) {
+    const {doc}=v
+    v.workspace.recordOpen(order,v.session.status==='connected')
+    this.current=v
+    clearTimeout(v.fallback)
+    const deep=useBrowser ? null : this.link(v)
+    const browserUrl=v.url
+    if (deep) {
+      v.fallback=setTimeout(()=>{
+        if (this.current===v && v.url===browserUrl) this.notify?.({event:'fallback',docId:doc.id,browserUrl,
+          message:'还没有检测到「'+doc.name+'」的工作台。要在浏览器中打开吗？'})
+      },this.timeout)
+      v.fallback.unref()
+    }
+    return {...this.list(),url:deep||v.url,browserUrl:v.url,docId:doc.id,warning:!useBrowser && !deep ? v.session.message : undefined}
+  }
+  async close() {
+    clearInterval(this.timer)
+    for (const job of this.generating.values()) job.abort()
+    for (const v of this.views.values()) {
+      clearTimeout(v.fallback)
+      delete v.directoryCheck
+      v.watching.clear()
+    }
+    await this.bridge.close()
+  }
+}

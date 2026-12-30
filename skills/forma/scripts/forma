@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+# Works with the signed 0.1.2 bundle as well as newer builds.
+cli=/Applications/Forma.app/Contents/Resources/bin/forma
+if [ ! -x "$cli" ]; then
+  echo '请先将 Forma.app 安装到「应用程序」文件夹。' >&2
+  exit 1
+fi
+if [ "$#" -eq 0 ]; then set -- open; fi
+exec "$cli" "$@"
