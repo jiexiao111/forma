@@ -7,6 +7,7 @@ import {Script} from 'node:vm'
 import {markdownLanguage} from '../web/vendor.js'
 import {inlineTarget} from '../web/images.js'
 import {checkImplementation} from './check-doc-implementation.mjs'
+import {reportImpact} from './inspect.mjs'
 
 const project = fileURLToPath(new URL('../',import.meta.url))
 const homes = {
@@ -298,6 +299,7 @@ export function checkDocs(root=project) {
 
 function run(root) {
   try {
+    reportImpact(project,root!==project)
     const {errors,warnings,summary}=checkDocs(root)
     for (const issue of warnings) console.warn('请复核  '+issue)
     for (const issue of errors) console.error('错误  '+issue)
@@ -313,7 +315,7 @@ function staged() {
   const git=(...args)=>execFileSync('git',args,{cwd:project,encoding:'utf8'})
   const changes=git('diff','--cached','--no-renames','--name-only','-z').split('\0')
   if (!changes.some(name=>markdown.test(name) || name.startsWith('docs/') ||
-    /^(?:tests|scripts|web|mac|service)\//.test(name))) return
+    /^(?:tests|scripts|web|mac|service|skills|bin|\.githooks)\//.test(name))) return
   const temp=mkdtempSync(join(tmpdir(),'forma-docs-'))
   try {
     // Check the actual commit, including partially staged edits, without changing the worktree.
@@ -329,10 +331,10 @@ function monitor() {
     const result=[]
     for (const entry of readdirSync(join(project,dir),{withFileTypes:true})) {
       const name=entry.name
-      if (name.startsWith('.') || name==='node_modules') continue
+      if ((name.startsWith('.') && name!=='.githooks') || name==='node_modules') continue
       const path=join(dir,name)
       if (entry.isDirectory()) {
-        if (dir || ['docs','tests','scripts','web','mac','service'].includes(name))
+        if (dir || ['docs','tests','scripts','web','mac','service','bin','skills','.githooks'].includes(name))
           result.push(path,...snapshot(path))
       } else if (dir || markdown.test(name)) {
         const s=lstatSync(join(project,path),{throwIfNoEntry:false})

@@ -2,6 +2,7 @@ import {execFileSync,spawnSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {readdirSync,readFileSync} from 'node:fs'
 import {join} from 'node:path'
+import {reportImpact} from './inspect.mjs'
 
 // Include untracked files and the documents used by the regression suite.
 export function inputs(root) {
@@ -93,6 +94,7 @@ export async function runUpdate(root,args,install,snapshot) {
     if (inputs(root).all!==initial.all) throw new InputsChanged('验证期间源码、脚本、测试或文档发生变化。')
   }
   try {
+    reportImpact(root)
     console.log('构建 Forma Test 并检查测试版与正式版是否隔离…')
     execFileSync(join(root,'scripts/build.sh'),['--test'],{cwd:root,stdio:'inherit'})
     isolation(root)
