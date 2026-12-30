@@ -143,7 +143,8 @@ export async function serve(app,preferredPort=0) {
           context={documentId:view.doc.id,version:pending.version}
         } else {
           file=previewLink(view,body)
-          if (body.window===true && app.notify) {
+          // Keep Markdown and its navigation stack inside the workbench.
+          if (body.window===true && app.notify && file.kind!=='markdown' && !body.source) {
             if (file.kind==='image') {
               await app.request(view,'imagewindow',{documentId:body.documentId,imageId:file.id})
             } else {

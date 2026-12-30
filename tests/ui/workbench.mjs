@@ -1893,7 +1893,7 @@ test('工作台离线交互', async t => {
     const request = {route:'./imagewindow',documentId:doc.id,imageId:'svg'}
     assert.deepEqual(requests.slice(start),[request,request])
   })
-  await t.test('侧边栏的文件链接直接请求独立预览，正文没有弹层或光标跳动', async t => {
+  await t.test('侧边栏的 HTML 链接直接请求独立预览，正文没有弹层或光标跳动', async t => {
     const original = {...doc}, start = requests.length
     t.after(async () => {
       await click('button[data-mode=edit]')
@@ -1916,6 +1916,35 @@ test('工作台离线交互', async t => {
     assert.deepEqual(requests.slice(start),[req,req])
     assert(!shown)
     assert.equal(view.state.selection.main.head,1)
+    assert.equal(text(),body)
+  })
+  await t.test('侧栏支持原生窗口时仍在页内阅读 Markdown，逐级返回后保留正文', async t => {
+    const original = {...doc}, dialog = q('#fileViewer')
+    dialog.showModal = () => { dialog.open = true }
+    dialog.close = () => { dialog.open = false; dialog.dispatchEvent(new Event('close')) }
+    t.after(async () => {
+      if (dialog.open) dialog.close()
+      await click('[data-mode=edit]')
+      Object.assign(doc,original,{imageWindow:undefined,preview:undefined})
+      await poll()
+    })
+    const body = '# Forma\n\n[使用指南目录](docs/guide/README.md)'
+    Object.assign(doc,{text:body,imageWindow:true,version:'inline-guide',preview:({source})=>
+      Response.json(source ? {kind:'markdown',id:'chapter',name:'章节.md',text:'# 章节'} :
+        {kind:'markdown',id:'guide',name:'README.md',text:'[章节](章节.md)'})})
+    await poll()
+    await click('[data-mode=read]')
+    q('#editor a.md-link').click()
+    await wait(5)
+    assert(dialog.open)
+    assert.equal(q('#fileReader .cm-content').getAttribute('contenteditable'),'false')
+    q('#fileReader a.md-link').click()
+    await wait(5)
+    assert.equal(requests.at(-1).source,'guide')
+    assert.equal(q('#fileCaption').textContent,'章节.md')
+    await click('#backFile')
+    assert.equal(q('#fileCaption').textContent,'README.md')
+    await click('#closeFileViewer')
     assert.equal(text(),body)
   })
   await t.test('阅读时单击图片放大，单击链接只读展示文件，返回正文后保留位置', async t => {
