@@ -1,4 +1,5 @@
 import {checkDocumentedControls} from './check-doc-controls.mjs'
+import {limits} from './doc-facts.mjs'
 
 // Read only the supplied snapshot, including for --staged. Never execute its source.
 const guide='docs/guide/'
@@ -8,14 +9,6 @@ const modes=guide+'编辑与排版/切换模式与快捷键.md'
 const materials=guide+'编辑与排版/引用素材.md'
 const editor='docs/product/文档创作/编辑与阅读.md'
 const ui='web/index.html'
-
-// Only accept products of literal integers. A changed representation needs review.
-function bytes(source,key) {
-  const expression=source.match(new RegExp('^\\s*(?:export\\s+)?const\\s+'+key+'\\s*=\\s*([\\d_* \\t]+);?[ \\t]*(?://.*)?$','m'))?.[1]
-  if (!expression) return
-  const factors=expression.split('*').map(s=>Number(s.trim().replaceAll('_','')))
-  if (factors.every(n=>Number.isSafeInteger(n) && n>0)) return factors.reduce((a,b)=>a*b)
-}
 
 export function checkImplementation(pages,read,report,warnings) {
   let count=0
@@ -68,7 +61,7 @@ export function checkImplementation(pages,read,report,warnings) {
     if (!formatting.has(name)) report(editor,'仍列出「'+name+'」，但 '+ui+' 的选区工具栏没有该按钮')
   }
 
-  const library=read('service/library.mjs'),assets=read('service/materials.mjs')
+  const sizes=limits(read)
   for (const [file,key,rule] of [
     [guide+'开始写作/打开文档.md','MAX_BYTES',/Markdown 文件[^\n。]*?(\d+)\s*(KB|MB)/i],
     [materials,'uploadLimit',/单个文件[^\n。]*?(\d+)\s*(KB|MB)/i],
@@ -77,7 +70,7 @@ export function checkImplementation(pages,read,report,warnings) {
   ]) {
     count++
     const doc=prose(file).match(rule)
-    const size=bytes(key==='MAX_BYTES'?library:assets,key)
+    const size=sizes[key]
     if (!size) report(file,'无法读取服务端限制 '+key+'，请复核提取规则')
     else if (!doc || Number(doc[1])*(doc[2].toUpperCase()==='MB'?1048576:1024)!==size)
       report(file,'请核对 '+key+'，服务端为 '+(size%1048576?size/1024+' KB':size/1048576+' MB')+'，文档为 '+(doc?doc[1]+' '+doc[2]:'未找到'))

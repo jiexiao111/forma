@@ -1,4 +1,5 @@
 import {parseArgs} from 'node:util'
+import {projectFacts,formatFacts} from './doc-facts.mjs'
 import {execFileSync} from 'node:child_process'
 import {existsSync,lstatSync,readFileSync} from 'node:fs'
 import {join,posix,resolve} from 'node:path'
@@ -124,6 +125,7 @@ function graph(files) {
 
 export function inspect(root=project,options={}) {
   const {before,after,changes,rev}=snapshots(root,options)
+  if (options.facts) return projectFacts(after)
   const previous=graph(before),current=graph(after)
   const query=options.feature,all=sorted([...before.keys(),...after.keys()])
   const targets=options.file?[options.file]:query?all.filter(p=>stem(p)===stem(query)):
@@ -220,14 +222,15 @@ export function reportImpact(root,staged=false) {
 if (process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
   try {
     const {values}=parseArgs({options:{
-      staged:{type:'boolean'},json:{type:'boolean'},file:{type:'string'},
+      staged:{type:'boolean'},json:{type:'boolean'},facts:{type:'boolean'},file:{type:'string'},
       feature:{type:'string'},base:{type:'string'},help:{type:'boolean'},
     }})
-    if (values.help) console.log('node scripts/inspect.mjs [--file 相对路径 | --feature 模块名或页面名] [--base 修订] [--staged] [--json]')
+    if (values.help) console.log('node scripts/inspect.mjs [--file 相对路径 | --feature 模块名或页面名 | --facts] [--base 修订] [--staged] [--json]')
     else {
       if (values.file && values.feature) throw Error('请选择 --file 或 --feature')
+      if (values.facts && (values.file || values.feature || values.base)) throw Error('--facts 仅与 --staged 和 --json 组合使用')
       const result=inspect(project,values)
-      console.log(values.json?JSON.stringify(result,null,2):formatImpact(result))
+      console.log(values.json?JSON.stringify(result,null,2):values.facts?formatFacts(result):formatImpact(result))
     }
   } catch (e) { console.error(e.message);process.exitCode=1 }
 }

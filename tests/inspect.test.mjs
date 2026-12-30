@@ -84,3 +84,23 @@ test('不跟随符号链接读取项目外的内容',t=>{
   symlinkSync('../local.txt',join(root,'docs/链接.md'))
   assert.deepEqual(inspect(root,{file:'docs/链接.md'}).items[0].code,[])
 })
+
+test('按工作区或暂存内容生成版本、限制、格式和测试入口，不执行源码',t=>{
+  const {root,put,git}=fixture(t)
+  put('mac/Info.plist','<key>CFBundleVersion</key><string>7</string><key>CFBundleShortVersionString</key><string>1.2</string><key>LSMinimumSystemVersion</key><string>13</string>')
+  put('service/library.mjs','export const MAX_BYTES=8*1024*1024')
+  const assets="throw Error('禁止执行')\nconst imageTypes={'.png':'image/png'}\nconst textTypes=new Set(['.txt'])\nconst textLimit=1024\nconst imageLimit=2048\nconst uploadLimit="
+  put('service/materials.mjs',assets+'4096')
+  git('add','.')
+  put('service/materials.mjs',assets+'8192')
+  put('tests/new.test.mjs','throw Error()')
+  const staged=inspect(root,{facts:true,staged:true}),live=inspect(root,{facts:true})
+  assert.equal(staged.release.version,'1.2')
+  assert.equal(staged.limitsBytes.uploadLimit,4096)
+  assert.equal(live.limitsBytes.uploadLimit,8192)
+  assert.deepEqual(live.preview,{images:['.png'],text:['.txt']})
+  assert.deepEqual(staged.tests,['tests/check.test.mjs'])
+  assert.deepEqual(live.tests,['tests/check.test.mjs','tests/new.test.mjs'])
+  put('service/materials.mjs',assets+'getLimit()')
+  assert.throws(()=>inspect(root,{facts:true}),/uploadLimit/)
+})

@@ -39,7 +39,8 @@ export function checkDocumentedControls(pages,read,report,html,buttons) {
     ...captures(app,/total == null \? '(.)' : number\.format\(total\)/g)]
   const controls=[
     ['协作改稿/README',pending],
-    ['开始写作/打开文档',windowName],
+    ['开始写作/打开文档',[...windowName,
+      ...captures(mac,/add\(menu, "([^"]+)", "[^"]+", #selector\(createDraft\)/g)]],
     ['编辑与排版/README',[...modes,...saved,...windowName]],
     ['协作改稿/逐条审阅',[...pending,...reviewActions]],
     ['协作改稿/批量审阅',[...pending,...batch,...windowName]],

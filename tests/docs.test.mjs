@@ -72,11 +72,14 @@ test('反查不同场景的旧入口，其他窗口、注释、示例和计划�
   change('web/zoom.js','>适应窗口</button>','>适应屏幕</button>')
   change('mac/FilesWindow.swift','"拷贝文件路径"','"复制文件路径"')
   change('mac/Forma.swift','add(menu, "打开文档…"','add(menu, "打开稿件…"')
+  change('mac/Forma.swift','"新建文档", "square.and.pencil", #selector(createDraft)','"独立草稿", "square.and.pencil", #selector(createDraft)')
+  appendFileSync(join(root,'docs/guide/开始写作/打开文档.md'),'\n在草稿箱点「新建文档」。\n')
   change('web/workspace.js',"'移动到…'","'移动文档…'")
   change('web/tablemenu.js',"'左对齐'","'靠左'")
   appendFileSync(join(root,'docs/guide/编辑与排版/编辑表格.md'),'\n点「左对齐」。\n')
   appendFileSync(join(root,'web/workspace.js'),"\n// ['move'+type,'moveIcon','移动到…',move]\n")
   const errors=checkDocs(root).errors
+  assert(errors.some(e=>e.includes('开始写作/打开文档.md') && e.includes('「新建文档」')))
   const reverse=errors.filter(e=>e.includes('当前场景未找到'))
   for (const [file,name] of [
     [batch,'批量拒绝'],['design/审阅改稿/批量审阅','批量拒绝'],['design-spec/审阅改稿/批量审阅','全部折叠'],
@@ -124,6 +127,11 @@ test('识别断链、导航缺口、架构图差异和无效脚本，忽略 Mark
     '[测试](tests/ui/reader.mjs)', '[引用][示例]', '', '[示例]: 不存在.md',
     '', '`[演示](忽略.md)`', '', '```md','![忽略](忽略.png)','```','',
   ].join('\n'))
+  const repeated='保留设计取舍、权限边界、失败后的恢复路径和可复现的验证条件，修改时先核对实际行为，再对照'
+  appendFileSync(file,'\n'+repeated+'**[说明](PRODUCT.md)**。\n\n当前共有 123 篇文档。\n\n当时通过 320 项测试。\n')
+  appendFileSync(join(root,'PRODUCT.md'),'\n'+repeated+'[说明](README.md)。\n')
+  const plist=join(root,'mac/Info.plist')
+  writeFileSync(plist,readFileSync(plist,'utf8').replace('CFBundleShortVersionString','gone'))
   writeFileSync(join(root,'docs/design/未配对.md'),'# 未配对\n')
   rmSync(join(root,'docs/collaboration/文档检查.md'),{force:true})
   const agent=join(root,'AGENTS.md')
@@ -148,6 +156,9 @@ test('识别断链、导航缺口、架构图差异和无效脚本，忽略 Mark
   writeFileSync(prompt,readFileSync(prompt,'utf8').replace('## 05 ','## 06 '))
   const {errors,warnings}=checkDocs(root)
   const result=errors.join('\n')
+  assert.match(result,/无法提取项目数据.*version/)
+  assert(warnings.some(w=>w.includes('有相同段落') && w.includes('PRODUCT.md:') && w.includes('README.md:')))
+  assert.equal(warnings.filter(w=>w.includes('当前数量')).length,1)
   assert.match(result,/周期整理专项须按/)
   for (const hint of ['建议使用中文场景名','只有一篇短正文','目录超过三级','超过 600 字'])
     assert(warnings.some(w=>w.includes(hint)),hint)

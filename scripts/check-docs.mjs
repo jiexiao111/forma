@@ -8,6 +8,7 @@ import {markdownLanguage} from '../web/vendor.js'
 import {inlineTarget} from '../web/images.js'
 import {checkImplementation} from './check-doc-implementation.mjs'
 import {reportImpact} from './inspect.mjs'
+import {projectFacts} from './doc-facts.mjs'
 
 const project = fileURLToPath(new URL('../',import.meta.url))
 const homes = {
@@ -86,7 +87,10 @@ function parsePage(text, report) {
       for (let k=1; anchors.has(id); k++) id = base+'-'+k
       anchors.add(id)
     }
-    if (n.name==='Paragraph' && raw.length>=60 && !raw.includes('](')) paragraphs.push(raw.trim())
+    if (n.name==='Paragraph' && raw.length>=45) {
+      const normalized=raw.replace(/\[([^\]]+)\]\([^)]+\)/g,'$1').replace(/[\s*_\x60]/g,'')
+      if (normalized.length>=45) paragraphs.push({normalized,line:line(n.from)})
+    }
     if (n.name==='LinkReference') {
       const key=node.getChild('LinkLabel'), url=node.getChild('URL')
       if (key && url) refs.set(canonical(sliceText(text,key)),sliceText(text,url).replace(/^<|>$/g,''))
@@ -208,9 +212,15 @@ export function checkDocs(root=project) {
   let count=0
   const paras=new Map()
   for (const [file,page] of pages) {
-    for (const p of page.paragraphs) {
-      if (paras.has(p)) warnings.push(file+' 与 '+paras.get(p)+' 有相同段落')
-      else paras.set(p,file)
+    for (const {normalized,line} of page.paragraphs) {
+      const at=file+':'+line
+      if (paras.has(normalized)) warnings.push(at+' 与 '+paras.get(normalized)+' 有相同段落，建议保留一处并互链')
+      else paras.set(normalized,at)
+    }
+    // Historical runs are evidence. Flag only explicit inventories presented as current.
+    for (const [index,line] of page.prose.split('\n').entries()) {
+      if (/(?:当前|现有|目前|本项目).{0,10}(?:共|共有|有|跟踪)?\s*\d+\s*(?:篇文档|个本地链接|项实现核对|个测试文件|个回归入口)/.test(line))
+        warnings.push(file+':'+(index+1)+' 手工维护的当前数量容易过时，请改用检查结果或 inspect.mjs --facts')
     }
     for (const {target,line,image} of page.links) {
       if (!target || /^(?:https?:|mailto:|tel:|\/\/)/i.test(target)) continue
@@ -287,6 +297,8 @@ export function checkDocs(root=project) {
   if (!pages.get('docs/engineering/README.md')?.out.has('docs/backlog/README.md'))
     warnings.push('工程记录缺少暂缓事项入口')
   checkDiagrams(read,report)
+  const facts=new Map(['mac/Info.plist','service/materials.mjs','service/library.mjs'].map(path=>[path,read(path)]))
+  try { projectFacts(facts) } catch (error) { report('scripts/doc-facts.mjs',error.message) }
   const checks=checkImplementation(pages,read,report,warnings)
   for (const path of scripts) {
     const input=read(path)
