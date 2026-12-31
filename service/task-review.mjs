@@ -63,9 +63,48 @@ export function openReviewDocument(view,body) {
   throw stale()
 }
 
-export function taskReview(view,body,apply) {
+// A case belongs to the whole submission. Recheck all members before
+// changing only its pending metadata, never the decisions or Markdown.
+function saveFeedback(plan,{group,index,result,note}) {
+  if (typeof group!=='string' || !group || !Number.isInteger(index) || index<0 ||
+      !['ok','adjust','skip'].includes(result) || (note!==undefined &&
+      (result!=='adjust' || typeof note!=='string' || !note.isWellFormed() || note.includes('\0') || note.length>500))) {
+    throw new Failure('请核对体验反馈，调整说明最多 500 字。')
+  }
+  const items=plan.flatMap(p=>p.items)
+  const spec=items[0]?.spec
+  if (!spec?.cases?.[index] || items.some(s=>s.spec.casesStale || s.spec.stale)) {
+    throw new Failure('体验用例已变化，请刷新后重新核对。',409)
+  }
+  const feedback=spec.feedback.slice()
+  feedback[index]={result,...(note?.trim() ? {note} : {})}
+  const saved=[]
+  try {
+    for (const {doc,items} of plan) {
+      const ids=new Set(items.map(s=>s.id))
+      const before=doc.data.pending
+      const updates=new Map()
+      for (const s of before) {
+        if (ids.has(s.id)) updates.set(s.id,{...s,spec:{...s.spec,feedback}})
+      }
+      doc.replacePending(updates)
+      saved.push({doc,before})
+    }
+  } catch {
+    let incomplete=false
+    for (const {doc,before} of saved.reverse()) {
+      doc.data.pending=before
+      try { doc.persist() } catch { incomplete=true }
+    }
+    throw new Failure(incomplete ? '部分体验反馈无法恢复，请刷新后核对。' : '体验反馈未保存，请重试。',500)
+  }
+  return {feedback}
+}
+
+export function taskReview(view,body,op) {
   const w=view.workspace,scope=agentScope(w)
-  if (!scope || body.documentId!==view.doc.id || (apply && body.scope!==scope)) {
+  const apply=op==='taskdecide'
+  if (!scope || body.documentId!==view.doc.id || (op!=='taskreview' && body.scope!==scope)) {
     throw new Failure('任务已变化，请重新打开批量审阅。',409)
   }
   const {decision,selection}=body
@@ -101,6 +140,10 @@ export function taskReview(view,body,apply) {
       return {...s,batch:item.turnId||s.id,submittedAt:item.submittedAt,...(spec ? {spec} : {})}
     })
     if (!apply) {
+      if (op==='taskfeedback') {
+        const targets=items.filter(s=>s.spec && s.spec.group===body.group)
+        if (targets.length) plan.push({doc,items:targets})
+      }
       documents.push({id,name,version,items})
       continue
     }
@@ -120,6 +163,7 @@ export function taskReview(view,body,apply) {
     // Partial decisions, re-generated suggestions or changed base versions
     // cannot reuse the old review as evidence for the remaining selection.
     checkSpecGroups(documents.flatMap(doc=>doc.items))
+    if (op==='taskfeedback') return saveFeedback(plan,body)
     return {scope,documents,unavailable}
   }
   if (plan.length!==wanted.size) throw new Failure('部分文档已不可用，请刷新后重试。',409)

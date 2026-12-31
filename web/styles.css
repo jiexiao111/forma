@@ -724,17 +724,40 @@ body.keyboard #comparison:focus {outline:2px solid var(--ring)}
 .tr-decision>summary .tr-name {font-weight:600}
 .tr-feature>.tr-line {margin-top:6px}
 .tr-facts {margin:0;line-height:1.6}
-.tr-requests,.tr-feature>.tr-facts {margin:0 8px 6px 51px}
-.tr-requests>summary,.tr-evidence>summary {color:var(--muted);padding-block:4px}
+.tr-requests,.tr-cases {margin:0 8px 6px 51px}
+.tr-requests>summary,.tr-evidence>summary,.tr-cases>summary {color:var(--muted);padding-block:4px}
+.tr-requests {margin-top:6px}
+.tr-cases {padding-bottom:6px;border-bottom:1px solid var(--hair)}
+.tr-cases>summary {color:var(--accent);font-weight:550}
+.tr-cases ol {margin:0;padding-left:1.5em}
+.tr-cases li {padding-block:4px 6px;overflow-wrap:anywhere}
+.tr-cases li::marker {color:var(--muted)}
+.tr-step,.tr-expected,.tr-comment {white-space:pre-wrap}
+.tr-step {color:var(--prose-ink);font-weight:520}
+.tr-expected span {color:var(--muted);margin-right:8px}
+.tr-responses,.tr-edit-feedback {display:flex;align-items:center;flex-wrap:wrap;gap:4px;margin:4px 0 0 -6px}
+.tr-cases button {font-size:.75rem;color:var(--type);background:var(--track)}
+.tr-cases button[aria-pressed=true],.tr-edit-feedback button:first-of-type {background:var(--tint);color:var(--strong);font-weight:600}
+.tr-cases button[aria-pressed=true]::before {content:"";width:5px;height:5px;border-radius:50%;background:currentColor}
+.tr-cases button:enabled:hover {background:var(--hover);color:var(--ink)}
+.tr-edit-feedback textarea {
+  margin-left:6px;width:100%;min-width:0;resize:vertical;font:inherit;
+  border:1px solid var(--muted);background:var(--paper);color:var(--ink);border-radius:6px;padding:5px 7px
+}
+.tr-edit-feedback textarea::placeholder {color:var(--muted)}
+.tr-edit-feedback textarea:focus {outline:2px solid var(--ring);outline-offset:1px}
+.tr-comment {margin-top:4px;color:var(--alert)}
+.tr-hint {font-size:.75rem;color:var(--muted);text-wrap:pretty}
 .tr-notes,.tr-evidence>summary,.tr-evidence>.tr-facts,.tr-review-title {margin-inline:69px 8px}
 .tr-evidence>summary {color:var(--accent)}
 .tr-facts>div {display:grid;grid-template-columns:5.75em minmax(0,1fr);gap:6px;padding-block:2px}
 .tr-facts dt,.tr-missing,.tr-review-title {color:var(--muted)}
 .tr-facts dd {margin:0;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--prose-ink)}
+.tr-facts .tr-question :is(dt,dd) {color:var(--strong);font-weight:600}
 .tr-notes>*+p {margin-top:3px}
 .tr-stale,.tr-facts .tr-open :is(dt,dd) {color:var(--alert);font-weight:550}
 @media(max-width:440px) {
-  .tr-requests,.tr-feature>.tr-facts,.tr-notes,.tr-evidence>summary,.tr-evidence>.tr-facts,.tr-review-title {margin-left:32px}
+  .tr-requests,.tr-cases,.tr-notes,.tr-evidence>summary,.tr-evidence>.tr-facts,.tr-review-title {margin-left:32px}
   .tr-facts>div {display:block}
   .tr-facts :is(dt,dd) {display:inline}
   .tr-facts dt {margin-right:8px}
@@ -755,7 +778,8 @@ body.keyboard #comparison:focus {outline:2px solid var(--ring)}
 @media (pointer:coarse) {
   #taskReview {--tr-row:44px}
   #trMode,.tr-filter label {min-height:44px}
-  .tr-requests>summary,.tr-evidence>summary {padding-block:calc((var(--tr-row) - var(--detail-leading)) / 2)}
+  .tr-requests>summary,.tr-evidence>summary,.tr-cases>summary {padding-block:calc((var(--tr-row) - var(--detail-leading)) / 2)}
+  .tr-cases button {min-height:44px}
 }
 @media (max-width:400px) {
   #trTotal {display:none}

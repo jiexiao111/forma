@@ -30,7 +30,8 @@ export function checkDocumentedControls(pages,read,report,html,buttons) {
     ...captures(task,/picked\.size\s*\?\s*'([^']+)'\s*:\s*'([^']+)'/g)]
   const batch=[...ids('trToggleAll','trAccept','trReject'),
     ...captures(html,/id="trAll"[^>]*>([^<]+)|<option value="(?:path|batch|spec)">([^<]+)/g),
-    ...captures(task,/row\(list,'(未关联决策)'|node\('(?:summary|p)','(会话原话（送审方提供）|没有独立复核记录|建议已变化，需重新复核)'/g),
+    ...captures(task,/row\(list,'(未关联决策)'|node\('(?:summary|p)','(原话与约束（送审方提供）|没有独立复核记录|建议已变化，需重新复核)'/g),
+    ...captures(task,/button\((?:actions|editor),'([^']+)'/g),
     ...captures(task,/textContent\s*=\s*open\s*\?\s*'([^']+)'/g)]
   const single=[...pending,...reviewActions,...protection]
   const conflicts=[...conflict,...captures(html,/id="localBlock"[^>]*><h3>([^<]+)/g),

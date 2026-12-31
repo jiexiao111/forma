@@ -16,27 +16,41 @@ function text(value,field,max=2000) {
 // Original messages are excerpts supplied by the submitting session. Never
 // infer them from a patch, silently shorten them or treat a note as approval.
 export function validateSpec(spec) {
-  fields(spec,['feature','requests','constraints','decisions'])
-  const {feature,requests,constraints,decisions}=spec
+  fields(spec,['feature','requests','constraints','decisions','cases'])
+  const {feature,requests,constraints,decisions,cases}=spec
   text(feature,'功能名称',160)
   requireField(Array.isArray(requests) && requests.length && requests.length<=16,'用户原话')
   for (const message of requests) text(message,'用户原话',16000)
   requireField(requests.join('').length<=16000,'原话总长度')
   if (constraints!==undefined) text(constraints,'已确认约束')
+  // Older submissions and non-product edits need no interactive walkthrough.
+  if (cases!==undefined) {
+    requireField(Array.isArray(cases) && cases.length>=1 && cases.length<=3,'体验用例数量')
+    const seen=new Set()
+    for (const item of cases) {
+      fields(item,['action','expected'])
+      text(item.action,'体验操作',300)
+      text(item.expected,'体验预期',300)
+      const key=JSON.stringify([item.action.trim(),item.expected.trim()])
+      requireField(!seen.has(key),'重复体验用例')
+      seen.add(key)
+    }
+  }
   requireField(Array.isArray(decisions) && decisions.length && decisions.length<=50,'决策列表')
   const ids=new Set()
   for (const entry of decisions) {
-    fields(entry,['id','title','choice','limit','evidence','review'])
+    fields(entry,['id','title','choice','change','limit','evidence','review'])
     const {id,title,review}=entry
     requireField(typeof id==='string' && /^[a-zA-Z0-9_-]{1,64}$/.test(id) && !ids.has(id),'决策编号')
     ids.add(id)
     text(title,'决策名称',160)
-    for (const key of ['choice','limit','evidence']) if (entry[key]!==undefined) text(entry[key],key)
+    for (const key of ['choice','change','limit','evidence']) if (entry[key]!==undefined) text(entry[key],key)
     if (review!==undefined) {
-      fields(review,['expected','findings','open'])
+      fields(review,['expected','findings','open','gap'])
       text(review.expected,'独立预期')
       text(review.findings,'复核发现')
       if (review.open!==undefined) text(review.open,'待判断事项')
+      if (review.gap!==undefined) text(review.gap,'验证缺口')
     }
   }
   return spec
@@ -68,7 +82,13 @@ export function attachSpec(spec,entries,plan,group,scope) {
     }
   }
   requireField(counts.size===pool.size,'未关联的决策')
-  for (const [id,detail] of pool) detail.count=counts.get(id)
+  for (const [id,detail] of pool) {
+    detail.count=counts.get(id)
+    if (detail.cases) {
+      detail.caseCount=plan.reduce((sum,item)=>sum+(item.created ? 1 : item.items.length),0)
+      detail.feedback=detail.cases.map(()=>null)
+    }
+  }
 }
 
 // Ordinary continuations have no fresh review. An explicit new submission
@@ -84,6 +104,8 @@ export function continueSpec(item,old,covered) {
   } else if (item.specScope!==old.specScope ||
       !old.spec.requests.every((line,i)=>line===item.spec.requests[i])) {
     throw new Failure('续改请保留原始需求和更正顺序，不同决策请分开提交。',409)
+  } else if (old.spec.constraints && old.spec.constraints!==item.spec.constraints && !item.spec.change) {
+    throw new Failure('已确认约束有变化，请在决策的 change 中说明原约定与新行为。',409)
   }
 }
 
@@ -95,12 +117,16 @@ export function reviewSpec(item,scope,version) {
 // Named reads must not open non-requested siblings just to check a decision.
 // Be conservative when the caller has not retrieved the entire group.
 export function checkSpecGroups(items,partial=false) {
-  const groups=new Map()
+  const groups=new Map(),features=new Map()
   for (const {spec} of items) {
     if (!spec) continue
     const key=spec.group+'/'+spec.decision
     if (!groups.has(key)) groups.set(key,[])
     groups.get(key).push(spec)
+    if (spec.cases) {
+      if (!features.has(spec.group)) features.set(spec.group,[])
+      features.get(spec.group).push(spec)
+    }
   }
   for (const group of groups.values()) {
     const incomplete=group.some(s=>s.count!==group.length)
@@ -109,6 +135,13 @@ export function checkSpecGroups(items,partial=false) {
         s.stale=true
         if (partial && incomplete) s.incomplete=true
       }
+    }
+  }
+  // A use case spans a feature. A missing decision invalidates the walkthrough,
+  // even when each of the remaining decisions is individually complete.
+  for (const feature of features.values()) {
+    if (feature.some(s=>s.caseCount!==feature.length || s.stale)) {
+      for (const s of feature) s.casesStale=true
     }
   }
 }

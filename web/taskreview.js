@@ -23,11 +23,13 @@ function facts(parent,entries) {
 }
 
 function decisionDetails(parent,group,fileCount) {
-  const {choice,limit,evidence,review}=group[0].spec
+  const {choice,change,limit,evidence,review}=group[0].spec
   const stale=group.some(item=>item.spec.stale)
   const notes=node('div',undefined,'tr-notes')
-  facts(notes,[['AI 自主决策',choice],['实现限制',limit],['待确认',review?.open,'tr-open']])
+  const questions=[['约定有变',change,'tr-open'],['AI 的选择',choice],['需要你判断',review?.open,'tr-question'],
+    ['尚未验证',review?.gap,'tr-open']]
   if (stale) notes.append(node('p','建议已变化，需重新复核','tr-stale'))
+  else facts(notes,questions)
   if (!review) notes.append(node('p','没有独立复核记录','tr-missing'))
   if (notes.childElementCount) parent.append(notes)
 
@@ -35,9 +37,117 @@ function decisionDetails(parent,group,fileCount) {
   const label=review ? (stale?'历史 AI 复核意见与 ':'AI 复核意见与 ') : '查看 '
   details.append(node('summary',label+fileCount+' 篇文档'))
   if (review) details.append(node('p','复核意见由送审方提供','tr-review-title'))
-  facts(details,[['预期行为',review?.expected],['复核发现',review?.findings],['验证依据',evidence]])
+  facts(details,[...(stale ? questions : []),['实现限制',limit],['预期行为',review?.expected],
+    ['复核发现',review?.findings],['验证依据',evidence]])
   parent.append(details)
   return details
+}
+
+// Experience feedback belongs to the pending feature. It never changes the
+// selection or submits an edit, and a user can continue without answering.
+function experience(group,expanded,drafts,save) {
+  const spec=group[0].spec
+  const stale=group.some(s=>s.spec.casesStale || s.spec.stale)
+  const section=node('details',undefined,'tr-cases')
+  section.dataset.key='cases:'+spec.group
+  section.open=expanded ? expanded.has(section.dataset.key) : !stale && !spec.feedback?.every(Boolean)
+  const heading=node('summary')
+  const list=node('ol')
+  section.append(heading,list)
+  let answers=spec.feedback ?? spec.cases.map(()=>null)
+  const refresh=[]
+  const label=()=>{
+    const pending=answers.filter(a=>!a).length
+    const adjust=answers.filter(a=>a?.result==='adjust').length
+    heading.textContent=stale ? '历史体验用例 · 建议已变化' :
+      '体验用例 · '+answers.length+' 条'+(adjust ? '，'+adjust+' 条需要调整' : pending ? '（可跳过）' : '，已记录反馈')
+  }
+  label()
+  for (const [index,{action,expected}] of spec.cases.entries()) {
+    const item=node('li')
+    item.append(node('p',action,'tr-step'))
+    const result=node('p',undefined,'tr-expected')
+    result.append(node('span','预期'),document.createTextNode(expected))
+    item.append(result)
+    list.append(item)
+    if (stale) continue
+    const draft=spec.group+':'+index
+    const actions=node('div',undefined,'tr-responses')
+    const editor=node('div',undefined,'tr-edit-feedback')
+    const note=node('textarea')
+    note.rows=2
+    note.maxLength=500
+    note.placeholder='哪里和预期不同？（选填，最多 500 字）'
+    note.setAttribute('aria-label','第 '+(index+1)+' 条体验的调整说明')
+    editor.append(note)
+    editor.hidden=true
+    function button(parent,title,handle) {
+      const btn=node('button',title)
+      btn.type='button'
+      btn.onclick=handle
+      parent.append(btn)
+      return btn
+    }
+    const comment=node('p',undefined,'tr-comment')
+    const controls=new Map()
+    function display() {
+      const answer=answers[index]
+      for (const [value,btn] of controls) btn.setAttribute('aria-pressed',String(answer?.result===value))
+      comment.textContent=answer?.note || ''
+      comment.hidden=!comment.textContent || !editor.hidden
+    }
+    actions.setAttribute('role','group')
+    actions.setAttribute('aria-label','第 '+(index+1)+' 条体验反馈')
+    async function record(value) {
+      const message=value==='adjust' ? note.value.trim() : ''
+      const answer={result:value,...(message ? {note:message} : {})}
+      const updated=await save(index,answer)
+      const active=section.closest('dialog[open]') && section.open
+      if (!updated) {
+        if (value==='adjust') drafts.set(draft,note.value)
+        if (active) (value==='adjust' ? note : controls.get(value)).focus()
+        return
+      }
+      drafts.delete(draft)
+      answers=updated
+      editor.hidden=true
+      actions.hidden=false
+      for (const display of refresh) display()
+      label()
+      if (active) controls.get(value).focus({preventScroll:true})
+    }
+    controls.set('ok',button(actions,'符合预期',()=>record('ok')))
+    function startEdit(value) {
+      actions.hidden=true
+      editor.hidden=false
+      comment.hidden=true
+      note.value=value
+      drafts.set(draft,value)
+    }
+    note.oninput=()=>drafts.set(draft,note.value)
+    controls.set('adjust',button(actions,'需要调整',()=>{
+      startEdit(answers[index]?.note || '')
+      note.focus()
+    }))
+    controls.set('skip',button(actions,'跳过',()=>record('skip')))
+    button(editor,'保存反馈',()=>record('adjust'))
+    button(editor,'取消',()=>{
+      drafts.delete(draft)
+      editor.hidden=true
+      actions.hidden=false
+      display()
+      controls.get('adjust').focus()
+    })
+    item.append(actions,editor,comment)
+    refresh.push(display)
+    display()
+    if (drafts.has(draft)) {
+      startEdit(drafts.get(draft))
+      section.open=true
+    }
+  }
+  if (!stale) section.append(node('p','反馈随待审稿保存。需要调整时，请在原会话让 AI 读取反馈。','tr-hint'))
+  return section
 }
 
 // Keep both sides copyable verbatim. Suggestion boundaries and decisions are
@@ -66,6 +176,8 @@ export function setupTaskReview(request,ready,submit,openDocument,restore) {
   }
   let data,lastScope,busy=false,checks=[]
   const picked=new Set()
+  // Keep unsaved text while regrouping in this dialog, never across tasks.
+  const drafts=new Map()
   const scroller=list.parentElement
   let jumping=false
   dialog.addEventListener('cancel',event=>{ if (jumping) event.preventDefault() })
@@ -93,7 +205,7 @@ export function setupTaskReview(request,ready,submit,openDocument,restore) {
     }
   }
   // Include the request history and decision details, never separate conflict actions.
-  const rows=':is(.tr-line > details,.tr-requests,.tr-evidence)'
+  const rows=':is(.tr-line > details,.tr-requests,.tr-evidence,.tr-cases)'
   function fullyOpen() {
     return !!items.length && !list.querySelector(rows+':not([open])')
   }
@@ -129,9 +241,27 @@ export function setupTaskReview(request,ready,submit,openDocument,restore) {
     latest.textContent='保留最新建议（'+overlaps.length+' 组）'
     retry.textContent=(picked.size?'重新生成所选冲突':'重新生成全部冲突')+'（'+groups.length+'）'
     retry.disabled=busy || !groups.length
-    for (const btn of list.querySelectorAll('button')) btn.disabled=busy
+    for (const btn of list.querySelectorAll('button,textarea')) btn.disabled=busy
     mode.disabled=el('trRefresh').disabled=busy
     toggleAll.disabled=busy || !items.length
+  }
+  async function saveFeedback(group,index,answer) {
+    if (busy || !data) return
+    busy=true
+    update()
+    status.textContent='正在保存体验反馈…'
+    try {
+      const {feedback}=await request('taskfeedback',{scope:data.scope,group:group[0].spec.group,index,...answer})
+      for (const item of group) item.spec.feedback=feedback
+      status.textContent=answer.result==='adjust' ? '反馈已保存。请保留待审稿，在原会话让 AI 读取反馈并调整。' :
+        '体验反馈已保存，待审建议不变。'
+      return feedback
+    } catch (error) {
+      status.textContent='反馈未保存。'+error.message
+    } finally {
+      busy=false
+      update()
+    }
   }
   function bind(box,items,label) {
     const ids=items.map(s=>s.id)
@@ -254,16 +384,16 @@ export function setupTaskReview(request,ready,submit,openDocument,restore) {
       const legacy=features.get(undefined)
       features.delete(undefined)
       for (const [key,group] of features) {
-        const {feature,requests,constraints}=group[0].spec
+        const {feature,requests,constraints,cases}=group[0].spec
         const root=row(list,feature,group,'read',0,'feature:'+key,true)
         root.className='tr-feature'
+        if (cases) root.append(experience(group,expanded,drafts,(index,answer)=>saveFeedback(group,index,answer)))
         const history=node('details',undefined,'tr-requests')
         history.dataset.key='requests:'+key
-        history.open=!expanded || expanded.has(history.dataset.key)
-        history.append(node('summary','会话原话（送审方提供）'))
+        history.open=!!expanded?.has(history.dataset.key)
+        history.append(node('summary','原话与约束（送审方提供）'))
         facts(history,requests.map((text,i)=>[i?'后续补充':'原始需求',text]))
-        root.append(history)
-        facts(root,[['已确认约束',constraints]])
+        facts(history,[['已确认约束',constraints]])
         for (const [id,changes] of groupBy(group,s=>s.spec.decision)) {
           const files=groupBy(changes,s=>s.path)
           const detail=row(root,changes[0].spec.title,changes,'reviewIcon',1,
@@ -274,6 +404,7 @@ export function setupTaskReview(request,ready,submit,openDocument,restore) {
           evidence.open=!!expanded?.has(evidence.dataset.key)
           for (const [path,g] of files) file(evidence,path,g,2)
         }
+        root.append(history)
       }
       if (legacy) {
         const rest=row(list,'未关联决策',legacy,'reviewIcon',0,'legacy',true)
@@ -387,6 +518,7 @@ export function setupTaskReview(request,ready,submit,openDocument,restore) {
   }
   el('taskPending').onclick=async()=>{
     if (busy || dialog.open || !await ready()) return
+    drafts.clear()
     dialog.showModal()
     await load('',{selectAll:true})
   }

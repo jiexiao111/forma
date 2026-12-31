@@ -3632,8 +3632,8 @@ test('按决策复核跨文档只显示一次原话与决策，保留同名分�
   q('#taskReview').showModal=()=>{ q('#taskReview').open=true }
   const requests=['保留 <img src=x> 原话\n  和换行','改成周三','还要标注时间']
   const spec={group:'a',feature:'会议',requests,constraints:'只修改通知',decision:'date',title:'日期',
-    choice:'沿用本周',limit:'不支持跨周',evidence:'核对通知与日历',
-    review:{expected:'两处日期一致',findings:'两篇均已调整',open:'是否注明 <b>时区</b>？'}}
+    choice:'沿用本周',limit:'不支持跨周',evidence:'核对通知与日历',change:'原定周二，现改周三',
+    review:{expected:'两处日期一致',findings:'两篇均已调整',open:'是否注明 <b>时区</b>？',gap:'未核对跨时区邀请'}}
   const other={group:'b',feature:'会议',requests:['另一次会议'],decision:'date',title:'日期',evidence:'核对议程'}
   const docA={id:'a',name:'A/通知.md',version:'v1'},docB={id:'b',name:'B/通知.md',version:'v2'}
   const documents=[
@@ -3651,13 +3651,14 @@ test('按决策复核跨文档只显示一次原话与决策，保留同名分�
   assert.equal(features.length,2)
   assert.equal(list.querySelectorAll('.tr-decision').length,2)
   const first=features[0],decision=first.querySelector('.tr-decision')
-  assert.ok(first.open && first.querySelector('.tr-requests').open && decision.open)
-  assert.deepEqual([...first.querySelectorAll('.tr-requests dd')].map(el=>el.textContent),requests)
-  assert.match(first.textContent,/会话原话（送审方提供）.*原始需求/)
+  assert.ok(first.open && !first.querySelector('.tr-requests').open && decision.open)
+  assert.equal(first.querySelector('.tr-cases'),null)
+  assert.deepEqual([...first.querySelectorAll('.tr-requests dd')].map(el=>el.textContent),[...requests,spec.constraints])
+  assert.match(first.textContent,/原话与约束（送审方提供）.*原始需求/)
   assert.match(first.textContent,/已确认约束只修改通知/)
   assert.equal(decision.querySelector('.tr-amount').textContent,'3 条')
   assert.deepEqual([...decision.querySelectorAll('.tr-notes dd')].map(el=>el.textContent),
-    [spec.choice,spec.limit,spec.review.open])
+    [spec.change,spec.choice,spec.review.open,spec.review.gap])
   assert.equal(decision.querySelector('.tr-open').closest('details'),decision)
   const evidence=decision.querySelector('.tr-evidence')
   assert.ok(!evidence.open)
@@ -3666,7 +3667,7 @@ test('按决策复核跨文档只显示一次原话与决策，保留同名分�
   assert.ok(evidence.open)
   assert.match(evidence.textContent,/复核意见由送审方提供/)
   assert.deepEqual([...evidence.querySelectorAll('dd')].map(el=>el.textContent),
-    [spec.review.expected,spec.review.findings,spec.evidence])
+    [spec.limit,spec.review.expected,spec.review.findings,spec.evidence])
   assert.deepEqual([...evidence.querySelectorAll('.tr-file .tr-name')].map(el=>el.textContent),[docA.name,docB.name])
   assert.ok([...evidence.querySelectorAll('.tr-file')].every(btn=>!btn.closest('details').open))
   assert.equal(list.querySelector('img,b'),null)
@@ -3692,6 +3693,95 @@ test('按决策复核跨文档只显示一次原话与决策，保留同名分�
   await q('#trAccept').onclick()
   assert.deepEqual(submit.mock.calls[0].arguments[0].selection,[{...docA,ids:['1']},{...docB,ids:['4','5']}])
   assert.equal(q('#trCount').textContent,'已选 0 条')
+})
+
+test('按决策复核先展示同批体验用例，保存和改选不改变勾选或自动接受，原话默认折叠',async t=>{
+  const window=workbenchWindow()
+  t.after(()=>window.close())
+  const {setupTaskReview}=await import('../../web/taskreview.js')
+  const q=s=>document.querySelector(s)
+  const dialog=q('#taskReview'),mode=q('#trMode')
+  dialog.showModal=()=>{dialog.open=true}
+  dialog.close=()=>{dialog.open=false}
+  const cases=[{action:'打开 <img src=x> 链接',expected:'原稿保留'},{action:'点返回',expected:'位置不变'}]
+  const spec={group:'g',feature:'链接预览',cases,requests:['保持原稿'],decision:'show',title:'打开预览',
+    review:{expected:'保留原稿',findings:'模拟链接',gap:'未验证输入'}}
+  const data={scope:'task',unavailable:[],documents:[
+    {id:'a',name:'A.md',version:'v1',items:[{id:'1',batch:'g',spec},{id:'2',batch:'g',spec:{...spec,decision:'back',title:'回到原稿'}}]},
+    {id:'b',name:'B.md',version:'v2',items:[{id:'3',batch:'g',spec}]}
+  ]}
+  const sent=[],feedback=[null,null]
+  let fail=false
+  const submit=t.mock.fn()
+  setupTaskReview(async(route,body)=>{
+    if (route==='taskreview') return structuredClone(data)
+    assert.equal(route,'taskfeedback')
+    sent.push(body)
+    if (fail) throw new Error('请刷新后重试。')
+    const {index,group,scope,...answer}=body
+    feedback[index]=answer
+    for (const doc of data.documents) for (const s of doc.items) s.spec.feedback=feedback
+    return {feedback:[...feedback]}
+  },async()=>true,submit)
+  const change=value=>{mode.value=value;mode.dispatchEvent(new Event('change'))}
+  await q('#taskPending').onclick()
+  q('#trAll').click()
+  change('spec')
+  assert.equal(document.querySelectorAll('.tr-cases').length,1)
+  assert.equal(document.querySelectorAll('.tr-cases li').length,2)
+  assert.ok(q('.tr-cases').open && !q('.tr-requests').open && !q('.tr-evidence').open)
+  assert.equal(q('.tr-feature').children[1],q('.tr-cases'))
+  assert.equal(q('.tr-step').textContent,cases[0].action)
+  assert.match(q('.tr-expected').textContent,/原稿保留/)
+  const button=(label,n=0)=>[...document.querySelectorAll('.tr-cases button')].filter(b=>b.textContent===label)[n]
+  button('需要调整').click()
+  assert.equal(document.activeElement,q('.tr-cases textarea'))
+  button('取消').click()
+  assert.equal(document.activeElement,button('需要调整'))
+  assert.equal(sent.length,0)
+  button('需要调整').click()
+  const note='  不要打开 <script>  '
+  q('.tr-cases textarea').value=note
+  fail=true
+  await button('保存反馈').onclick()
+  assert.match(q('#trStatus').textContent,/未保存/)
+  assert.equal(document.activeElement,q('.tr-cases textarea'))
+  assert.equal(q('.tr-cases textarea').value,note)
+  assert.equal(q('.tr-edit-feedback').hidden,false)
+  change('path')
+  change('spec')
+  assert.equal(q('.tr-edit-feedback').hidden,false)
+  assert.equal(q('.tr-cases textarea').value,note)
+  fail=false
+  await button('保存反馈').onclick()
+  assert.deepEqual(sent.at(-1),{group:'g',scope:'task',index:0,result:'adjust',note:note.trim()})
+  assert.equal(q('.tr-comment').textContent,note.trim())
+  assert.equal(q('.tr-cases img,.tr-cases script'),null)
+  assert.match(q('.tr-cases summary').textContent,/1 条需要调整/)
+  assert.match(q('#trStatus').textContent,/原会话/)
+  await button('跳过',1).onclick()
+  assert.equal(feedback[1].result,'skip')
+  change('batch')
+  assert.equal(q('.tr-name').textContent,'历史提交 · g')
+  change('spec')
+  assert.equal(button('跳过',1).getAttribute('aria-pressed'),'true')
+  assert.equal(button('需要调整').getAttribute('aria-pressed'),'true')
+  assert.equal(q('#trCount').textContent,'已选 0 条')
+  q('#trToggleAll').click()
+  assert.ok(q('.tr-cases').open && q('.tr-requests').open)
+  await button('符合预期').onclick()
+  assert.deepEqual(feedback[0],{result:'ok'})
+  assert.ok(q('.tr-comment').hidden)
+  q('#trToggleAll').click()
+  assert.ok(!q('.tr-cases').open)
+  await q('#trRefresh').onclick()
+  assert.ok(!q('.tr-cases').open && !q('.tr-requests').open)
+  assert.equal(button('符合预期').getAttribute('aria-pressed'),'true')
+  spec.casesStale=true
+  await q('#trRefresh').onclick()
+  assert.match(q('.tr-cases summary').textContent,/历史体验用例/)
+  assert.equal(q('.tr-cases button'),null)
+  assert.equal(submit.mock.callCount(),0)
 })
 
 test('按决策复核提示过期意见，跳转后分别恢复同篇不同决策、冲突和原话的展开状态',async t=>{

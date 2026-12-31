@@ -7,6 +7,7 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {generateEdits} from '../service/regenerate.mjs'
+import {readNamedDocuments} from '../service/agent-documents.mjs'
 import { serveAgent } from '../service/agent.mjs'
 import { Workbench } from '../service/workbench.mjs'
 import { bind } from './folder-actions.mjs'
@@ -69,6 +70,125 @@ const spec={
   ]
 }
 
+const cases=[
+  {action:'滚到末段，关闭后重开。',expected:'仍在末段。'},
+  {action:'缩窄窗口。',expected:'首行仍显示原句。'}
+]
+
+async function experience(t) {
+  const data=await setup(t)
+  const {app,request}=data
+  const {scope}=await request('documents')
+  const input={...spec,cases,decisions:spec.decisions.map(d=>({...d,change:'原来回到开头，现在继续读。'}))}
+  await request('batch',{scope,spec:input,documents:[
+    {...create('甲.md'),decision:'restore'},{...create('子目录/乙.md'),decision:'zoom'}
+  ]})
+  const listing=service=>service.request(service.current,'taskreview',{documentId:service.current.doc.id})
+  const {documents}=await listing(app)
+  const {group}=documents[0].items[0].spec
+  const send=(params={},service=app,view=service.current)=>service.pageRequest(view,view.key,'taskfeedback',
+    {scope,documentId:view.doc.id,group,index:0,result:'ok',...params})
+  return {...data,scope,group,send,listing,documents}
+}
+
+test('SPEC feedback follows a single pending batch across decisions, files and restarts without deciding',async t=>{
+  const {app,folder,request,scope,send,listing,restart,group,documents}=await experience(t)
+  const names=documents.map(d=>d.name)
+  const initial=documents[0].items[0].spec
+  assert.deepEqual(initial.cases,cases)
+  assert.deepEqual(initial.feedback,[null,null])
+  const file=await openInFiles(app,app.current.doc.path)
+  const adjust={result:'adjust',note:'第一行\n<img src=x> 消失了'}
+  assert.deepEqual(await send({index:1,...adjust},app,file),{feedback:[null,adjust]})
+  const feedback=[{result:'ok'},adjust]
+  assert.deepEqual(await send(),{feedback})
+  assert.deepEqual(initial.feedback,[null,null])
+  const {documents:read}=await request('read',{scope,names})
+  for (const doc of read) {
+    assert.equal(doc.text,'')
+    assert.equal(doc.specOrigins,undefined)
+    assert.deepEqual(doc.pendingEdits[0].spec.feedback,feedback)
+    assert.equal(doc.pendingEdits[0].spec.casesStale,undefined)
+    assert.equal(readFileSync(join(folder,doc.document),'utf8'),'')
+  }
+  assert(readNamedDocuments(app.current.workspace,names,randomUUID()).every(d=>!d.pendingEdits.length))
+  await request('batch',{scope,spec:{...spec,cases,decisions:[spec.decisions[0]]},
+    documents:[{...create('丙.md'),decision:'restore'}]})
+  const next=await restart()
+  const after=(await listing(next)).documents.flatMap(d=>d.items)
+  assert.equal(after.length,3)
+  assert.deepEqual(after.find(s=>s.spec.group!==group).spec.feedback,[null,null])
+  for (const item of after.filter(s=>s.spec.group===group)) assert.deepEqual(item.spec.feedback,feedback)
+  assert.deepEqual(await send({index:1,result:'skip'},next),{feedback:[{result:'ok'},{result:'skip'}]})
+  const one=await request('read',{scope,name:names[0]})
+  assert.equal(one.pendingEdits[0].spec.casesStale,true)
+})
+
+test('SPEC feedback rejects forged results, missing members, stale scopes and changed source text',async t=>{
+  const {app,folder,request,scope,group,send,listing,documents}=await experience(t)
+  await assert.rejects(request('taskfeedback',{scope,group,index:0,result:'ok'}),/不支持/)
+  for (const bad of [{index:-1},{index:2},{index:'0'},{index:0.5},{result:'accept'},{note:'不该有说明'},
+    {result:'adjust',note:1},{result:'adjust',note:'\0'},{result:'adjust',note:'\ud800'},
+    {result:'adjust',note:'字'.repeat(501)},{scope:'其他任务'},{documentId:'已切换'},{group:'其他批次'}]) {
+    await assert.rejects(send(bad))
+  }
+  const [a,b]=documents
+  writeFileSync(join(folder,a.name),'继续写')
+  await assert.rejects(send(),{status:409})
+  writeFileSync(join(folder,a.name),'')
+  assert.deepEqual((await listing(app)).documents.find(d=>d.id===a.id).items[0].spec.feedback,[null,null])
+  await app.request(app.current,'taskdecide',{documentId:app.current.doc.id,scope,decision:'reject',
+    selection:[{id:b.id,name:b.name,version:b.version,ids:[b.items[0].id]}]})
+  const remaining=(await listing(app)).documents[0].items[0].spec
+  assert.equal(remaining.stale,undefined)
+  assert.equal(remaining.casesStale,true)
+  await assert.rejects(send(),{status:409})
+})
+
+test('SPEC feedback rolls back every copy of a batch if a later record cannot be saved',async t=>{
+  const {app,restart,send,listing,documents}=await experience(t)
+  const all=documents.map(d=>app.library.opened.get(d.id))
+  const previous=await send({result:'adjust',note:'保留原反馈'})
+  // File recency can change traversal order. Fail precisely the second write.
+  let writes=0
+  for (const doc of all) {
+    const persist=doc.persist
+    t.mock.method(doc,'persist',function(){
+      if (++writes===2) throw Error('模拟存储失败')
+      return persist.call(this)
+    })
+  }
+  await assert.rejects(send(),/未保存/)
+  assert.equal(writes,3)
+  for (const doc of all) assert.deepEqual(doc.data.pending[0].spec.feedback,previous.feedback)
+  for (const doc of (await listing(await restart())).documents) {
+    assert.deepEqual(doc.items[0].spec.feedback,previous.feedback)
+  }
+})
+
+test('SPEC resubmission discloses changed constraints and verification gaps, never reuses feedback',async t=>{
+  const {request,scope,send,group}=await experience(t)
+  await send({result:'adjust',note:'定位错误'})
+  const name='甲.md',read=()=>request('read',{scope,name})
+  const {version,pendingEdits:[old]}=await read()
+  const [decision]=spec.decisions
+  const edit={decision:decision.id,pendingId:old.id,before:old.after,after:'按字符恢复'}
+  const submit=(constraints,change)=>request('batch',{scope,documents:[{name,version,edits:[edit]}],
+    spec:{...spec,cases,constraints,decisions:[{...decision,change,review:{...decision.review,gap:'未试图片'}}]}})
+  for (const value of ['只保留文字位置。',undefined]) {
+    await assert.rejects(submit(value),/已确认约束有变化/)
+    assert.deepEqual((await read()).pendingEdits,[old])
+  }
+  const change='原来保留段落，现在按字符定位。'
+  await submit('只保留文字位置。',change)
+  const {pendingEdits:[{spec:fresh}]}=await read()
+  assert.notEqual(fresh.group,group)
+  assert.equal(fresh.change,change)
+  assert.equal(fresh.review.gap,'未试图片')
+  assert.deepEqual(fresh.feedback,[null,null])
+  await assert.rejects(send(),{status:409})
+})
+
 test('SPEC groups span files, retain separate decisions per suggestion and only archive accepted origins',async t=>{
   const {app,folder,request,restart,cli}=await setup(t)
   const {scope}=await request('documents')
@@ -123,6 +243,12 @@ test('SPEC preflight rejects missing, duplicate, forged and unused metadata with
     {...create('新建/甲.md'),decision},{...create('乙.md'),decision:'zoom'}
   ]})
   for (const bad of [undefined,null,{...spec,group:'forged'},{...spec,requests:[' ']},{...spec,requests:['x'.repeat(16001)]},
+    {...spec,cases,feedback:[{result:'ok'},null]},{...spec,cases,caseCount:1},{...spec,cases:[]},
+    {...spec,cases:[...cases,...cases]},{...spec,cases:[{...cases[0],expected:' '}]},
+    {...spec,cases:[cases[0],{...cases[0],action:' '+cases[0].action}]},
+    {...spec,cases:[{...cases[0],action:'x'.repeat(301)}]},
+    {...spec,decisions:[{...one,change:' '},two]},{...spec,decisions:[{...one,review:{...one.review,gap:1}},two]},
+    {...spec,cases:[{...cases[0],result:'skip'}]},{...spec,cases:[{...cases[1],action:42}]},
     {...spec,decisions:[one,one]},{...spec,decisions:[one,two,{id:'unused',title:'未关联'}]},
     {...spec,decisions:[{...one,review:{passed:true}},two]}]) await assert.rejects(send(bad),/SPEC/)
   await assert.rejects(send(spec,'absent'),/SPEC/)
@@ -275,7 +401,7 @@ test('Files never promotes a single file to task-wide review',async t=>{
   const {app}=await setup(t,{single:true})
   const file=await openInFiles(app,app.current.doc.path)
   assert.equal(app.state(file).taskPendingCount,undefined)
-  for (const op of ['taskreview','taskdecide','taskopen']) {
+  for (const op of ['taskreview','taskdecide','taskfeedback','taskopen']) {
     await assert.rejects(app.request(file,op,{documentId:file.doc.id}),{status:403})
   }
 })

@@ -283,7 +283,7 @@ export class Workbench {
     if (first) this.onVisible?.(v.doc.id)
   }
   async request(v,op,body) {
-    if (v.local && !['save','decide','reveal','regenerate','taskreview','taskdecide','taskopen','imagewindow'].includes(op)) {
+    if (v.local && !['save','decide','reveal','regenerate','taskreview','taskdecide','taskfeedback','taskopen','imagewindow'].includes(op)) {
       throw new Failure('请在菜单栏的「所有文件」中管理文档。',403)
     }
     const requiresId = (v.local || v.task.workspace) && (op==='save' || op==='decide')
@@ -371,10 +371,10 @@ export class Workbench {
         this.current=v
         break
       }
-      case 'taskreview': case 'taskdecide': {
+      case 'taskreview': case 'taskdecide': case 'taskfeedback': {
         const review=reviewContext(this,v)
         if (!review) throw new Failure('当前文档未关联可审阅的任务，请重新选择文档。',403)
-        return taskReview(review,body,op==='taskdecide')
+        return taskReview(review,body,op)
       }
       case 'decide': v.doc.decide(body); break
       case 'sessionarchive': {
