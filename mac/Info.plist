@@ -8,7 +8,7 @@
     <key>CFBundleExecutable</key><string>Forma</string>
     <key>CFBundleIconFile</key><string>Forma.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>17</string>
+    <key>CFBundleVersion</key><string>18</string>
     <key>CFBundleShortVersionString</key><string>0.2.6</string>
     <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>

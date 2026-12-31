@@ -303,6 +303,8 @@ button,header,footer,#reviewTop {user-select:none;-webkit-user-select:none}
 :is(#editor,#fileReader) .cm-editor.cm-focused {outline:0}
 :is(#editor,#fileReader) .cm-scroller {font:inherit;overscroll-behavior:contain;border-radius:inherit;scrollbar-width:thin}
 :is(#editor,#fileReader) .cm-content {padding:var(--pad) var(--inset) max(10vh,36px);caret-color:var(--accent);tab-size:4;line-break:strict}
+/* A wider page can have too little text below the line being read. */
+.files-window #editor[data-mode=read] .cm-content {padding-bottom:calc(max(10vh,36px) + var(--file-tail,0px))}
 :is(#editor,#fileReader) .cm-line {padding:0}
 /* Share paragraph rhythm in every mode. Preserve blank lines inside code. */
 :is(#editor,#fileReader) .cm-line:not(.md-fence):has(>br:only-child) {line-height:1}

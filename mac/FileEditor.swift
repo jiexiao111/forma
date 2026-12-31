@@ -29,14 +29,20 @@ private final class FileViewPreferences: NSObject, WKScriptMessageHandlerWithRep
     // Validate reads too. A stale or malformed preference must not prevent
     // opening the document. WebKit bridges both numbers and booleans to NSNumber.
     private static func position(_ body: Any?) -> [String: Double]? {
-        guard let fields = body as? [String: NSNumber], fields.count == 4,
+        guard let fields = body as? [String: NSNumber],
+              fields.count == (fields["imageRatio"] == nil ? 4 : 5),
               fields.values.allSatisfy({ CFGetTypeID($0) != CFBooleanGetTypeID() && $0.doubleValue.isFinite }),
               let cursor = fields["cursor"]?.doubleValue, let anchor = fields["anchor"]?.doubleValue,
               let offset = fields["offset"]?.doubleValue, let top = fields["top"]?.doubleValue,
               // UTF-16 indices cannot exceed the service's 8 MiB UTF-8 file limit.
               [cursor, anchor].allSatisfy({ $0 >= 0 && $0 <= 8 * 1024 * 1024 && $0.rounded() == $0 }),
               top >= 0, top <= 100_000_000, abs(offset) <= 100_000_000 else { return nil }
-        return ["cursor": cursor, "anchor": anchor, "offset": offset, "top": top]
+        var result = ["cursor": cursor, "anchor": anchor, "offset": offset, "top": top]
+        if let ratio = fields["imageRatio"]?.doubleValue {
+            guard (0...1).contains(ratio) else { return nil }
+            result["imageRatio"] = ratio
+        }
+        return result
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,

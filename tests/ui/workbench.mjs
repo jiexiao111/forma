@@ -3104,18 +3104,19 @@ test('所有文件切换前保存各篇的光标和阅读位置，重开后独�
   assert.equal(requests.length,0)
 })
 
-async function reopenAtPosition(t,text,position,images=[]) {
+async function reopenAtPosition(t,text,position,images=[],mode='edit') {
   const window = workbenchWindow('?surface=files')
+  document.body.classList.add('files-window')
   const {createEditor} = await import('../../web/editor.js')
   const {EditorView} = await import('../../web/vendor.js')
   const parent = document.querySelector('#editor')
   document.querySelector('#workbench').hidden = false
   const editor = createEditor(parent,text,()=>assert.fail('恢复位置不应修改正文'),
-    images,'position-test','edit',position)
+    images,'position-test',mode,position)
   const view = EditorView.findFromDOM(parent.querySelector('.cm-content'))
   t.after(()=>{view.destroy();window.close()})
   const scroller = view.scrollDOM
-  Object.defineProperty(scroller,'clientHeight',{value:520})
+  Object.defineProperty(scroller,'clientHeight',{value:520,configurable:true})
   scroller.getBoundingClientRect = ()=>new DOMRect(0,60,600,520)
   view.posAtCoords = ()=>position.anchor
   const frame = ()=>new Promise(resolve=>window.requestAnimationFrame(resolve))
@@ -3167,6 +3168,104 @@ for (const manual of [false,true]) {
     else assert.deepEqual(editor.position(),position)
   })
 }
+
+// jsdom does not lay out a WebView. Keep the actual editor, image widgets and
+// resize listeners, supplying the viewport and positions of rendered content.
+async function readingWindow(t,text,position,images=[]) {
+  const page = await reopenAtPosition(t,text,position,images,'read')
+  const {scroller,settle} = page
+  let top = 0
+  window.innerWidth = 800
+  window.innerHeight = 520
+  Object.defineProperties(scroller,{
+    clientWidth:{get:()=>window.innerWidth}, clientHeight:{get:()=>window.innerHeight},
+    scrollHeight:{get:()=>1200+(parseFloat(scroller.style.getPropertyValue('--file-tail'))||0)},
+    scrollTop:{get:()=>top,set:y=>{top=Math.max(0,Math.min(y,scroller.scrollHeight-scroller.clientHeight))}},
+  })
+  scroller.getBoundingClientRect = ()=>new DOMRect(0,60,scroller.clientWidth,scroller.clientHeight)
+  function resize(w,h=520) {
+    window.innerWidth = w
+    window.innerHeight = h
+    const previous = top
+    scroller.scrollTop = previous
+    window.dispatchEvent(new Event('resize'))
+    if (previous!==top) scroller.dispatchEvent(new Event('scroll'))
+    return settle()
+  }
+  async function scrollTo(y) {
+    scroller.dispatchEvent(new window.WheelEvent('wheel',{bubbles:true,deltaY:y-top}))
+    scroller.scrollTop = y
+    scroller.dispatchEvent(new Event('scroll'))
+    await settle()
+  }
+  return {...page,resize,scrollTo}
+}
+
+async function readingDiagram(t,position) {
+  const text = '![图](图.svg)\n\n'+'正文\n'.repeat(32)
+  const page = await readingWindow(t,text,position,[['图.svg','diagram']])
+  const {view,scroller} = page
+  const image = scroller.querySelector('.md-image img')
+  Object.defineProperties(image,{complete:{value:true},naturalWidth:{value:1200},naturalHeight:{value:600}})
+  image.getBoundingClientRect = ()=>new DOMRect(0,60+20-scroller.scrollTop,scroller.clientWidth,scroller.clientWidth/2)
+  view.coordsAtPos = pos=>pos===position.anchor ? image.getBoundingClientRect() : null
+  await page.settle()
+  return page
+}
+
+test('所有文件旧版图中位置在加载后换算为比例，收放侧栏保持在图中间', async t => {
+  const position = {cursor:20,anchor:0,offset:-200,top:220}
+  const {editor,scroller,resize} = await readingDiagram(t,position)
+  assert.equal(scroller.scrollTop,220)
+  assert.equal(editor.position().imageRatio,0.5)
+  for (const width of [1000,600,800]) {
+    await resize(width)
+    assert.equal(scroller.scrollTop,20+width/4)
+  }
+})
+
+test('所有文件手动滚回页首后调整窗口仍显示完整页首', async t => {
+  const {editor,scroller,resize,scrollTo} = await readingDiagram(t,{cursor:20,anchor:0,offset:-200,top:220})
+  await scrollTo(0)
+  await resize(1000)
+  assert.equal(scroller.scrollTop,0)
+  assert.equal(editor.position().top,0)
+})
+
+test('所有文件跨宽度重开大图，手动滚动后立即切走保留新位置', async t => {
+  // Saved halfway down a 300px image. It now opens 400px tall.
+  const position = {cursor:20,anchor:0,offset:-150,top:170,imageRatio:0.5}
+  const {editor,scroller,resize,scrollTo} = await readingDiagram(t,position)
+  assert.equal(scroller.scrollTop,220)
+  await scrollTo(320)
+  const resizing = resize(1000)
+  assert.equal(editor.position().imageRatio,0.75,'布局尚未稳定时切走应保留手动滚动后的位置')
+  await resizing
+  assert.equal(scroller.scrollTop,395)
+  assert.equal(editor.position().cursor,position.cursor)
+})
+
+test('所有文件正文换行或窗口变高接近文末时，仍保留手动滚动到的原句', async t => {
+  const text = '行文说明。'.repeat(100)
+  const position = {cursor:2,anchor:0,offset:0,top:0}
+  const {editor,view,scroller,resize,scrollTo,settle} = await readingWindow(t,text,position)
+  // At the wider width the same character appears five lines earlier.
+  const lineTop = ()=>scroller.clientWidth===800 ? 604 : 484
+  view.coordsAtPos = pos=>pos===230 ?
+    new DOMRect(320,60+lineTop()-scroller.scrollTop,14,24) : null
+  view.posAtCoords = ()=>Math.abs(lineTop()-scroller.scrollTop)<24 ? 230 : 150
+  await settle()
+  await scrollTo(600)
+  await resize(1000)
+  assert.equal(scroller.scrollTop,480)
+  await resize(1000,900)
+  assert.equal(scroller.scrollTop,480,'文末没有足够高度时应补足空间')
+  assert.equal(editor.position().anchor,230)
+  await resize(800)
+  assert.equal(scroller.scrollTop,600)
+  assert.equal(scroller.scrollHeight,1200,'缩回窗口后不留下多余空白')
+  assert.equal(editor.position().cursor,position.cursor)
+})
 
 test('所有文件共用图片预览、本篇与全部审阅，沿链接可逐级或直接返回正文', async t => {
   const window=workbenchWindow('?surface=files')

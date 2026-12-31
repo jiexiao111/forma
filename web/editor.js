@@ -494,13 +494,22 @@ function wrapWith(view, delimiter) {
 
 // The line being read can be far from the insertion point. Follow text near
 // the top of the viewport even when earlier paragraphs wrap differently.
-function filePosition(view, cursor) {
+function filePosition(view, cursor, reading = false) {
   const scroller = view.scrollDOM
   const top = Math.max(0, scroller.scrollTop)
   const fallback = {cursor, anchor:0, offset:0, top}
   if (!top || !scroller.clientHeight) return fallback
   try {
     const bounds = scroller.getBoundingClientRect()
+    if (reading) {
+      for (const image of view.contentDOM.querySelectorAll('.md-image img')) {
+        const rect = image.getBoundingClientRect()
+        if (!image.naturalWidth || rect.top > bounds.top || rect.bottom <= bounds.top) continue
+        const offset = rect.top - bounds.top
+        const anchor = view.posAtDOM(image.parentElement)
+        return {cursor, anchor, offset, top, imageRatio:-offset / rect.height}
+      }
+    }
     const anchor = view.posAtCoords({x:bounds.left + bounds.width/2, y:bounds.top + 12})
     const coords = anchor == null ? null : view.coordsAtPos(anchor, 1)
     if (coords) return {cursor, anchor, offset:coords.top - bounds.top, top}
@@ -513,48 +522,122 @@ function filePosition(view, cursor) {
 function validPosition(p) {
   return p && Number.isSafeInteger(p.cursor) && p.cursor >= 0 &&
     Number.isSafeInteger(p.anchor) && p.anchor >= 0 &&
-    Number.isFinite(p.offset) && Number.isFinite(p.top) && p.top >= 0
+    Number.isFinite(p.offset) && Number.isFinite(p.top) && p.top >= 0 &&
+    (p.imageRatio === undefined || (Number.isFinite(p.imageRatio) && p.imageRatio >= 0 && p.imageRatio <= 1))
 }
 
-// CodeMirror first renders the saved line. Before a large image has a height,
-// WebKit can clamp that initial scroll to the end of the shorter page.
-function alignFilePosition(view, {anchor, offset}) {
+// Keep the original character (or point inside an image) through the entire
+// resize. Picking a new character after each rewrap would accumulate drift.
+function alignFilePosition(view, initial, reading) {
   const {scrollDOM, contentDOM} = view
   const win = scrollDOM.ownerDocument.defaultView
-  const pending = new win.AbortController()
-  const {signal} = pending
-  const stop = () => pending.abort()
+  const controller = new win.AbortController()
+  const {signal} = controller
+  let mark = initial, pinned = !!initial, tail = 0
+  let width = scrollDOM.clientWidth, height = scrollDOM.clientHeight
+  const resized = () => width !== scrollDOM.clientWidth || height !== scrollDOM.clientHeight
+  function setTail(px) {
+    if (tail === px) return
+    tail = px
+    scrollDOM.style.setProperty('--file-tail', px ? px + 'px' : '')
+  }
   const measure = {
     read() {
-      if (signal.aborted || !scrollDOM.clientHeight) return
+      if (signal.aborted || !scrollDOM.clientHeight || !mark || !pinned) return
+      width = scrollDOM.clientWidth
+      height = scrollDOM.clientHeight
+      const {anchor, offset} = mark
+      const bounds = scrollDOM.getBoundingClientRect()
+      const images = Array.from(contentDOM.querySelectorAll('.md-image img'))
+      const loading = images.some(img => !img.complete)
+      const image = reading ? images.find(img => img.naturalWidth && view.posAtDOM(img.parentElement) === anchor) : null
+      const rect = image?.getBoundingClientRect()
       const point = view.coordsAtPos(anchor, 1)
-      const loading = Array.from(contentDOM.querySelectorAll('.md-image img')).some(img => !img.complete)
-      if (!loading) stop()
-      if (!point) return
-      const delta = point.top - scrollDOM.getBoundingClientRect().top - offset
-      if (Math.abs(delta) >= 0.5) return Math.round(scrollDOM.scrollTop + delta)
+      if (!point && !rect) return
+      // Old four-field records are upgraded once the image has a real height.
+      const ratio = rect?.height ? (mark.imageRatio ?? -offset / rect.height) : undefined
+      const useRatio = ratio >= 0 && ratio <= 1
+      const y = useRatio ? rect.top + ratio * rect.height : (point ?? rect).top - offset
+      const top = Math.max(0, Math.round(scrollDOM.scrollTop + y - bounds.top))
+      // Add only the space needed to keep a late paragraph at the same height.
+      const extra = reading && !loading ? Math.min(height, Math.max(0,
+        top - (scrollDOM.scrollHeight - height - tail))) : 0
+      return {top, extra, loading, ratio:useRatio ? ratio : undefined, rect}
     },
-    write(top) {
-      if (top != null) scrollDOM.scrollTop = top
+    write(result) {
+      if (!result || signal.aborted || !pinned) return
+      const {top, extra, loading, ratio, rect} = result
+      setTail(extra)
+      if (Math.abs(scrollDOM.scrollTop - top) >= 0.5) scrollDOM.scrollTop = top
+      if (loading) return
+      if (!reading) { controller.abort(); return }
+      mark = {...mark, top}
+      if (ratio !== undefined) {
+        mark.imageRatio = ratio
+        mark.offset = -ratio * rect.height
+      }
     },
   }
   // Run after CodeMirror's own scroll target. Coalesce simultaneous loads.
   let scheduled = false
   function schedule() {
-    if (scheduled) return
+    if (scheduled || signal.aborted || !pinned || !mark) return
     scheduled = true
     win.requestAnimationFrame(() => {
       scheduled = false
       if (!signal.aborted) view.requestMeasure(measure)
     })
   }
+  function resize() {
+    if (!reading || !mark) return
+    pinned = true
+    schedule()
+  }
+  // Scroll also fires during WebKit reflow and CodeMirror measurement.
+  // Release the bookmark on reader input, never on a layout-induced scroll.
+  function release(event) {
+    if (!reading) { controller.abort(); return }
+    if (event.type === 'keydown' && !/^(ArrowUp|ArrowDown|PageUp|PageDown|Home|End| )$/.test(event.key)) return
+    width = scrollDOM.clientWidth
+    height = scrollDOM.clientHeight
+    pinned = false
+  }
+  function scroll() {
+    if (!reading || !scrollDOM.clientHeight) return
+    if (resized() && mark) return resize()
+    if (pinned) return schedule()
+    width = scrollDOM.clientWidth
+    height = scrollDOM.clientHeight
+    mark = filePosition(view, 0, true)
+    if (tail) setTail(Math.max(0, tail - Math.max(0, scrollDOM.scrollHeight - height - mark.top)))
+    // The first character sits below the top padding. Keep the padding visible at page start.
+    if (!mark.top || (!mark.anchor && !mark.offset && mark.imageRatio === undefined)) mark = null
+  }
   for (const event of ['load','error']) contentDOM.addEventListener(event, schedule, {capture:true, signal})
-  // Scroll events also fire for restoration itself. Only user input cancels it.
   for (const event of ['wheel','touchstart','pointerdown','keydown','beforeinput']) {
-    scrollDOM.addEventListener(event, stop, {capture:true, passive:true, signal})
+    scrollDOM.addEventListener(event, release, {capture:true, passive:true, signal})
+  }
+  if (reading) {
+    scrollDOM.addEventListener('scroll', scroll, {passive:true, signal})
+    // Switching modes can preserve the scroll offset without firing a scroll event.
+    if (!initial) win.requestAnimationFrame(() => {
+      if (!signal.aborted && !mark && scrollDOM.scrollTop) scroll()
+    })
+    win.addEventListener('resize', resize, {signal})
+    if (win.ResizeObserver) {
+      const observer = new win.ResizeObserver(() => { if (resized()) resize() })
+      observer.observe(scrollDOM)
+      signal.addEventListener('abort', () => observer.disconnect())
+    }
   }
   schedule()
-  return pending
+  return {
+    position(cursor) {
+      if (signal.aborted) return null
+      return pinned && mark ? {...mark, cursor} : filePosition(view, cursor, reading)
+    },
+    abort() { controller.abort(); setTail(0) },
+  }
 }
 
 export function createEditor(parent, initial, onEdit, references, documentId, mode = 'edit', position) {
@@ -655,7 +738,12 @@ export function createEditor(parent, initial, onEdit, references, documentId, mo
         {y:'start', yMargin:position.offset})
     : undefined
   const view = new EditorView({parent, state, scrollTo})
-  const alignment = scrollTo && position.anchor <= state.doc.length ? alignFilePosition(view, position) : null
+  const inFiles = parent.ownerDocument.body.classList.contains('files-window')
+  function trackPosition(initial) {
+    const reading = inFiles && mode === 'read'
+    return reading || initial ? alignFilePosition(view, initial, reading) : null
+  }
+  let alignment = trackPosition(scrollTo && position.anchor <= state.doc.length ? position : null)
   if (position?.top && !scrollTo) view.scrollDOM.scrollTop = position.top
   function syncModeAttributes() {
     parent.dataset.mode = mode
@@ -691,9 +779,9 @@ export function createEditor(parent, initial, onEdit, references, documentId, mo
     position() {
       // A second file switch can happen while WebKit is still loading images.
       // Do not save the temporarily clamped scroll position over the original.
-      if (alignment && !alignment.signal.aborted) return position
       // Selecting text to copy in reading mode must not lose the editing caret.
-      return filePosition(view, mode === 'read' ? Math.min(caret, view.state.doc.length) : view.state.selection.main.head)
+      const cursor = mode === 'read' ? Math.min(caret, view.state.doc.length) : view.state.selection.main.head
+      return alignment?.position(cursor) ?? filePosition(view, cursor)
     },
     get composing() { return view.composing || !!parent.querySelector('.md-table-preview textarea[data-composing]') },
     focus() {
@@ -717,6 +805,7 @@ export function createEditor(parent, initial, onEdit, references, documentId, mo
       caret = 0
       view.setState(stateFor(text))
       view.scrollDOM.scrollTop = 0
+      alignment = trackPosition()
       view.requestMeasure()
     },
     setMode(next) {
@@ -728,6 +817,7 @@ export function createEditor(parent, initial, onEdit, references, documentId, mo
       // A visible URL can add wrapped lines above the viewport. Anchor the
       // current paragraph instead of carrying a pixel offset across modes.
       view.dispatch({effects: [view.scrollSnapshot(), modes.reconfigure(modeExtensions())]})
+      alignment = trackPosition()
       scheduleTools()
       this.focus()
     },
@@ -743,6 +833,7 @@ export function createEditor(parent, initial, onEdit, references, documentId, mo
         view.setState(stateFor(text, Math.min(text.length, view.state.selection.main.head)))
       }
       view.scrollDOM.scrollTop = scroll
+      alignment = trackPosition()
     },
   }
 }
