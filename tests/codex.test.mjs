@@ -35,6 +35,7 @@ for await (const line of createInterface({input:process.stdin})) {
   if (id===undefined) continue
   let result = {}
   if (method==='account/read') result=auth
+  else if (method==='accountSession/list') result=config.accounts
   else if (method==='project/list') result=config.pages[Number(p.cursor??0)]
   else if (method==='thread/list') result=config[p.archived?'archived':'active']?.[Number(p.cursor??0)] ?? {data:[]}
   else if (method==='thread/read') result={thread}
@@ -378,6 +379,9 @@ test('creates and resumes only a persistent named read-only document session, wi
     }
   }
   assert.equal(requests.find(x => x.method === 'thread/start').p.ephemeral, false)
+  assert.deepEqual(requests.filter(x=>x.method==='thread/inject_items').map(x=>x.p),[
+    {threadId:id,items:[{type:'message',role:'developer',content:[{type:'input_text',text:'文档只读'}]}]}
+  ])
   assert.deepEqual(requests.find(x => x.method === 'thread/name/set').p, { threadId: id, name: '标题' })
   assert(!requests.some(x => x.method.startsWith('turn/')))
 })
@@ -648,7 +652,77 @@ function desktopHistory(t) {
   meta([dir])
   record()
   const moved={id:project.id,path:thread.cwd}
-  return {config,client,calls,dir,thread,options,meta,record,moved}
+  return {config,client,calls,dir,thread,options,meta,record,moved,sql}
+}
+
+for (const withProject of [false,true]) {
+  test('an unlisted first comment requires the same verified, unarchived read-only chat '+(withProject?'in a project':'without a project'),
+    {skip:!existsSync('/usr/bin/sqlite3')},async t=>{
+    const {config,client,calls,dir,thread,meta,moved,sql}=desktopHistory(t)
+    if (withProject) mkdirSync(moved.path)
+    if (!withProject) {
+      Object.assign(thread,{projectId:null,cwd:dir,threadSource:'forma-doc'})
+      sql("UPDATE threads SET project_id=NULL, cwd='"+dir.replaceAll("'","''")+"', thread_source='forma-doc'")
+      meta([dir])
+    }
+    const owner={sessionId:'current',isActive:true,userId:'user',selectedWorkspaceAccountId:'account'}
+    const accounts={activeSessionId:owner.sessionId,sessions:[owner]}
+    const data={thread,accounts}
+    config(data)
+    const check=async()=> (await client.activeThreadIds([id])).has(id)
+    assert.equal(await check(),false) // A valid ID alone is not a binding.
+    await client.create({cwd:dir,title:'测试',instructions:'只读',project:withProject?moved:undefined})
+    assert.equal(await check(),false) // Older DB without positive evidence.
+    sql(`ALTER TABLE threads ADD COLUMN archived DEFAULT 0;
+      ALTER TABLE threads ADD COLUMN archived_at;
+      ALTER TABLE threads ADD COLUMN has_user_event DEFAULT 0;
+      ALTER TABLE threads ADD COLUMN first_user_message DEFAULT '';
+      ALTER TABLE threads ADD COLUMN attached_thread_parent_id;
+      ALTER TABLE threads ADD COLUMN creator_user_id DEFAULT 'user';
+      ALTER TABLE threads ADD COLUMN creator_account_id DEFAULT 'account';`)
+    const start=calls().length
+    assert.equal(await check(),true)
+    assert.deepEqual(calls().slice(start).map(r=>r.method),['thread/list','accountSession/list','thread/read'])
+    assert.deepEqual(calls().at(-1).p,{threadId:id,includeTurns:false})
+    if (!withProject) {
+      config({...data,thread:{...thread,projectId:undefined}})
+      assert.equal(await check(),true)
+    }
+    assert.deepEqual(await client.activeThreadIds([id],{listedOnly:true}),new Set())
+    assert.deepEqual(await client.activeThreadIds([id,id.slice(0,-1)+'2']),new Set())
+    for (const change of [{id:id.slice(0,-1)+'2'},{threadSource:'forma-doc:foreign'},{cwd:'/other'},
+      {projectId:'other'},{attachedToThreadId:'other'},{forkedFromId:id},{ephemeral:true},
+      {canAcceptDirectInput:false}]) {
+      config({...data,thread:{...thread,...change}})
+      assert.equal(await check(),false,JSON.stringify(change))
+    }
+    for (const override of [{fail:'thread/list'},{fail:'thread/read'},{fail:'accountSession/list'},
+      {accounts:{...accounts,activeSessionId:'other'}},{accounts:{...accounts,sessions:[]}},
+      {accounts:{...accounts,sessions:[owner,owner]}}]) {
+      config({...data,...override})
+      assert.equal(await check(),false)
+    }
+    config(data)
+    meta(['/other'])
+    assert.equal(await check(),false)
+    meta([dir])
+    for (const change of ['archived=1','archived=NULL','archived_at=123','has_user_event=1',
+      "first_user_message='existing'","attached_thread_parent_id='parent'",
+      "creator_user_id='other'","creator_account_id='other'","approval_mode='on-request'",
+      "sandbox_policy='{}'","thread_source='other'","rollout_path='/other'"]) {
+      sql('CREATE TABLE previous AS SELECT * FROM threads; UPDATE threads SET '+change)
+      assert.equal(await check(),false,change)
+      sql('DELETE FROM threads; INSERT INTO threads SELECT * FROM previous; DROP TABLE previous')
+    }
+    assert.equal(await check(),true)
+    client.forget(id)
+    assert.equal(await check(),false)
+    config({active:[{data:[{id}]}]})
+    const count=calls().length
+    assert.equal(await check(),true)
+    assert.deepEqual(calls().slice(count).map(r=>r.method),['thread/list'])
+    assert(!calls().some(r=>['thread/resume','thread/settings/update','turn/start','thread/turns/list'].includes(r.method)))
+  })
 }
 
 test('verified history switches reuse readers and check the current account and policy each time',

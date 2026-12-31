@@ -98,7 +98,7 @@ export function restoreFileTask(app,doc,reload=false) {
       }
       if (preferred?.id) chosen=preferred.id
       else if (!current) {
-        const active=await app.bridge.activeThreadIds(ids)
+        const active=await app.bridge.activeThreadIds(ids,{listedOnly:true})
         chosen=ids.find(id=>active.has(id))
       }
     }
