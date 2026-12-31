@@ -7,6 +7,7 @@ import {Script} from 'node:vm'
 import {markdownLanguage} from '../web/vendor.js'
 import {inlineTarget} from '../web/images.js'
 import {checkImplementation} from './check-doc-implementation.mjs'
+import {checkReadonlyDelivery} from './check-doc-readonly.mjs'
 import {reportImpact} from './inspect.mjs'
 import {projectFacts} from './doc-facts.mjs'
 import {indexPath,parseIndex} from '../service/decision-index.mjs'
@@ -76,7 +77,7 @@ function parsePage(text, report) {
   // Use the workbench grammar so examples in fenced and inline code stay inert.
   markdownLanguage.parser.parse(text).iterate({enter(n) {
     const node = n.node, raw = sliceText(text,node)
-    if (['FencedCode','CodeBlock','InlineCode','URL','HTMLComment'].includes(n.name)) {
+    if (['FencedCode','CodeBlock','InlineCode','URL','HTMLComment','CommentBlock','Comment'].includes(n.name)) {
       prose.push(text.slice(start,n.from),raw.replace(/[^\n]/g,' '))
       start=n.to
       return false
@@ -338,7 +339,7 @@ export function checkDocs(root=project,gitRoot=root) {
   checkDiagrams(read,report)
   const facts=new Map(['mac/Info.plist','service/materials.mjs','service/library.mjs'].map(path=>[path,read(path)]))
   try { projectFacts(facts) } catch (error) { report('scripts/doc-facts.mjs',error.message) }
-  const checks=checkImplementation(pages,read,report,warnings)
+  const checks=checkImplementation(pages,read,report,warnings)+checkReadonlyDelivery(pages,read,report)
   for (const path of scripts) {
     const input=read(path)
     if (!input) continue
