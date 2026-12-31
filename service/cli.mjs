@@ -51,10 +51,16 @@ async function main() {
     return result
   }
   const namedDirectory=action==='documents' && args[0]==='--scope' && args.length===3
+  if (action==='prepare' && !args.length) {
+    const input=await readMessage(process.stdin)
+    const result=managedReferences(home,{...input,action,threadId})
+    if (!result) throw new Failure('请在已绑定任务文件夹的只读会话中准备送审。')
+    return result
+  }
   const namedMaterial=action==='material' && args[0]==='--scope' && args.length===3
   if (!['open','read','suggest','status','documents','batch','materials','material'].includes(action) ||
       (args.length && !namedDirectory && !namedMaterial && !(action==='read' && args[0]==='--scope' && args.length>=3))) {
-    throw new Failure('用法：forma open | status | pending VERSION | documents [--scope 任务标识 子目录] | read [--scope 任务标识 文件名…] | suggest | batch | materials | material [--scope 任务标识 素材名]')
+    throw new Failure('用法：forma open | status | pending VERSION | documents [--scope 任务标识 子目录] | read [--scope 任务标识 文件名…] | prepare | suggest | batch | materials | material [--scope 任务标识 素材名]')
   }
   const input=namedDirectory ? {scope:args[1],directory:args[2]} :
     namedMaterial ? {scope:args[1],name:args[2]} :

@@ -686,7 +686,7 @@ class Document {
     catch(e) { this.data.pending=previous; this.notice=notice; throw e }
     return added
   }
-  collect(threadId,turns,resolve=()=>this) {
+  collect(threadId,turns,resolve=()=>this,collectBatch) {
     const thread = this.data.sessions.find(s=>s.id===threadId)
     if (!thread) return
     const seen = new Set(thread.seen)
@@ -696,6 +696,7 @@ class Document {
       changed = true
       seen.add(turn.id)
       try {
+        if (collectBatch?.(turn)) continue
         // A late reply belongs to the working copy that produced its
         // revision, even when a different file is now selected.
         let target

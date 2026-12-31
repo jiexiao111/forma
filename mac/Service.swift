@@ -20,7 +20,7 @@ enum SessionMode: String, Codable, CaseIterable {
 
     @MainActor
     func configure(_ item: NSMenuItem) {
-        let hint = self == .readonly ? "只提建议，你确认后由 Forma 写入。" : "按 Codex 默认权限运行，可能直接修改文件。"
+        let hint = self == .readonly ? "正文先审阅。建文件夹、保存文本素材无需确认。" : "按 Codex 默认权限运行，可能直接修改文件。"
         item.image = NSImage(systemSymbolName: self == .readonly ? "lock" : "terminal", accessibilityDescription: nil)
         if #available(macOS 14.4, *) { item.subtitle = hint }
         item.toolTip = hint

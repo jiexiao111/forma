@@ -4,6 +4,7 @@ import { allFiles, fileConnection, localFileView, manageFile, restoreFileTask } 
 import { Library, Failure, isOrdinary, sessionKind } from './library.mjs'
 import { activate, bindOptions, bindSession, desktopNote, unbindSession, verifyHistory } from './session-binding.mjs'
 import { projectInstructions } from './review.mjs'
+import {collectReadonly} from './readonly-delivery.mjs'
 import { checkDirectory } from './desktop-move.mjs'
 import {regenerate} from './regenerate.mjs'
 import { reviewContext, taskReview, taskPendingCount, openReviewDocument } from './task-review.mjs'
@@ -213,7 +214,8 @@ export class Workbench {
         watch.next=now+(foreground||watch.until>now?1100:15000)
         this.bridge.read(id).then(({turns,busy})=>{
           if (v.watching.get(id)!==watch) return
-          doc.collect(id,turns,key=>v.workspace.byRevision(key))
+          doc.collect(id,turns,key=>v.workspace.byRevision(key),
+            turn=>collectReadonly(v,id,turn,watch.observing))
           if (busy) watch.until=Date.now()+60000
           const status={status:'connected',busy,message:watch.message,observing:watch.observing}
           if (doc.data.current===id) v.session=status
@@ -261,6 +263,7 @@ export class Workbench {
     const d=v.task
     const state=v.doc.state()
     const session=this.sessionState(v,page)
+    if (v.doc!==d && d.notice) state.notice=[state.notice,d.notice].filter(Boolean).join(' ')
     const binding=d.data.sessions.find(s=>s.id===session.currentId)
     const pending=binding?.desktop?.pending
     if (pending && pending===v.directoryCheck?.pending && v.directoryCheck.warning) {
@@ -269,6 +272,7 @@ export class Workbench {
     v.workspace.mirror()
     return {...state,folder:v.workspace.name,directory:v.workspace.directory,folderBound:v.workspace.bound,materialScope:materialScope(v),
       taskPendingCount:v.workspace.bound ? taskPendingCount(v) : undefined,
+      materialRevision:v.materialRevision,
       images:imageReferences(v),imageWindow:!!this.notify,
       folderParent:v.task.workspace?.closed ? undefined : folderParent(v.workspace.folder,this.recentRoots,this.library),
       canRenameFolder:canRenameFolder(v.workspace),
