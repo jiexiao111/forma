@@ -349,7 +349,9 @@ export function manageFile(app,selection) {
     return {ok:true}
   }
   if (operation==='open' && !folder) {
+    if (selection.docId && !library.index.some(item=>item.id===selection.docId && item.path===file)) throw stale()
     const doc=library.open({path:target()})
+    if (selection.docId && selection.docId!==doc.id) throw stale()
     const key=app.addresses.keyFor('file:'+doc.id)
     return {docId:doc.id,url:app.origin+'/d/'+key+'/',hasFileSessions:restoreFileTask(app,doc)}
   }

@@ -567,8 +567,15 @@ body.keyboard #comparison:focus {outline:2px solid var(--ring)}
 #clash {color:var(--alert);font-size:.8125rem;padding:4px 8px}
 .change {padding:8px;margin-top:3px;border-radius:3px}
 .change h3 {font-size:.75rem;font-weight:600;margin-bottom:2px}
-.was {color:var(--removed);background:var(--rose);border-radius:8px 8px 3px 3px}
-.proposed {color:var(--added);background:var(--mint);border-radius:3px 3px 8px 8px}
+.was,.proposed,.tr-before,.tr-after {color:var(--prose-ink);background:var(--paper);border-top:1px solid var(--hair)}
+.was h3,.tr-before strong {color:var(--removed)}
+.proposed h3,.tr-after strong {color:var(--added)}
+:is(.change,.tr-change) del {color:var(--removed);background:var(--rose);text-decoration:line-through}
+:is(.change,.tr-change) ins {color:var(--added);background:var(--mint);text-decoration:underline;text-underline-offset:.18em}
+:is(.change,.tr-change) :is(del,ins) {
+  border-radius:2px;-webkit-box-decoration-break:clone;box-decoration-break:clone;
+  background:color-mix(in srgb,currentColor 11%,var(--paper))
+}
 .local {color:var(--alert);background:var(--amber)}
 #comparison .actions {display:flex;flex-wrap:wrap;justify-content:flex-end;margin:8px 0 0;gap:6px}
 .actions button {font-size:.8125rem;padding:5px 10px;gap:4px;min-height:30px;background:var(--track);font-weight:500}
@@ -703,6 +710,14 @@ body.keyboard #comparison:focus {outline:2px solid var(--ring)}
 .tr-icon use[href="#folderIcon"] {color:var(--accent)}
 .tr-label {display:flex;gap:2px 8px;flex-wrap:wrap;min-width:0}
 .tr-name {overflow-wrap:anywhere}
+.tr-line>details>summary:has(.tr-file) {padding-block:0;gap:0;align-items:center}
+.tr-line>details>summary:has(.tr-file) .tr-chevron {margin:0 5px 0 0}
+.tr-file {
+  min-width:0;flex:1;align-items:flex-start;justify-content:flex-start;text-align:left;
+  line-height:var(--detail-leading);padding:calc((var(--tr-row) - var(--detail-leading)) / 2) 0
+}
+.tr-file:enabled:hover,.tr-file:focus-visible {background:transparent;color:var(--accent)}
+.tr-file:is(:hover,:focus-visible) .tr-name {text-decoration:underline;text-underline-offset:3px}
 .tr-amount {margin-left:auto;white-space:nowrap;color:var(--muted);font-size:.75rem}
 .tr-warn {color:var(--alert);background:var(--amber);border-radius:4px;padding-inline:5px;font-size:.75rem}
 .tr-feature>summary .tr-name {font-size:var(--body-size);font-weight:620}
@@ -727,12 +742,9 @@ body.keyboard #comparison:focus {outline:2px solid var(--ring)}
 .tr-change {margin:2px 8px 10px 0;padding-left:32px;color:var(--alert)}
 .tr-change>strong {display:flex;align-items:center;min-height:var(--tr-row)}
 .tr-change pre {white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.6;padding:8px 10px;margin:0}
-.tr-change pre::first-line {font-size:.75rem;font-weight:600}
+.tr-change pre strong {display:block;font-size:.75rem;font-weight:600;margin-bottom:2px}
+.tr-current::first-line {font-size:.75rem;font-weight:600}
 .tr-current {background:var(--amber)}
-.tr-change pre:first-of-type {border-radius:7px 7px 0 0}
-.tr-change pre:last-of-type {border-radius:0 0 7px 7px}
-.tr-before {background:var(--rose);color:var(--removed)}
-.tr-after {background:var(--mint);color:var(--added)}
 .tr-actions {border-top:1px solid var(--hair);justify-content:flex-end}
 .tr-actions button {padding:6px 12px;font-weight:550;border-radius:7px}
 #trCount {margin-right:auto;color:var(--muted)}

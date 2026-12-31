@@ -317,6 +317,10 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSM
             refreshFiles()
             return
         }
+        if response.event == "reviewFile" {
+            filesWindow?.openReview(response)
+            return
+        }
         if response.event == "chooseMove", let prompt = response.move {
             chooseMove(prompt)
             return
@@ -370,7 +374,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSM
         if command == .manageFile {
             guard let id = response.id, let file = fileActions.removeValue(forKey: id) else { return }
             if file.operation == .open {
-                filesWindow?.openResult(response, path: file.path)
+                filesWindow?.openResult(response, for: file)
                 return
             }
             if file.operation == .preview {

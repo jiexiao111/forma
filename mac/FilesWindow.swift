@@ -35,6 +35,11 @@ private final class FileRow: NSObject {
         rows.append(self)
         for child in visible where child.folder { child.collectFolders(into: &rows) }
     }
+
+    func document(at target: String) -> FileRow? {
+        if !folder { return path == target ? self : nil }
+        return children.lazy.compactMap { $0.document(at: target) }.first
+    }
 }
 
 private final class FileOutline: NSOutlineView {
@@ -124,7 +129,13 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
     private let sidebar = NSView()
     private let sidebarButton = NSButton()
     private var pendingOpen: Task<Void, Never>?
-    private var requestedPath: String? { didSet { updateCodex() } }
+    private var requestedPath: String? {
+        didSet {
+            if requestedPath == nil { pendingReview = nil }
+            updateCodex()
+        }
+    }
+    private var pendingReview: (id: String, state: String)?
     private var activePath: String?
     private var closing = false
     private let codex = NSButton()
@@ -636,10 +647,28 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
         else { outline.expandItem(row) }
     }
 
-    private func submit(_ operation: FileRequest.Operation, _ row: FileRow, name: String? = nil) {
-        let request = FileRequest(operation: operation, path: row.path, folder: row.folder, name: name)
+    func openReview(_ event: Response) {
+        guard !closing, requestedPath == nil, sessionRequest == nil,
+              let source = event.docId, source == documentID, let target = event.reviewID, source != target,
+              let state = event.reviewState, let path = event.path, path != activePath else { return }
+        // A search may hide the target. Ignored files, however, are absent from the catalog itself.
+        guard let row = all.lazy.compactMap({ $0.document(at: path) }).first else {
+            let alert = NSAlert()
+            alert.messageText = "文件列表中找不到这篇文档"
+            alert.informativeText = "请刷新文件列表，或在「已忽略的项目」中取消忽略后再试。"
+            alert.beginSheetModal(for: self)
+            return
+        }
+        submit(.open, row, review: (target, state))
+    }
+
+    private func submit(_ operation: FileRequest.Operation, _ row: FileRow, name: String? = nil,
+                        review: (id: String, state: String)? = nil) {
+        let request = FileRequest(operation: operation, path: row.path, folder: row.folder, name: name,
+                                  docId: review?.id)
         if operation == .open {
             pendingOpen?.cancel()
+            pendingReview = review
             requestedPath = row.path
             pendingOpen = Task { [weak self] in
                 // Arrow-key navigation should load only the final selection.
@@ -661,11 +690,13 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
         }
     }
 
-    func openResult(_ response: Response, path: String) {
-        guard requestedPath == path, !closing else { return }
+    func openResult(_ response: Response, for request: FileRequest) {
+        let path = request.path, review = pendingReview
+        guard requestedPath == path, request.docId == review?.id, !closing else { return }
         pendingOpen?.cancel()
         pendingOpen = Task {
-            guard let address = response.url, let id = response.docId else {
+            guard !Task.isCancelled else { return }
+            guard let address = response.url, let id = response.docId, review == nil || review?.id == id else {
                 requestedPath = nil
                 filter()
                 let alert = NSAlert()
@@ -679,7 +710,16 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
             requestedPath = nil
             guard saved else { filter(); return }
             activePath = path
-            editor.display(address: address, id: id)
+            editor.display(address: address, id: id, reviewState: review?.state)
+            if review != nil {
+                revealParents(of: path)
+                filter()
+                if !query.isEmpty, selection?.path != path {
+                    search.stringValue = ""
+                    filter()
+                }
+                if outline.selectedRow >= 0 { outline.scrollRowToVisible(outline.selectedRow) }
+            }
             linked = response.hasFileSessions == true
             refreshTarget(clear: true)
             updateCodex()

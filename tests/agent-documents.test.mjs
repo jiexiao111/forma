@@ -157,8 +157,8 @@ test('SPEC continuation preserves quotes, invalidates evidence and does not conf
   assert.equal(final.pendingEdits[0].spec.stale,undefined)
 })
 
-test('SPEC source edits and regeneration invalidate old findings',async t=>{
-  const {app,request,folder}=await setup(t)
+test('SPEC source edits and regeneration invalidate old findings, native navigation restores spec mode',async t=>{
+  const {app,request,folder,events}=await setup(t)
   const {scope}=await request('documents'),name='内容.md'
   writeFileSync(join(folder,name),'原文')
   const {version}=await request('read',{scope,name})
@@ -177,6 +177,9 @@ test('SPEC source edits and regeneration invalidate old findings',async t=>{
   assert.notEqual(fresh.id,suggestionId)
   assert.equal(fresh.spec.stale,true)
   assert.deepEqual(fresh.spec.requests,spec.requests)
+  await app.request(file,'taskopen',{...target,suggestionId:fresh.id,panel:{mode:'spec'}})
+  const {panel}=JSON.parse(events.at(-1).reviewState)
+  assert.equal(panel.mode,'spec')
   assert.equal(readFileSync(join(folder,name),'utf8'),'自己写的')
 })
 
@@ -217,11 +220,62 @@ test('Files reviews only the selected task, with the same groups, counts, and de
   assert.equal(readFileSync(second.doc.path,'utf8'),'手写')
 })
 
+test('taskopen checks scope, membership, version and pending ID before selecting a nested file',async t=>{
+  const {app,request}=await setup(t)
+  const {scope}=await request('documents')
+  await request('batch',{scope,documents:[create('甲/介绍.md'),create('乙/介绍.md')]})
+  const view=app.current, documentId=view.doc.id
+  const {documents}=await app.request(view,'taskreview',{documentId})
+  const {id,name,version,items}=documents.find(d=>d.name==='乙/介绍.md')
+  const target={documentId,scope,id,name,version,suggestionId:items[0].id}
+  const open=override=>app.request(view,'taskopen',{...target,...override})
+  for (const field of Object.keys(target)) {
+    await assert.rejects(open({[field]:'stale'}),{status:409})
+    assert.equal(view.doc.id,documentId)
+  }
+  await assert.rejects(open({name:'甲/介绍.md'}),{status:409})
+  const state=await open()
+  assert.equal(state.id,id)
+  assert.equal(view.doc.id,id)
+  assert.equal(state.text,'')
+  assert.deepEqual(state.suggestions.map(s=>s.id),[target.suggestionId])
+  assert.equal(state.taskPendingCount,2)
+  assert.equal((await open({documentId:id})).id,id)
+  await app.request(view,'decide',{documentId:id,version,decision:'reject',ids:[target.suggestionId]})
+  await assert.rejects(open({documentId:id}),{status:409})
+})
+
+test('Files hands a verified review to the catalog without repointing the source URL',async t=>{
+  const {app,folder,request,events}=await setup(t)
+  const {scope}=await request('documents')
+  await request('batch',{scope,documents:[create('材料/稿.md')]})
+  const file=await openInFiles(app,app.current.doc.path)
+  const documentId=file.doc.id
+  const {documents:[{id,name,version,items}]}=await app.request(file,'taskreview',{documentId})
+  const suggestionId=items[0].id
+  const panel={scope,mode:'batch',expanded:['batch:x'],picked:[suggestionId],scroll:120}
+  const body={documentId,id,scope,name,version,suggestionId,panel:{...panel,text:'private'}}
+  const response=await app.pageRequest(file,file.key,'taskopen',body)
+  assert.deepEqual(response,{native:true})
+  const event=events.at(-1)
+  assert.equal(event.event,'reviewFile')
+  assert.equal(event.docId,documentId)
+  assert.equal(event.reviewID,id)
+  assert.equal(event.path,join(folder,name))
+  assert.deepEqual(JSON.parse(event.reviewState),{id,suggestionId,panel})
+  assert.equal(file.doc.id,documentId)
+  const open=docId=>app.command({action:'manageFile',file:{operation:'open',folder:false,path:event.path,docId}})
+  await assert.rejects(open(documentId),{status:409})
+  assert.equal((await open(id)).docId,id)
+  await app.fileSelection.pending
+  await assert.rejects(app.request(file,'taskopen',body),{status:403})
+})
+
 test('Files never promotes a single file to task-wide review',async t=>{
   const {app}=await setup(t,{single:true})
   const file=await openInFiles(app,app.current.doc.path)
   assert.equal(app.state(file).taskPendingCount,undefined)
-  for (const op of ['taskreview','taskdecide']) {
+  for (const op of ['taskreview','taskdecide','taskopen']) {
     await assert.rejects(app.request(file,op,{documentId:file.doc.id}),{status:403})
   }
 })

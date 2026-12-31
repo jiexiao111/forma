@@ -6,7 +6,7 @@ import { activate, bindOptions, bindSession, desktopNote, unbindSession, verifyH
 import { projectInstructions } from './review.mjs'
 import { checkDirectory } from './desktop-move.mjs'
 import {regenerate} from './regenerate.mjs'
-import { reviewContext, taskReview, taskPendingCount } from './task-review.mjs'
+import { reviewContext, taskReview, taskPendingCount, openReviewDocument } from './task-review.mjs'
 import { Workspace } from './workspace.mjs'
 import { containsDirectory } from './task-directories.mjs'
 import { agentMaterial, imageName, imageReferences, readTaskMaterial, materialDirectory, materialScope } from './materials.mjs'
@@ -283,7 +283,7 @@ export class Workbench {
     if (first) this.onVisible?.(v.doc.id)
   }
   async request(v,op,body) {
-    if (v.local && !['save','decide','reveal','regenerate','taskreview','taskdecide','imagewindow'].includes(op)) {
+    if (v.local && !['save','decide','reveal','regenerate','taskreview','taskdecide','taskopen','imagewindow'].includes(op)) {
       throw new Failure('请在菜单栏的「所有文件」中管理文档。',403)
     }
     const requiresId = (v.local || v.task.workspace) && (op==='save' || op==='decide')
@@ -349,6 +349,27 @@ export class Workbench {
         break
       case 'save': v.doc.save(body); break
       case 'regenerate': return regenerate(this,v,body)
+      case 'taskopen': {
+        const review=reviewContext(this,v)
+        if (!review) throw new Failure('当前文档未关联可审阅的任务，请重新选择文档。',403)
+        if (v.connecting) throw new Failure('正在连接当前任务，请稍候。',409)
+        const doc=openReviewDocument(review,body)
+        if (doc.id===v.doc.id) break
+        if (v.local) {
+          if (!this.notify) throw new Failure('请在「所有文件」中重新打开文档。',409)
+          // The native editor and its preferences are pinned to a single document.
+          const {mode,picked,expanded,scroll}=body.panel ?? {}
+          const strings=value=>Array.isArray(value) ? value.filter(s=>typeof s==='string') : []
+          const panel={scope:body.scope,mode:['batch','spec'].includes(mode)?mode:'path',
+            picked:strings(picked),expanded:strings(expanded),scroll:Number.isFinite(scroll)?scroll:0}
+          const reviewState=JSON.stringify({id:doc.id,suggestionId:body.suggestionId,panel})
+          this.notify({event:'reviewFile',docId:v.doc.id,path:doc.path,reviewID:doc.id,reviewState})
+          return {native:true}
+        }
+        v.workspace.activate(doc,true,v.workspace.folder)
+        this.current=v
+        break
+      }
       case 'taskreview': case 'taskdecide': {
         const review=reviewContext(this,v)
         if (!review) throw new Failure('当前文档未关联可审阅的任务，请重新选择文档。',403)

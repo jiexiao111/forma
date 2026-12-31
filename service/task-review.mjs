@@ -45,6 +45,24 @@ export function taskPendingCount(view) {
   return total
 }
 
+// Only a pending item of a current task member authorizes review navigation.
+// Resolve the file from the catalog, never from a client-supplied path.
+export function openReviewDocument(view,body) {
+  const w=view.workspace
+  const stale=()=>new Failure('文档或建议已变化，请刷新后重新选择。',409)
+  if (!body.scope || body.scope!==agentScope(w) || body.documentId!==view.doc.id) throw stale()
+  for (const info of taskDocuments(view)) {
+    if (info.id!==body.id) continue
+    if (path.relative(w.folder,info.path)!==body.name) throw stale()
+    const doc=w.openDocument(path.dirname(info.path),path.basename(info.path),false)
+    const state=doc.state()
+    if (doc.id!==body.id || state.version!==body.version ||
+        !state.suggestions.some(item=>item.id===body.suggestionId)) throw stale()
+    return doc
+  }
+  throw stale()
+}
+
 export function taskReview(view,body,apply) {
   const w=view.workspace,scope=agentScope(w)
   if (!scope || body.documentId!==view.doc.id || (apply && body.scope!==scope)) {

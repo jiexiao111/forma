@@ -1,4 +1,4 @@
-import {setupTaskReview} from './taskreview.js'
+import {setupTaskReview,showDiff} from './taskreview.js'
 import {createEditor,setupFileViewer} from './editor.js'
 import {setupImageWindow} from './zoom.js'
 import {createMaterials} from './materials.js'
@@ -48,13 +48,15 @@ async function preference(handler, value) {
   try { return await handler?.postMessage(value) }
   catch { /* A missing preference must not prevent opening or editing a file. */ }
 }
-let initialMode = 'edit', filePosition
+let initialMode = 'edit', filePosition, incomingReview
 if (surface === 'files') {
   document.body.classList.add('files-window')
-  const [mode, position] = await Promise.all([
+  const [mode, position, review] = await Promise.all([
     preference(filePreferences?.formaFileMode, null),
     preference(filePreferences?.formaFilePosition, null),
+    preference(filePreferences?.formaReviewState, null),
   ])
+  if (review) incomingReview=JSON.parse(review)
   initialMode = mode === 'edit' || mode === 'source' ? mode : 'read'
   filePosition = position
 }
@@ -156,6 +158,13 @@ async function changeDocument(action,name,context) {
     if (context && (context.id!==saved.id || context.scope!==saved.materialScope)) {
       throw new Error('当前文档或文件夹已切换，请重新选择。')
     }
+    if (action==='taskopen') {
+      const state=await request(action,context.target)
+      if (state.native) return
+      if (state.id!==context.target.id) throw new Error('文档已变化，请刷新后再试。')
+      receive(state,'switch')
+      return ()=>enterReview(context.target)
+    }
     if (['trashfolder','trashdocument','movefolder','movedocument'].includes(action)) {
       if (materials.uploading) throw new Error('请等素材上传完成再试。')
       const target=action.endsWith('folder') ? {folderKey:name} : {name,directoryKey:context?.directoryKey}
@@ -174,6 +183,7 @@ async function changeDocument(action,name,context) {
   } finally {
     switching = false
     byId('workbench').inert = false
+    if (saved) { renderStatus(); renderSession() }
   }
 }
 
@@ -751,6 +761,10 @@ function receive(state, cause = 'poll', reviewIndex = 0) {
   renderStatus()
   renderSession()
   updateMessages()
+  if (initial && incomingReview) {
+    enterReview(incomingReview)
+    incomingReview=undefined
+  }
 }
 
 // A shared URL cannot identify its host. Only the active Codex window can
@@ -972,6 +986,16 @@ async function session(action,choice) {
   }
 }
 
+function enterReview({id,suggestionId}) {
+  const index=changes().findIndex(item=>item.id===suggestionId)
+  if (id!==saved.id || index<0 || external || dirty()) {
+    inform('文档或建议已变化，请重新打开批量审阅。',false,true)
+    return
+  }
+  reviewAt(index)
+  byId('comparison').focus({preventScroll:true})
+}
+
 function reviewAt(index, reposition=true) {
   const all = changes()
   if (!all.length) return endReview()
@@ -994,8 +1018,7 @@ function reviewAt(index, reposition=true) {
   byId('prefix').textContent = found ? saved.text.slice(0, item.start).replace(/\n{1,2}$/, '') : ''
   byId('suffix').textContent = found ? saved.text.slice(item.end).replace(/^\n{1,2}/, '') : saved.text
   byId('originalLabel').textContent = different ? '提出请求时的原文' : '原文'
-  byId('original').textContent = item.before || '（空白）'
-  byId('proposed').textContent = item.after || '（删除原文）'
+  showDiff(byId('original'),byId('proposed'),item.before,item.after)
   byId('localBlock').hidden = !different || !found || item.textConflict===false
   byId('local').textContent = item.current || '（空白）'
   byId('retryActions').hidden = !different
@@ -1106,7 +1129,9 @@ setupTaskReview(request, async () => await save() && !dirty() && !external, asyn
   revision++
   try { return await request('taskdecide',body) }
   finally { deciding=false; void poll() }
-})
+}, (target,panel)=>changeDocument('taskopen',null,{
+  id:saved.id, scope:saved.materialScope, target:saved.local ? {...target,panel} : target,
+}), incomingReview?.panel)
 saveButton.onclick = () => save()
 pending.onclick = async () => {
   if (selected) return endReview()

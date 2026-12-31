@@ -5,6 +5,7 @@ import { Failure, MAX_BYTES } from './library.mjs'
 import { addMaterial, listMaterials, materialScope, previewImage, previewLink, previewMaterial } from './materials.mjs'
 
 const assets = new Map([['','text/html'],['styles.css','text/css'],['fonts/font.css','text/css'],
+  ['reviewdiff.js','text/javascript'],
   ['fonts/public-sans.woff2','font/woff2'],['taskreview.js','text/javascript'],['app.js','text/javascript'],['bind.js','text/javascript'],
   ['materials.js','text/javascript'],['materials.css','text/css'],['workspace.js','text/javascript'],
   ['editor.js','text/javascript'],['images.js','text/javascript'],['tables.js','text/javascript'],

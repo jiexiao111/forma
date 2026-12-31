@@ -52,6 +52,7 @@ function mockService(t) {
     const body = JSON.parse(options.body)
     requests.push({ route, ...body })
     if (route === './taskreview' && doc.review) return Response.json(doc.review)
+    if (route === './taskopen' && doc.openReview) return doc.openReview(body)
     if (route === './previewlink' && doc.preview) return doc.preview(body)
     if (route === './sessiondetect') return Response.json(await doc.detect(options.signal))
     if (route === './sessionlabels') return Response.json({labels:await doc.labels})
@@ -3345,7 +3346,97 @@ test('所有文件共用图片预览、本篇与全部审阅，沿链接可逐�
   assert(q('#backFile').hidden)
 })
 
-test('全部文档每次打开时全选，切换分组保留选择，刷新和处理后不自动勾选', async t => {
+test('点文件名转到所选批次的本篇建议，再打开恢复勾选、展开和滚动，刷新不复用旧状态', async t=>{
+  const window=workbenchWindow()
+  t.mock.method(globalThis,'setInterval',()=>0)
+  const {doc,requests}=mockService(t)
+  const q=selector=>document.querySelector(selector)
+  const before='今天到[目录](docs/index.md)看第一章。',after=before.replace('一','二')
+  const items=['x','y'].map(batch=>({id:batch,batch,before,after,start:0,end:before.length}))
+  const target={id:'B',name:'甲/稿.md',version:'v2',items}
+  doc.review={scope:'task',documents:[target],unavailable:[]}
+  doc.openReview=()=>Response.json({error:'建议已变化'},{status:409})
+  await import('../../web/app.js?jumpReview')
+  // Each test has a fresh DOM, but Node caches zoom.js and its dialog.
+  if (!q('#imageViewer')) await import('../../web/zoom.js?jumpReview')
+  await wait(0)
+  const dialog=q('#taskReview'), mode=q('#trMode')
+  dialog.showModal=()=>{dialog.open=true}
+  dialog.close=()=>{dialog.open=false}
+  const {EditorView}=await import('../../web/vendor.js')
+  const view=EditorView.findFromDOM(q('#editor .cm-content'))
+  t.after(()=>{view.destroy();window.close()})
+  const open=()=>q('#taskPending').onclick()
+  await open()
+  mode.value='batch'
+  mode.dispatchEvent(new Event('change'))
+  const groups=()=>[...document.querySelectorAll('#trList > .tr-line > details')]
+  const [first,second]=groups()
+  first.open=second.open=true
+  first.querySelector('summary + .tr-line input').click()
+  const button=second.querySelector('.tr-file')
+  await button.onclick(new Event('click'))
+  assert.ok(dialog.open && !button.closest('details').open)
+  assert.match(q('#trStatus').textContent,/建议已变化/)
+  assert.equal(doc.id,'A')
+  doc.openReview=body=>{
+    assert.deepEqual(body,{id:'B',name:target.name,version:'v2',scope:'task',suggestionId:'y',documentId:'A'})
+    Object.assign(doc,{id:'B',name:'稿.md',version:'v2',text:before,suggestions:items})
+    return Response.json(doc)
+  }
+  q('.tr-body').scrollTop=123
+  await button.onclick(new Event('click'))
+  assert.ok(!dialog.open && !q('#review').hidden,q('#trStatus').textContent+' '+JSON.stringify(requests.at(-1)))
+  assert.equal(q('#position').textContent,'2 / 2')
+  assert.equal(q('#original del').textContent,'一')
+  assert.equal(q('#proposed ins').textContent,'二')
+  assert.equal(q('#original').textContent,before)
+  assert.equal(q('#proposed').textContent,after)
+  assert.equal(view.state.doc.toString(),before)
+  target.items=[items[1],{...items[0],id:'new',batch:'z'}]
+  await open()
+  assert.equal(mode.value,'batch')
+  assert.equal(q('.tr-body').scrollTop,123)
+  assert.deepEqual(groups().map(d=>d.open),[true,false])
+  assert.equal(q('#trCount').textContent,'已选 1 条')
+  assert.ok(!q('.tr-file').closest('details').open)
+  q('.tr-file').closest('summary').click()
+  await wait(5)
+  assert.equal(q('.tr-before del').textContent,'一')
+  assert.equal(q('.tr-after ins').textContent,'二')
+  assert.ok(dialog.open)
+  assert.equal(requests.filter(r=>r.route==='./taskopen').length,2)
+  await q('#trRefresh').onclick()
+  assert.equal(q('#trCount').textContent,'已选 0 条')
+})
+
+test('所有文件切换后一次性接续本篇审阅，恢复选择仅限相同任务',async t=>{
+  const window=workbenchWindow('?surface=files')
+  t.mock.method(globalThis,'setInterval',()=>0)
+  const {doc,edit}=mockService(t)
+  const q=s=>document.querySelector(s)
+  const item=edit('次级标题','新标题')
+  const panel={scope:'task',mode:'path',scroll:0,picked:[],expanded:[]}
+  window.webkit={messageHandlers:{formaReviewState:{postMessage:async()=>JSON.stringify({
+    id:doc.id,suggestionId:item.id,panel,
+  })}}}
+  doc.local=true
+  doc.taskPendingCount=1
+  doc.suggestions=[item]
+  doc.review={scope:'task',documents:[{id:doc.id,name:doc.name,items:[item]}],unavailable:[]}
+  await import('../../web/app.js?fileReviewJump')
+  await wait(0)
+  const {EditorView}=await import('../../web/vendor.js')
+  const view=EditorView.findFromDOM(q('#editor .cm-content'))
+  t.after(()=>{view.destroy();window.close()})
+  assert.equal(q('#pending').getAttribute('aria-pressed'),'true')
+  assert.equal(q('#proposed').textContent,'新标题')
+  q('#taskReview').showModal=()=>{q('#taskReview').open=true}
+  await q('#taskPending').onclick()
+  assert.equal(q('#trCount').textContent,'已选 0 条')
+})
+
+test('全部文档常规打开时全选，切换分组保留选择，刷新和处理后不自动勾选', async t => {
   const window=workbenchWindow()
   t.after(()=>window.close())
   const {setupTaskReview}=await import('../../web/taskreview.js')
@@ -3410,6 +3501,36 @@ test('全部文档每次打开时全选，切换分组保留选择，刷新和�
   assert.match(q('#trList').textContent,/暂无待审建议/)
   assert.ok(q('#trToggleAll').disabled)
   assert.equal(submitted.length,1)
+})
+
+test('同一时间的批次和文件在跳转前后顺序一致，切换任务不沿用原选择', async t=>{
+  const window=workbenchWindow()
+  t.after(()=>window.close())
+  const {setupTaskReview}=await import('../../web/taskreview.js')
+  const q=s=>document.querySelector(s)
+  q('#taskReview').showModal=()=>{q('#taskReview').open=true}
+  q('#taskReview').close=()=>{q('#taskReview').open=false}
+  const docs=['Z','B','A'].map(id=>({id,name:id+'.md',items:[{id,batch:id==='Z'?'first':'second',submittedAt:100}]}))
+  const data={scope:'a',documents:docs,unavailable:[]}
+  setupTaskReview(async()=>data,async()=>true,null,async()=>{})
+  const open=()=>q('#taskPending').onclick()
+  await open()
+  q('#trAll').click()
+  q('#trMode').value='batch'
+  q('#trMode').dispatchEvent(new Event('change'))
+  q('#trToggleAll').click()
+  const names=()=>[...document.querySelectorAll('.tr-file .tr-name')].map(el=>el.textContent)
+  const order=names()
+  await q('.tr-file').onclick(new Event('click'))
+  docs.reverse()
+  await open()
+  assert.deepEqual(names(),order)
+  assert.ok(!q('#trAll').checked)
+  await q('.tr-file').onclick(new Event('click'))
+  data.scope='b'
+  await open()
+  assert.ok(q('#trAll').checked)
+  assert.ok(!q('#trList details').open)
 })
 
 test('批量审阅可一次收放多层目录和提交批次，保留勾选与单独审阅状态', async t => {
@@ -3546,15 +3667,15 @@ test('按决策复核跨文档只显示一次原话与决策，保留同名分�
   assert.match(evidence.textContent,/复核意见由送审方提供/)
   assert.deepEqual([...evidence.querySelectorAll('dd')].map(el=>el.textContent),
     [spec.review.expected,spec.review.findings,spec.evidence])
-  assert.deepEqual([...evidence.querySelectorAll('.tr-line .tr-name')].map(el=>el.textContent),[docA.name,docB.name])
-  assert.ok([...evidence.querySelectorAll('.tr-line > details')].every(row=>!row.open))
+  assert.deepEqual([...evidence.querySelectorAll('.tr-file .tr-name')].map(el=>el.textContent),[docA.name,docB.name])
+  assert.ok([...evidence.querySelectorAll('.tr-file')].every(btn=>!btn.closest('details').open))
   assert.equal(list.querySelector('img,b'),null)
   assert.match(features[1].querySelector('.tr-notes').textContent,/没有独立复核记录/)
   const files=features[1].querySelector('.tr-evidence')
   assert.ok(!files.open)
   assert.equal(files.querySelector('summary').textContent,'查看 1 篇文档')
   assert.equal(files.querySelector('dd').textContent,other.evidence)
-  assert.equal(files.querySelector('.tr-line .tr-name').textContent,docA.name)
+  assert.equal(files.querySelector('.tr-file .tr-name').textContent,docA.name)
   assert.equal(list.querySelectorAll('.tr-change').length,5)
   const legacy=q('input[aria-label="未关联决策"]')
   legacy.click()
@@ -3573,7 +3694,7 @@ test('按决策复核跨文档只显示一次原话与决策，保留同名分�
   assert.equal(q('#trCount').textContent,'已选 0 条')
 })
 
-test('按决策复核提示过期意见，同篇不同决策可分别勾选并展开冲突，切换任务后恢复默认分组',async t=>{
+test('按决策复核提示过期意见，跳转后分别恢复同篇不同决策、冲突和原话的展开状态',async t=>{
   const window=workbenchWindow()
   t.after(()=>window.close())
   const {setupTaskReview}=await import('../../web/taskreview.js')
@@ -3588,7 +3709,8 @@ test('按决策复核提示过期意见，同篇不同决策可分别勾选并�
     {...a,items:[{id:'1',spec},{id:'2',spec:place,conflict:true,before:'东',after:'西',current:'北'}]},
     {id:'b',name:'B.md',version:'v2',items:[{id:'3',spec:{...place,stale:true}}]},
   ]}
-  setupTaskReview(async()=>data,async()=>true,null)
+  const jump=t.mock.fn(async()=>{})
+  setupTaskReview(async()=>data,async()=>true,null,jump)
   const open=()=>q('#taskPending').onclick()
   await open()
   mode.value='spec'
@@ -3607,20 +3729,29 @@ test('按决策复核提示过期意见，同篇不同决策可分别勾选并�
   const second=decisions()[1]
   second.open=true
   evidence()[1].querySelector('summary').click()
-  second.querySelector('.tr-evidence .tr-line summary').click()
-  assert.ok(q('.tr-current').closest('details').open)
+  const button=second.querySelector('.tr-file')
+  button.closest('details').open=true
+  q('.tr-change details').open=true
   q('#trAll').click()
   second.parentElement.querySelector('input').click()
   assert.ok(q('#trList input').indeterminate)
   assert.equal(q('#trRetry').textContent,'重新生成所选冲突（1）')
+  q('.tr-body').scrollTop=97
+  await button.onclick(new Event('click'))
+  assert.deepEqual(jump.mock.calls[0].arguments[0],{...a,scope:'task',suggestionId:'2'})
+  assert.equal(jump.mock.calls[0].arguments[1].mode,'spec')
+  data.documents[0].items.push({id:'4',spec:place})
+  await open()
+  assert.equal(mode.value,'spec')
+  assert.equal(q('.tr-body').scrollTop,97)
   assert.deepEqual(decisions().map(row=>row.open),[false,true])
   assert.deepEqual(evidence().map(row=>row.open),[false,true])
+  assert.deepEqual([...document.querySelectorAll('.tr-file')].map(btn=>btn.closest('details').open),[false,true,false])
+  assert.ok(!q('.tr-requests').open && q('.tr-change details').open)
   assert.equal(q('.tr-current').textContent,'当前内容\n北')
   assert.equal(q('#trCount').textContent,'已选 2 条')
-  second.querySelector('.tr-change input').click()
-  assert.ok(second.parentElement.querySelector('input').indeterminate)
-  assert.equal(q('#trCount').textContent,'已选 1 条')
-  q('#trClose').click()
+  assert.ok(decisions()[1].parentElement.querySelector('input').indeterminate)
+  await decisions()[1].querySelector('.tr-file').onclick(new Event('click'))
   data.scope='other'
   await open()
   assert.equal(mode.value,'path')

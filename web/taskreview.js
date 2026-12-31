@@ -1,3 +1,5 @@
+import {diffParts} from './reviewdiff.js'
+
 const el=id=>document.getElementById(id)
 function node(tag,text,cls) {
   const n=document.createElement(tag)
@@ -38,7 +40,20 @@ function decisionDetails(parent,group,fileCount) {
   return details
 }
 
-export function setupTaskReview(request,ready,submit) {
+// Keep both sides copyable verbatim. Suggestion boundaries and decisions are
+// independent of the smaller spans marked here for reading.
+export function showDiff(original,proposed,before='',after='') {
+  const left=document.createDocumentFragment(), right=document.createDocumentFragment()
+  for (const {type,text} of diffParts(before,after)) {
+    if (type==='equal') { left.append(text); right.append(text) }
+    else if (type==='delete') left.append(node('del',text))
+    else right.append(node('ins',text))
+  }
+  original.replaceChildren(before ? left : '（空白）')
+  proposed.replaceChildren(after ? right : '（删除原文）')
+}
+
+export function setupTaskReview(request,ready,submit,openDocument,restore) {
   const dialog=el('taskReview'),list=el('trList'),mode=el('trMode'),status=el('trStatus')
   const all=el('trAll'),accept=el('trAccept'),reject=el('trReject')
   const toggleAll=el('trToggleAll')
@@ -51,6 +66,32 @@ export function setupTaskReview(request,ready,submit) {
   }
   let data,lastScope,busy=false,checks=[]
   const picked=new Set()
+  const scroller=list.parentElement
+  let jumping=false
+  dialog.addEventListener('cancel',event=>{ if (jumping) event.preventDefault() })
+  async function jump(item) {
+    if (busy || !data) return
+    const doc=data.documents.find(doc=>doc.id===item.documentId)
+    const panel={scope:data.scope,mode:mode.value,picked:[...picked],scroll:scroller.scrollTop,
+      expanded:[...list.querySelectorAll('details[open]')].map(row=>row.dataset.key)}
+    jumping=busy=true
+    el('trClose').disabled=true
+    update()
+    status.textContent='正在打开 '+doc.name+'…'
+    try {
+      const enter=await openDocument({id:doc.id,name:doc.name,version:doc.version,
+        scope:data.scope,suggestionId:item.id},panel)
+      restore=panel
+      dialog.close()
+      enter?.()
+    } catch (error) {
+      status.textContent=error.message
+    } finally {
+      jumping=busy=false
+      el('trClose').disabled=false
+      update()
+    }
+  }
   // Include the request history and decision details, never separate conflict actions.
   const rows=':is(.tr-line > details,.tr-requests,.tr-evidence)'
   function fullyOpen() {
@@ -101,17 +142,19 @@ export function setupTaskReview(request,ready,submit) {
       update()
     }
   }
-  function render() {
+  function render(snapshot) {
+    const expanded=snapshot && new Set(snapshot.expanded)
     list.replaceChildren()
     list.parentElement.scrollTop=0
     checks=[]
     bind(all,items,'全选可处理的建议')
-    function row(parent,label,group,icon,depth,open=false) {
+    function row(parent,label,group,icon,depth,key,open=false) {
       const line=el('trRow').content.firstElementChild.cloneNode(true)
       const details=line.querySelector('details')
       bind(line.querySelector('input'),group,label)
       line.style.setProperty('--depth',depth)
-      details.open=open
+      details.dataset.key=key
+      details.open=expanded ? expanded.has(key) : open
       line.querySelector('.tr-icon use').setAttribute('href','#'+icon)
       line.querySelector('.tr-name').textContent=label
       const count=group.filter(s=>s.conflict).length
@@ -130,7 +173,25 @@ export function setupTaskReview(request,ready,submit) {
       return map
     }
     function file(parent,label,group,depth) {
-      const details=row(parent,label,group,'pageIcon',depth)
+      const item=group[0]
+      const section=mode.value==='spec' ? ['spec',item.spec?.group,item.spec?.decision] :
+        mode.value==='batch' ? item.batch : null
+      const key=JSON.stringify(['file',item.path,section])
+      const details=row(parent,label,group,'pageIcon',depth,key)
+      const summary=details.querySelector('summary')
+      summary.setAttribute('aria-label','展开或折叠修改对照，'+item.path)
+      const button=node('button',undefined,'tr-file')
+      button.type='button'
+      button.title='在本篇审阅中打开 '+item.path
+      button.setAttribute('aria-label',button.title)
+      button.append(...summary.querySelectorAll('.tr-icon,.tr-label,.tr-amount'))
+      button.onclick=event=>{
+        event.preventDefault()
+        event.stopPropagation()
+        return jump(item)
+      }
+      summary.append(button)
+      const comparisons=[]
       for (const s of group) {
         const change=node('div',undefined,'tr-change')
         const pick=node('label'),box=node('input')
@@ -150,6 +211,8 @@ export function setupTaskReview(request,ready,submit) {
           if (s.latestId) action('保留最新建议',()=>keep(s.id))
           action('重新生成',()=>regenerate(s.id))
           const individual=node('details')
+          individual.dataset.key='conflict:'+s.id
+          individual.open=!!expanded?.has(individual.dataset.key)
           individual.append(node('summary','单独审阅'))
           const acceptOne=node('button',s.textConflict===false?'接受此条':'替换我的内容')
           acceptOne.onclick=()=>decide('accept',s)
@@ -159,57 +222,78 @@ export function setupTaskReview(request,ready,submit) {
           if (s.start>=0) individual.append(acceptOne)
           change.append(individual)
         }
-        change.append(node('pre','原文\n'+(s.before||'（空白）'),'tr-before'))
+        const original=node('pre',undefined,'tr-before'),proposed=node('pre',undefined,'tr-after')
+        change.append(original)
         if (s.conflict && s.textConflict!==false) change.append(node('pre','当前内容\n'+(s.current||'无法定位原文'),'tr-current'))
-        change.append(node('pre','建议\n'+(s.after||'（删除原文）'),'tr-after'))
+        change.append(proposed)
+        comparisons.push(()=>{
+          showDiff(original,proposed,s.before,s.after)
+          original.prepend(node('strong','原文'))
+          proposed.prepend(node('strong','建议'))
+        })
         details.append(change)
       }
+      // Most documents stay collapsed during batch review.
+      function compare() {
+        if (!details.open) return
+        for (const draw of comparisons) draw()
+        details.removeEventListener('toggle',compare)
+      }
+      if (details.open) compare()
+      else details.addEventListener('toggle',compare)
     }
     function folders(parent,group,depth) {
       for (const [name,subset] of groupBy(group,s=>s.path.split('/')[depth])) {
         if (subset[0].path.split('/').length===depth+1) file(parent,name,subset,depth)
-        else folders(row(parent,name,subset,'folderIcon',depth,depth===0),subset,depth+1)
+        else folders(row(parent,name,subset,'folderIcon',depth,
+          'folder:'+subset[0].path.split('/').slice(0,depth+1).join('/'),depth===0),subset,depth+1)
       }
     }
     function decisions(sorted) {
       const features=groupBy(sorted,s=>s.spec?.group)
       const legacy=features.get(undefined)
       features.delete(undefined)
-      for (const group of features.values()) {
+      for (const [key,group] of features) {
         const {feature,requests,constraints}=group[0].spec
-        const root=row(list,feature,group,'read',0,true)
+        const root=row(list,feature,group,'read',0,'feature:'+key,true)
         root.className='tr-feature'
         const history=node('details',undefined,'tr-requests')
-        history.open=true
+        history.dataset.key='requests:'+key
+        history.open=!expanded || expanded.has(history.dataset.key)
         history.append(node('summary','会话原话（送审方提供）'))
         facts(history,requests.map((text,i)=>[i?'后续补充':'原始需求',text]))
         root.append(history)
         facts(root,[['已确认约束',constraints]])
-        for (const changes of groupBy(group,s=>s.spec.decision).values()) {
+        for (const [id,changes] of groupBy(group,s=>s.spec.decision)) {
           const files=groupBy(changes,s=>s.path)
-          const detail=row(root,changes[0].spec.title,changes,'reviewIcon',1,true)
+          const detail=row(root,changes[0].spec.title,changes,'reviewIcon',1,
+            JSON.stringify(['decision',key,id]),true)
           detail.className='tr-decision'
           const evidence=decisionDetails(detail,changes,files.size)
+          evidence.dataset.key=JSON.stringify(['evidence',key,id])
+          evidence.open=!!expanded?.has(evidence.dataset.key)
           for (const [path,g] of files) file(evidence,path,g,2)
         }
       }
       if (legacy) {
-        const rest=row(list,'未关联决策',legacy,'reviewIcon',0,true)
+        const rest=row(list,'未关联决策',legacy,'reviewIcon',0,'legacy',true)
         for (const [path,g] of groupBy(legacy,s=>s.path)) file(rest,path,g,1)
       }
     }
+    // The same timestamp is shared by all documents in a submission. A
+    // previous folder sort must not change their order when returning here.
+    const byPath=(a,b)=>a.path.localeCompare(b.path,'zh-CN')
     if (mode.value==='batch') {
-      for (const [key,group] of groupBy(items.sort((a,b)=>(b.submittedAt||0)-(a.submittedAt||0)),s=>s.batch)) {
+      const sorted=items.slice().sort((a,b)=>(b.submittedAt||0)-(a.submittedAt||0) ||
+        String(a.batch).localeCompare(String(b.batch)) || byPath(a,b))
+      for (const [key,group] of groupBy(sorted,s=>s.batch)) {
         const date=group[0].submittedAt
         const label=(date ? new Date(date).toLocaleString('zh-CN') : '历史提交')+' · '+key.slice(-6)
-        const details=row(list,label,group,'reviewIcon',0)
+        const details=row(list,label,group,'reviewIcon',0,'batch:'+key)
         for (const [path,g] of groupBy(group,s=>s.path)) file(details,path,g,1)
       }
-    } else {
-      const sorted=items.sort((a,b)=>a.path.localeCompare(b.path,'zh-CN'))
-      if (mode.value==='spec') decisions(sorted)
-      else folders(list,sorted,0)
-    }
+    } else if (mode.value==='spec') decisions(items.slice().sort(byPath))
+    else folders(list,items.slice().sort(byPath),0)
     if (!items.length && !data.unavailable.length) list.append(node('p','暂无待审建议','tr-empty'))
     const conflicts=items.filter(s=>s.conflict).length
 
@@ -231,14 +315,21 @@ export function setupTaskReview(request,ready,submit) {
     status.textContent='正在加载…'
     try {
       data=await request('taskreview',{})
-      items=data.documents.flatMap(doc=>doc.items.map((s,i)=>({...s,path:doc.name,number:i+1})))
-      if (mode.value==='spec' && lastScope!==data.scope) mode.value='path'
+      items=data.documents.flatMap(doc=>doc.items.map((s,i)=>({...s,documentId:doc.id,path:doc.name,number:i+1})))
+      const snapshot=selectAll && restore && restore.scope===data.scope ? restore : null
+      restore=null
+      if (snapshot) mode.value=snapshot.mode
+      else if (mode.value==='spec' && lastScope!==data.scope) mode.value='path'
       lastScope=data.scope
-      if (selectAll) for (const item of items) picked.add(item.id)
+      const previous=snapshot && new Set(snapshot.picked)
+      if (selectAll) for (const item of items) {
+        if (!previous || previous.has(item.id)) picked.add(item.id)
+      }
       const files=data.documents.filter(doc=>doc.items.length).length
       el('trTotal').textContent=items.length ? files+' 篇文档 · '+items.length+' 条建议' : ''
-      render()
+      render(snapshot)
       status.textContent=message
+      if (snapshot) scroller.scrollTop=snapshot.scroll
     } catch(e) { data=null; status.textContent=message+' '+e.message }
     finally { busy=false; update() }
   }

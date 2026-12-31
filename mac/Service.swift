@@ -98,6 +98,7 @@ struct Response: Decodable {
     let hasFileSessions: Bool?
     let fileSessions: [FileSession]?
     let fileTarget: FileSession?
+    let reviewID, reviewState: String?
     let projects: [CodexProject]?
     let defaultProject: CodexProject?
     let defaultSessionMode: SessionMode?

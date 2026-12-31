@@ -8,7 +8,10 @@ private final class FileViewPreferences: NSObject, WKScriptMessageHandlerWithRep
     private let modeKey: String
     private let positionKey: String
 
-    init(documentID: String) {
+    private var reviewState: String?
+
+    init(documentID: String, reviewState: String?) {
+        self.reviewState = reviewState
         modeKey = "files.mode." + documentID
         positionKey = "files.position." + documentID
     }
@@ -48,6 +51,13 @@ private final class FileViewPreferences: NSObject, WKScriptMessageHandlerWithRep
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                                replyHandler: @escaping (Any?, String?) -> Void) {
         guard message.frameInfo.isMainFrame else { return replyHandler(nil, "仅限主窗口。") }
+        if message.name == "formaReviewState" {
+            guard message.body is NSNull else { return replyHandler(nil, "无效的审阅请求。") }
+            // The new per-file view consumes the handoff once, never from disk.
+            let value: Any? = reviewState
+            reviewState = nil
+            return replyHandler(value ?? NSNull(), nil)
+        }
         if message.name == "formaFilePosition" {
             if message.body is NSNull {
                 let saved: Any? = Self.position(self[positionKey])
@@ -109,7 +119,7 @@ final class FileEditor: NSView, WKNavigationDelegate, WKUIDelegate {
         message.stringValue = text
     }
 
-    func display(address: String, id: String) {
+    func display(address: String, id: String, reviewState: String? = nil) {
         guard address.range(of: #"^http://127\.0\.0\.1:[0-9]{1,5}/d/[\w-]{32}/$"#, options: .regularExpression) != nil,
               let url = URL(string: address + "?surface=files") else {
             reset("文档地址无效，请刷新文件列表后重试。")
@@ -121,8 +131,8 @@ final class FileEditor: NSView, WKNavigationDelegate, WKUIDelegate {
         page = url
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        let preferences = FileViewPreferences(documentID: id)
-        for name in ["formaFileMode", "formaFilePosition"] {
+        let preferences = FileViewPreferences(documentID: id, reviewState: reviewState)
+        for name in ["formaFileMode", "formaFilePosition", "formaReviewState"] {
             config.userContentController.addScriptMessageHandler(preferences, contentWorld: .page, name: name)
         }
         let web = WKWebView(frame: bounds, configuration: config)
