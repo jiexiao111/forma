@@ -545,7 +545,7 @@ function renderSession(labelsChanged = false) {
   const message = status === 'connecting' ? '' : offline ? '工作台已断开，请先恢复连接。'
     : identifying ? '正在识别当前会话，也可以在下方手动选择。'
     : s.needsSelection ? detectionHint(detectReason)
-    : kind === 'readonly' && s.currentId ? 'AI 仅提供建议，修改需你确认。'
+    : kind === 'readonly' && s.currentId ? '正文先审阅。建文件夹、保存文本素材无需确认。'
     : s.message || (online ? hint : '你可以继续编辑和保存文档。')
   desc.hidden = !message
   updateText(desc, message)
@@ -745,7 +745,7 @@ function receive(state, cause = 'poll', reviewIndex = 0) {
       updateText(byId('noDocument').querySelector('p'),closed ? '任务已关闭，选择文件夹继续。' : '当前未打开文档')
     } else if (!onMaterials) editor.measure()
   }
-  if (onMaterials && (changedFile || changedLibrary)) void materials.show(state)
+  if (onMaterials) void materials.show(state)
   document.title = [state.name,state.folder,'Forma'].filter(Boolean).join(' · ')
   if (notice !== (state.notice || '')) {
     notice = state.notice || ''

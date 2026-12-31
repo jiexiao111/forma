@@ -110,7 +110,7 @@ export function readNamedDocuments(workspace,names,author) {
   }
 }
 
-function preflight(workspace,entries,staged,createdDirs,author) {
+function preflight(workspace,entries,staged,createdDirs,author,prepared) {
   if (!Array.isArray(entries) || entries.length>100) {
     throw new Failure('每次请提交 1 至 100 篇文档。')
   }
@@ -129,6 +129,15 @@ function preflight(workspace,entries,staged,createdDirs,author) {
         throw new Failure('新文档请提供不超过 8 MB 的正文，使用 LF 换行：'+name)
       }
       return {name,file,text,created:true}
+    }
+    // Only the local read-only collector can supply verified source texts.
+    // An unopened file joins the task only after the entire batch validates.
+    if (prepared) {
+      const doc=workspace.openDocument(folder,base,false,staged)
+      if (!prepared.has(name) || doc.sources.get(doc.synced)!==prepared.get(name)) {
+        throw new Failure('文稿版本已变化，请重新读取：'+name,409)
+      }
+      return {name,file,doc,created:false,items:doc.prepareSuggestions(doc.synced,edits,author)}
     }
     const known=library.index.find(d=>d.path===file)
     if (create!==undefined || text!==undefined || typeof version!=='string' || !known ||
@@ -149,7 +158,7 @@ function release({file,stat}) {
       now.ctimeMs===stat.ctimeMs) fs.unlinkSync(file)
 }
 
-export function submitDocuments(workspace,entries=[],directories=[],author,spec) {
+export function submitDocuments(workspace,entries=[],directories=[],author,spec,delivery) {
   if (!Array.isArray(directories) || directories.length>100 || (!directories.length && !entries?.length)) {
     throw new Failure('请指定文档或目录，每类最多 100 项。')
   }
@@ -157,7 +166,7 @@ export function submitDocuments(workspace,entries=[],directories=[],author,spec)
   const staged=[],reserved=[],submitted=[]
   try {
     for (const name of directories) directory(workspace,partsOf(name),createdDirs)
-    const plan=preflight(workspace,entries,staged,createdDirs,author)
+    const plan=preflight(workspace,entries,staged,createdDirs,author,delivery?.sources)
     const batch=randomUUID(),submittedAt=Date.now()
     attachSpec(spec,entries,plan,batch,agentScope(workspace))
     if (spec) planIndex(workspace,plan)
@@ -178,10 +187,12 @@ export function submitDocuments(workspace,entries=[],directories=[],author,spec)
       const items=created ? (text ? doc.prepareSuggestions(doc.synced,[{before:'',after:text}]) : []) : item.items
       if (created && item.spec) Object.assign(items[0],{specScope:item.specScope,spec:item.spec,indexTarget:item.indexTarget})
       for (const edit of items) Object.assign(edit,{turnId:batch,submittedAt})
+      if (delivery) for (const edit of items) edit.request=delivery.request.slice(0,4096)
       const added=items.length ? doc.submitSuggestions(items,author,item.legacy) : 0
       submitted.push({doc,before,notice})
       return {document:name,version:doc.synced,created,added,pending:doc.data.pending.length}
     })
+    delivery?.commitMaterials()
     workspace.track(submitted.map(s=>s.doc),staged)
     return {documents,directories:createdDirs.map(({dir})=>path.relative(workspace.folder,dir))}
   } catch(error) {

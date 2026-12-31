@@ -181,6 +181,31 @@ function workbenchWindow(search = '') {
   return window
 }
 
+test('只读会话收稿后只刷新一次素材，不关闭已展开的预览', async t => {
+  const window=workbenchWindow()
+  t.after(()=>window.close())
+  const {createMaterials}=await import('../../web/materials.js')
+  const panel=document.querySelector('#materials')
+  let calls=0
+  const materials=createMaterials(panel,async()=>({items:[
+    {id:String(++calls),name:'资料'+calls+'.txt',kind:'text',size:6}
+  ]}))
+  t.mock.method(globalThis,'fetch',async()=>new Response('原素材'))
+  const state={materialScope:'task',folderBound:true}
+  await materials.show(state)
+  state.materialRevision='a'
+  await materials.show(state)
+  await materials.show(state)
+  assert.equal(calls,2)
+  assert.equal(panel.querySelector('.mat-name').textContent,'资料2.txt')
+  panel.querySelector('.mat-row').click()
+  await wait(0)
+  await materials.show({...state,materialRevision:'b'})
+  assert.equal(calls,2)
+  assert.match(panel.querySelector('.mat-preview').textContent,/原素材/)
+  assert.match(panel.querySelector('.mat-status').textContent,/刷新素材/)
+})
+
 test('素材行可直接复制引用，不加载预览或关闭正在看的素材', async t => {
   const window = workbenchWindow()
   t.after(()=>window.close())
@@ -328,7 +353,7 @@ test('工作台离线交互', async t => {
     await poll()
     assert.equal(q('#connectionText').textContent,'只读保护')
     assert.equal(q('#currentThread .session-permission').textContent,'只读保护')
-    assert.equal(q('#sessionDesc').textContent,'AI 仅提供建议，修改需你确认。')
+    assert.equal(q('#sessionDesc').textContent,'正文先审阅。建文件夹、保存文本素材无需确认。')
     assert(!q('#sessionDesc').hidden)
     doc.session = original
     await poll()
@@ -961,7 +986,7 @@ test('工作台离线交互', async t => {
       assert.equal(q('#currentThread .session-permission').textContent,current===a ? '沿用 Codex 原权限' : '只读保护')
       assert.equal(q('#connectionText').textContent,current===a ? '沿用 Codex' : '只读保护')
       assert.equal(q('#historyButtons .session-permission').textContent,chosen===a ? '沿用 Codex 原权限' : '只读保护')
-      assert.equal(q('#sessionDesc').textContent,current===a ? '能否直接修改文件取决于 Codex 设置。' : 'AI 仅提供建议，修改需你确认。')
+      assert.equal(q('#sessionDesc').textContent,current===a ? '能否直接修改文件取决于 Codex 设置。' : '正文先审阅。建文件夹、保存文本素材无需确认。')
       assert(!q('#currentThread .session-current').hidden)
       assert(q('#historyButtons .session-current').hidden)
       assert.equal(q('#historyButtons').childElementCount,1)

@@ -6,7 +6,7 @@ import {containsDirectory,documentFolderName} from './task-directories.mjs'
 
 const markdown = /\.(?:md|markdown)$/i
 const order = new Intl.Collator('zh-CN',{numeric:true,sensitivity:'base'})
-const validName = name => typeof name==='string' && !name.startsWith('.') &&
+export const validName = name => typeof name==='string' && !name.startsWith('.') &&
   !/[\\/:\x00-\x1f\x7f]/.test(name) && markdown.test(name) && name.isWellFormed()
 
 // A task can outlive its last file. Keep the workbench and materials usable

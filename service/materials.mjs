@@ -7,7 +7,7 @@ import { inlineTarget } from '../web/images.js'
 import { atomicWrite, Failure, MAX_BYTES } from './library.mjs'
 
 const uploadLimit=32*1024*1024
-const textLimit=512*1024
+export const textLimit=512*1024
 const imageLimit=12*1024*1024
 // macOS sys/fcntl.h O_NOFOLLOW_ANY covers intermediate components too.
 const noLinks=process.platform==='darwin' ? 0x20000000 : fs.constants.O_NOFOLLOW
@@ -473,7 +473,7 @@ function createMaterial(filename,chunks) {
   } finally { if (fd!==undefined) fs.closeSync(fd) }
 }
 
-const agentText=name=>validName(name) && name.isWellFormed() && /\.(?:md|markdown|txt)$/i.test(name)
+export const agentText=name=>validName(name) && name.isWellFormed() && /\.(?:md|markdown|txt)$/i.test(name)
 
 // The agent can edit named text in the shared assets folder only. A legacy
 // attachment directory can be previewed in the UI but is never a write target.

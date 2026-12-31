@@ -3,6 +3,7 @@ import {Failure,Library} from './library.mjs'
 import {FileArea} from './workspace.mjs'
 import {agentScope,listAgentDocuments,readReferenceDocuments} from './agent-documents.mjs'
 import {readTaskMaterial} from './materials.mjs'
+import {prepareReview} from './readonly-delivery.mjs'
 
 // The desktop read-only sandbox cannot use a Unix socket. Both the CLI and
 // the service resolve the persisted binding without opening a live workspace.
@@ -23,6 +24,7 @@ function resolve(home,threadId) {
 }
 
 const fields=new Map([
+  ['prepare',['scope','documents','directories','materials']],
   ['documents',['scope','directory']],
   ['read',['scope','name','names']],
   ['materials',[]],
@@ -42,13 +44,15 @@ export function managedReferences(home,request) {
   const {doc,folder,owner}=workspace
   const changed=new Failure('任务关联已变化，请重新获取文件列表。',409)
   const current=action==='read' && names===undefined && name===undefined && request.scope===undefined
-  const scoped=action==='material' || (action==='read' && !current) || directory!==undefined
+  const scoped=action==='prepare' || action==='material' || (action==='read' && !current) || directory!==undefined
   if (!scope && (scoped || action==='materials')) throw new Failure('请先选择任务文件夹。',403)
   if (scoped && request.scope===undefined && action==='read') throw new Failure('请先获取当前任务的文件列表。',403)
   if ((scoped || request.scope!==undefined) && request.scope!==scope) throw changed
 
   let result
-  if (action==='documents') {
+  if (action==='prepare') {
+    result=prepareReview(workspace,threadId,request)
+  } else if (action==='documents') {
     result=scope ? listAgentDocuments(workspace,directory) : {bound:false,documents:doc.empty ? [] : [
       {name:doc.name,current:true,pending:workspace.library.pendingCount(doc)}
     ]}

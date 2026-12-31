@@ -318,10 +318,16 @@ export function createMaterials(parent, request) {
           clearCopy()
           currentPreview?.updateReference?.()
         }
+        if (active.revision!==doc.materialRevision) {
+          active.revision=doc.materialRevision
+          if (currentPreview || list.contains(document.activeElement)) {
+            status.textContent='素材有更新，点击「刷新素材」查看。'
+          } else return reload()
+        }
         return
       }
       hide()
-      active = {id:doc.materialScope, shared:doc.folderBound, depth}
+      active = {id:doc.materialScope, shared:doc.folderBound, depth, revision:doc.materialRevision}
       search.setAttribute('aria-label',doc.folderBound ? '搜索任务素材' : '搜索素材')
       empty.querySelector('p').textContent = doc.folderBound
         ? '拖入图片或参考文件，任务里的所有文档都能使用。'
