@@ -7,6 +7,7 @@ import WebKit
 final class PreviewWindow: NSWindow, WKScriptMessageHandler, WKNavigationDelegate {
     private let viewerURL: URL
     private var titleChange: NSKeyValueObservation?
+    private var originatingCodex: NSRunningApplication?
 
     init?(address: String, name: String) {
         guard let url = URL(string: address),
@@ -38,6 +39,26 @@ final class PreviewWindow: NSWindow, WKScriptMessageHandler, WKNavigationDelegat
         contentView = browser
         initialFirstResponder = browser
         browser.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+    }
+
+    static func open(_ response: Response, replacing previous: PreviewWindow?) -> PreviewWindow? {
+        guard let address = response.url, let name = response.fileName ?? response.imageName,
+              let preview = PreviewWindow(address: address, name: name) else { return nil }
+        // A replacement is still part of the same preview interaction. Closing
+        // the outgoing window must not switch applications under the new one.
+        if response.event == "imageWindow", response.fromSidebar == true,
+           let front = NSWorkspace.shared.frontmostApplication {
+            if front.bundleIdentifier == "com.openai.codex" {
+                preview.originatingCodex = front
+            } else if front == .current && previous?.isKeyWindow == true {
+                preview.originatingCodex = previous?.originatingCodex
+            }
+        }
+        previous?.originatingCodex = nil
+        previous?.close()
+        NSApp.activate(ignoringOtherApps: true)
+        preview.makeKeyAndOrderFront(nil)
+        return preview
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
@@ -82,6 +103,10 @@ final class PreviewWindow: NSWindow, WKScriptMessageHandler, WKNavigationDelegat
     }
 
     override func close() {
+        // AppKit can immediately transfer key status to Files in super.close().
+        // Only give focus back if the reader is still in this preview.
+        let target = isKeyWindow && NSApp.isActive ? originatingCodex : nil
+        originatingCodex = nil
         titleChange = nil
         if let browser = contentView as? WKWebView {
             browser.configuration.userContentController.removeScriptMessageHandler(forName: "closePreview")
@@ -89,5 +114,13 @@ final class PreviewWindow: NSWindow, WKScriptMessageHandler, WKNavigationDelegat
             contentView = nil
         }
         super.close()
+        guard let target, !target.isTerminated,
+              NSWorkspace.shared.frontmostApplication == .current else { return }
+        if #available(macOS 14.0, *) {
+            NSApp.yieldActivation(to: target)
+            target.activate(from: .current, options: [])
+        } else {
+            target.activate(options: [])
+        }
     }
 }

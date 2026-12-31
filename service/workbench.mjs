@@ -299,7 +299,8 @@ export class Workbench {
         const name=imageName(v,body.imageId)
         // Only a service-issued image ID can be handed to the menu. The
         // viewer still loads through the scoped, image-only GET endpoint.
-        this.notify({event:'imageWindow',imageName:name,url:v.url+'zoom.html?id='+body.imageId})
+        this.notify({event:'imageWindow',imageName:name,fromSidebar:!v.local,
+          url:v.url+'zoom.html?id='+body.imageId})
         return {ok:true}
       }
       case 'folders': case 'tasks': return {folders:await listFolders(this,v,op==='tasks')}

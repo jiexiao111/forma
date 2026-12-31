@@ -89,6 +89,7 @@ struct FileRequest: Encodable, Equatable {
 struct Response: Decodable {
     let event, message, error, warning: String?
     let imageName, fileName: String?
+    let fromSidebar: Bool?
     let id: Int?
     let ok: Bool?
     let draftsPath, currentId, docId, path, url, browserUrl: String?

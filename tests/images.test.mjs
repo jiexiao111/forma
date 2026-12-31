@@ -3,6 +3,9 @@ import assert from 'node:assert/strict'
 import * as fs from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {execFile} from 'node:child_process'
+import {promisify} from 'node:util'
+import {fileURLToPath} from 'node:url'
 import {Workbench} from '../service/workbench.mjs'
 import {serve} from '../service/http.mjs'
 
@@ -40,7 +43,7 @@ test('the native viewer opens only a current image ID in an isolated preview pag
   const id=images().get('docs/示例.png')
   const open=(imageId,documentId=view.doc.id,origin=app.origin)=>fetch(view.url+'imagewindow',{
     method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},
-    body:JSON.stringify({documentId,imageId})})
+    body:JSON.stringify({documentId,imageId,fromSidebar:false})})
   assert.equal(state().imageWindow,false)
   assert.equal((await open(id)).status,409)
   app.notify=event=>events.push(event)
@@ -52,7 +55,7 @@ test('the native viewer opens only a current image ID in an isolated preview pag
   assert.equal((await open('https://example.org/image.png')).status,404)
   assert.equal(events.length,0)
   assert.equal((await open(id)).status,200)
-  assert.deepEqual(events,[{event:'imageWindow',imageName:'示例.png',url:view.url+'zoom.html?id='+id}])
+  assert.deepEqual(events,[{event:'imageWindow',imageName:'示例.png',fromSidebar:true,url:view.url+'zoom.html?id='+id}])
   const page=await (await fetch(events[0].url)).text()
   assert.match(page,/src="\.\/zoom\.js"/)
   assert.doesNotMatch(page,/app\.js|editor\.js/)
@@ -75,12 +78,55 @@ test('Files opens the scoped image in the same zoom window without changing the 
   assert(before.local && before.imageWindow)
   const id=new Map(before.images).get('docs/示例.png')
   const open=imageId=>fetch(url+'imagewindow',{method:'POST',headers:{Origin:app.origin,'Content-Type':'application/json'},
-    body:JSON.stringify({documentId,imageId})})
+    body:JSON.stringify({documentId,imageId,fromSidebar:true})})
   assert.equal((await open('docs/示例.png')).status,404)
   assert.equal((await open(id)).status,200)
-  assert.deepEqual(events,[{event:'imageWindow',imageName:'示例.png',url:url+'zoom.html?id='+id}])
+  assert.deepEqual(events,[{event:'imageWindow',imageName:'示例.png',fromSidebar:false,url:url+'zoom.html?id='+id}])
   assert.equal((await state()).version,before.version)
   assert.equal(app.fileSelection.doc.id,documentId)
+})
+
+test('consecutive sidebar images, Files and non-image previews never share a focus request',async t=>{
+  const text='![甲](a.png) ![乙](b.png) [说明](note.txt)'
+  const {app,root,path,view,dir,images,link,state}=await setup(t,text)
+  // Build before requesting the short-lived reader ticket. Never switch
+  // applications during an unattended regression run.
+  const native=process.argv.includes('--native-focus')
+  const run=promisify(execFile),exe=join(root,'PreviewFocus')
+  if (native) {
+    const cwd=fileURLToPath(new URL('..',import.meta.url))
+    await run('/usr/bin/xcrun',['--sdk','macosx','swiftc','-swift-version','5',
+      'mac/Service.swift','mac/CodexMove.swift','mac/PreviewWindow.swift','tests/PreviewFocus.swift','-o',exe],{cwd})
+  }
+  for (const name of ['a.png','b.png']) fs.writeFileSync(join(dir,name),png)
+  fs.writeFileSync(join(dir,'note.txt'),'预览测试')
+  const events=[]
+  app.notify=event=>events.push(event)
+  const before=state()
+  const files=await app.command({action:'manageFile',file:{operation:'open',folder:false,path}})
+  const local=await (await fetch(files.url+'state')).json()
+  async function show(url,documentId,imageId,fromSidebar) {
+    const result=await fetch(url+'imagewindow',{method:'POST',
+      headers:{Origin:app.origin,'Content-Type':'application/json'},
+      body:JSON.stringify({documentId,imageId,fromSidebar})})
+    assert.equal(result.status,200)
+  }
+  await show(view.url,before.id,images().get('a.png'),false)
+  await show(view.url,before.id,images().get('b.png'),false)
+  await show(files.url,local.id,new Map(local.images).get('a.png'),true)
+  assert.deepEqual(await (await link(text.indexOf('[说明]'),{window:true,fromSidebar:true})).json(),{opened:true})
+  assert.deepEqual(events.map(e=>[e.event,e.fromSidebar]),[
+    ['imageWindow',true],['imageWindow',true],['imageWindow',false],['fileWindow',undefined],
+  ])
+  assert.notEqual(events[0].url,events[1].url)
+  if (native) {
+    const input=join(root,'events.json')
+    fs.writeFileSync(input,JSON.stringify(events))
+    const {stdout}=await run(exe,[input],{timeout:45000})
+    console.log(stdout.trim())
+  }
+  assert.equal(state().version,before.version)
+  assert.equal(fs.readFileSync(path,'utf8'),text)
 })
 
 test('Markdown stays inline in the sidebar while native previews require one-use, document-scoped access',async t=>{
@@ -119,6 +165,7 @@ test('Markdown stays inline in the sidebar while native previews require one-use
   assert.equal((await read(txt.url)).status,404)
   const image=await open('图')
   assert.equal(image.event,'imageWindow')
+  assert.equal(image.fromSidebar,true)
   assert.equal((await get(new URL(image.url).searchParams.get('id'))).status,200)
   const page=await open('网页')
   const frame=await (await read(page.url)).json()

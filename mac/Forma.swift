@@ -300,12 +300,9 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSM
             return
         }
         if response.event == "imageWindow" || response.event == "fileWindow" {
-            guard let address = response.url, let name = response.fileName ?? response.imageName,
-                  let preview = PreviewWindow(address: address, name: name) else { return }
-            previewWindow?.close()
-            previewWindow = preview
-            NSApp.activate(ignoringOtherApps: true)
-            preview.makeKeyAndOrderFront(nil)
+            if let preview = PreviewWindow.open(response, replacing: previewWindow) {
+                previewWindow = preview
+            }
             return
         }
         if response.event == "startupError", let message = response.message {
