@@ -94,7 +94,9 @@ async function request(route, data, signal) {
   const path = location.pathname
   let res
   const body = data ? JSON.stringify({...data, documentId:saved?.id}) : undefined
-  const timeout=AbortSignal.timeout(route==='regenerate' ? 145000 : data && !signal ? 35000 : 10000)
+  // Leave time for a one-time native project choice before Codex connects.
+  const mayPrompt=['switchfolder','sessionarchive','reconnect'].includes(route)
+  const timeout=AbortSignal.timeout(mayPrompt ? 155000 : route==='regenerate' ? 145000 : data && !signal ? 35000 : 10000)
   try {
     res = await fetch('./' + route, {
       method: data ? 'POST' : 'GET', cache: 'no-store', body,
@@ -968,6 +970,7 @@ async function session(action,choice) {
     const fresh = action==='bind' ? await request('bindsession', choice) :
       action === 'reconnect' ? await request('reconnect', {}) :
       await request('session', {action,...choice})
+    if (fresh.cancelled) return
     updatePageSession(fresh.session)
     error()
     if (!fresh.openUrl && !fresh.browserUrl && fresh.session.status !== 'connected') inform(fresh.session.message || '暂时无法连接 Codex。', true)

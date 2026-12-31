@@ -19,7 +19,8 @@ import { requestRelocation, resolveRelocation } from './move.mjs'
 import { folderParent, listFolders, openFolder, recentDirectory, removeFromList, resolveFolder, switchFolder } from './recent-folders.mjs'
 import { askTrash, moveToTrash, resolveTrash } from './trash.mjs'
 import path from 'node:path'
-import { mkdir, realpath } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
+import { indexProjectRoots, matchProject, ProjectCancelled } from './project-choice.mjs'
 
 const label = new Intl.DateTimeFormat('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})
 const sessionTitle = s => '会话 · '+label.format(s.createdAt)+' · '+s.id.slice(-4)
@@ -33,7 +34,7 @@ function unavailable(error) {
 }
 
 export class Workbench {
-  constructor({home,bridge,notify,onVisible,detectSession,timeout=10000,trash=moveToTrash}) {
+  constructor({home,bridge,notify,onVisible,detectSession,chooseProject,timeout=10000,trash=moveToTrash}) {
     this.library = new Library(home)
     this.trash=trash
     // Reserve an order before awaiting Codex. A slow earlier request must
@@ -44,6 +45,7 @@ export class Workbench {
     this.notify = notify
     this.onVisible = onVisible
     this.detectSession = detectSession
+    this.chooseProject = chooseProject
     this.foregroundEpoch = 0
     this.timeout = timeout
     this.generating=new Map()
@@ -138,7 +140,11 @@ export class Workbench {
         // Folder switches resolve the source project before opening the
         // destination. An explicit undefined means neither project was set.
         const project=Object.hasOwn(options,'project') ? options.project :
-          await this.projectForCreation(doc,action,options.openFolder)
+          await this.projectForCreation(doc,action,options.openFolder,options.fileLaunch?.docId)
+        options.fileLaunch?.validate()
+        if (doc.data.current!==previous || view.doc!==file || view.workspace.folder!==folder) {
+          throw new Failure('任务已变化，请重新选择会话。',409)
+        }
         const title='Forma · '+(doc.workspace ? view.workspace.name : view.doc.name)
         if (kind==='ordinary') {
           let cwd=project?.path ?? folder
@@ -188,7 +194,7 @@ export class Workbench {
       view.session={status:'connected',message,busy:false,observing}
       view.watching.set(id,{next:0,reading:false,until:Date.now()+90000,message,observing})
     } catch(e) {
-      if (action==='new' || action==='restore') {
+      if (action==='new' || action==='restore' || e instanceof ProjectCancelled) {
         view.session=last
         if (e instanceof Failure) throw e
         if (restoring && e.code==='DELETED') throw new Failure('所选会话已被删除，请选择其他会话。',409)
@@ -249,7 +255,13 @@ export class Workbench {
         foregroundEpoch:this.foregroundEpoch} : {})}
   }
   pageState(v,key,visible) { return readPage(this,v,key,visible) }
-  pageRequest(v,key,op,body) { return requestFromPage(this,v,key,op,body) }
+  async pageRequest(v,key,op,body) {
+    try { return await requestFromPage(this,v,key,op,body) }
+    catch (error) {
+      if (error instanceof ProjectCancelled) return {cancelled:true}
+      throw error
+    }
+  }
   state(v,page) {
     if (v.local) {
       const {folder,bound}=v.workspace
@@ -433,7 +445,12 @@ export class Workbench {
           return {archived,warning,session:this.state(v).session}
         }
         const created=!!preferred.allArchived
-        await this.connect(v,'resume',{chosen:preferred.id,allArchived:created,openFolder:v.workspace.folder,order})
+        try {
+          await this.connect(v,'resume',{chosen:preferred.id,allArchived:created,openFolder:v.workspace.folder,order})
+        } catch (error) {
+          if (!(error instanceof ProjectCancelled)) throw error
+          return {archived,created:false,session:this.state(v).session,warning:'当前会话已归档，已取消新建会话。'}
+        }
         if (order!==this.openOrder || documentId!==v.doc.id) return {archived}
         const openUrl=this.link(v)
         if (created && openUrl) v.workspace.recordOpen(order)
@@ -498,31 +515,13 @@ export class Workbench {
   async projectRoots(projects) {
     if (!this.bridge.projects) return new Map()
     projects ??= await this.projects({allRoots:true})
-    // Library.open already resolves the selected file. Compare its actual
-    // ancestors against every project root, including aliases and extra roots.
-    const roots=new Map()
-    await Promise.all(projects.map(async project=>{
-      if (typeof project.path!=='string' || !path.isAbsolute(project.path)) return
-      const root=await realpath(project.path).catch(()=>null)
-      if (!root) return
-      if (!roots.has(root)) roots.set(root,new Map())
-      roots.get(root).set(project.id,{...project,path:root})
-    }))
+    const roots=await indexProjectRoots(projects)
     // Update display paths without asking Codex on every editor refresh.
     this.recentRoots=roots
     return roots
   }
-  async projectForFolder(folder) {
-    const roots=await this.projectRoots()
-    for (let dir=folder;dir!==path.dirname(dir);dir=path.dirname(dir)) {
-      const matches=roots.get(dir)
-      if (!matches) continue
-      if (matches.size===1) return matches.values().next().value
-      const preferred=matches.get(this.library.defaultProject?.id)
-      if (preferred) return preferred
-      throw new Failure('多个 Codex 工程共用这个目录。请在「默认会话工程」中选定其中一个，再重新打开文档。',409)
-    }
-    return undefined
+  projectForFolder(folder,docId) {
+    return matchProject(this,folder,docId)
   }
   // Earlier releases stored only the project ID and display name. Resolve
   // by ID before a first draft, even if the menu's project list isn't ready.
@@ -551,11 +550,11 @@ export class Workbench {
       if (error.code!=='DELETED') throw error
     }
   }
-  async projectForCreation(doc,action,openFolder) {
+  async projectForCreation(doc,action,openFolder,docId) {
     if (action!=='new') {
       // Opening an existing file uses only a containing project. The menu
       // default applies to new drafts and explicit new-chat actions.
-      if (!doc.data.initialProjectId) return openFolder ? this.projectForFolder(openFolder) : undefined
+      if (!doc.data.initialProjectId) return openFolder ? this.projectForFolder(openFolder,docId) : undefined
       // Preserve an offline draft's original selection until an explicit retry.
       if (action==='resume') return this.findProject(doc.data.initialProjectId)
     } else {
@@ -667,6 +666,13 @@ export class Workbench {
     return {...info,document:target.name,added:target.suggest(version,edits,threadId),pending:target.data.pending.length}
   }
   async command(cmd) {
+    try { return await this.nativeCommand(cmd) }
+    catch (error) {
+      if (error instanceof ProjectCancelled) return {cancelled:true}
+      throw error
+    }
+  }
+  async nativeCommand(cmd) {
     if (cmd.action==='allFiles') return allFiles(this,cmd.docId)
     if (cmd.action==='manageFile') return manageFile(this,cmd.file)
     if (cmd.action==='list') return this.list()
@@ -758,7 +764,7 @@ export class Workbench {
     const v=this.selectDocument(doc,task)
     if (!useBrowser || v.task.data.current && !v.watching.has(v.task.data.current)) {
       await this.connect(v,'resume',{chosen:preferred?.id,allArchived:preferred?.allArchived,kind:preferred?.kind,
-        openFolder:creating ? undefined : v.workspace.folder})
+        fileLaunch:preferred?.fileLaunch,openFolder:creating ? undefined : v.workspace.folder})
     }
     return v
   }

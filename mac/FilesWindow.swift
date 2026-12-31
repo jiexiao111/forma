@@ -459,6 +459,17 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
         }
     }
 
+    func chooseProject(_ picker: ProjectPicker, for id: String) -> String? {
+        guard let request = sessionRequest, request.operation == .launch, request.docId == id else { return nil }
+        func current() -> Bool {
+            sessionRequest == request && documentID == id && activePath == request.path &&
+                requestedPath == nil && !closing && isKeyWindow
+        }
+        guard current() else { return nil }
+        let selected = picker.choose(at: codex)
+        return current() ? selected : nil
+    }
+
     func sessionMenu(_ items: [FileSession], for request: FileRequest) -> NSMenu {
         let menu = NSMenu(title: "历史会话")
         menu.addItem(withTitle: "历史会话", action: nil, keyEquivalent: "")
@@ -487,6 +498,7 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
     func sessionResult(_ response: Response, for request: FileRequest) -> URL? {
         guard sessionRequest == request else { return nil }
         sessionRequest = nil
+        if response.cancelled == true { return nil }
         guard !closing, requestedPath == nil, request.docId == documentID, request.path == activePath else { return nil }
         if response.docId == documentID, let items = response.fileSessions, request.operation == .sessions {
             linked = !items.isEmpty

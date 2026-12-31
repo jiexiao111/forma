@@ -90,6 +90,62 @@ struct MenuPath {
 }
 
 @MainActor
+final class ProjectPicker: NSObject {
+    let menu = NSMenu(title: "选择 Codex 工程")
+    private var selection: String?
+    private let expires: Date
+
+    init(_ prompt: ProjectChoice) {
+        expires = Date(timeIntervalSince1970: prompt.expiresAt / 1000)
+        super.init()
+        let folder = (prompt.folder as NSString).lastPathComponent
+        let title = "为「\(folder)」选择工程（仅本次）"
+        menu.addItem(withTitle: title, action: nil, keyEquivalent: "").toolTip = prompt.folder
+        let names = Dictionary(grouping: prompt.projects, by: \.name)
+        for project in prompt.projects {
+            var label = project.name
+            if let matches = names[label], matches.count > 1 {
+                let suffix = String(project.id.suffix(6))
+                let duplicate = matches.contains { $0.id != project.id && $0.id.hasSuffix(suffix) }
+                label += " · " + (duplicate ? project.id : suffix)
+            }
+            let item = menu.addItem(withTitle: label, action: #selector(select(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = project.id
+            item.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
+            if let path = project.path {
+                let detail = (path as NSString).abbreviatingWithTildeInPath
+                if #available(macOS 14.4, *) { item.subtitle = detail }
+                else { item.title += " · " + detail }
+                item.toolTip = path
+                item.setAccessibilityLabel(label + "，" + detail)
+            }
+        }
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "取消", action: #selector(select(_:)), keyEquivalent: "").target = self
+    }
+
+    @objc private func select(_ sender: NSMenuItem) {
+        selection = sender.representedObject as? String
+    }
+
+    @objc private func expire(_ timer: Timer) {
+        menu.cancelTracking()
+    }
+
+    func choose(at button: NSButton? = nil) -> String? {
+        guard expires.timeIntervalSinceNow > 0 else { return nil }
+        let timer = Timer(fireAt: expires, interval: 0, target: self, selector: #selector(expire(_:)),
+                          userInfo: nil, repeats: false)
+        RunLoop.main.add(timer, forMode: .eventTracking)
+        defer { timer.invalidate() }
+        let point = button.map { NSPoint(x: $0.bounds.maxX - menu.size.width, y: $0.bounds.maxY + 4) }
+        menu.popUp(positioning: nil, at: point ?? NSEvent.mouseLocation, in: button)
+        return selection
+    }
+}
+
+@MainActor
 final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
     private let service: LocalService
     private let appName = ProcessInfo.processInfo.processName
@@ -290,6 +346,14 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSM
     }
 
     private func receive(_ response: Response) {
+        if response.event == "chooseProject", let prompt = response.projectChoice {
+            service.chooseProject(prompt) {
+                let picker = ProjectPicker(prompt)
+                if let id = prompt.docId { return filesWindow?.chooseProject(picker, for: id) }
+                return picker.choose()
+            }
+            return
+        }
         if response.event == "checkSidebar", let check = response.sidebar {
             service.checkSidebar(check)
             return
@@ -359,6 +423,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSM
         }
         guard isReady || fromChat || command != nil else { return }
         defer { refreshStatus() }
+        if response.cancelled == true, command != .manageFile { return }
 
         if command == .allFiles {
             if let folders = response.folders {
@@ -388,7 +453,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSM
                         alert("无法打开 Codex", "请检查 Codex 是否已安装。当前文档仍可在「所有文件」里编辑。")
                     }
                 }
-                if file.operation == .launch { refreshFiles() }
+                if file.operation == .launch, response.cancelled != true { refreshFiles() }
                 return
             }
             if response.ok == false { alert("文件操作未完成", response.error ?? "请刷新后重试。") }

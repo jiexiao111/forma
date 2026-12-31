@@ -3,6 +3,7 @@ import { basename, dirname, isAbsolute, relative } from 'node:path'
 import { homedir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Failure, isOrdinary } from './library.mjs'
+import { ProjectCancelled } from './project-choice.mjs'
 import { canRenameFolder } from './rename.mjs'
 import { containsDirectory } from './task-directories.mjs'
 
@@ -142,7 +143,7 @@ export async function resolveFolder(app,decision) {
   let project
   try { project=await app.projectForFolder(folder) }
   catch (error) {
-    if (decision.choice!=='rebind') throw error
+    if (decision.choice!=='rebind' || error instanceof ProjectCancelled) throw error
     throw new Failure(error.message+' 已保留原文件夹关联。',error.status ?? 503)
   }
   if (changed()) throw new Failure('任务已变化，请重新选择文件夹。',409)

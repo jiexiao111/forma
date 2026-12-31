@@ -144,6 +144,28 @@ test('matching by the real directory supports secondary roots and does not chang
   assert.equal(menu.recent[0].directory,'a')
 })
 
+test('the nearest secondary roots use a matching default or a one-time choice with distinct main paths',async t=>{
+  const {app,projects,root,created}=setup(t)
+  const [a,b]=projects, parent={id:randomUUID(),name:'外层',path:join(root,'外层')}
+  const folder=join(parent.path,'共享')
+  mkdirSync(folder,{recursive:true})
+  const primary=[a,b,parent]
+  app.bridge.projects=async ({allRoots}={})=>allRoots ? [a,{...a,path:folder},b,{...b,path:folder},parent] : primary
+  const prompts=[]
+  app.chooseProject=async prompt=>{prompts.push(prompt);return a.id}
+  for (const project of [b,parent]) {
+    await select(app,project.id)
+    const path=join(folder,project.id,'正文.md')
+    mkdirSync(dirname(path))
+    writeFileSync(path,'正文')
+    await app.command({action:'open',path})
+    assert.equal(app.library.defaultProject.id,project.id)
+  }
+  assert.deepEqual(created.map(c=>[c.project.id,c.project.path]),[[b.id,folder],[a.id,folder]])
+  assert.equal(prompts.length,1)
+  assert.deepEqual(new Map(prompts[0].projects.map(p=>[p.id,p.path])),new Map([[a.id,a.path],[b.id,b.path]]))
+})
+
 test('native recent documents show their own project and folder without changing file paths or order',async t=>{
   const {app,projects,root,created}=setup(t)
   const nested=join(projects[0].path,'01_forma')

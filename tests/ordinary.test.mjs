@@ -167,6 +167,25 @@ test('archiving the last active chat creates one read-only chat, including simul
   assert(v.watching.has(result.session.currentId))
 })
 
+test('cancelling the replacement picker keeps the last chat archived without opening a new one',async t=>{
+  const {app,a,project,created}=setup(t)
+  await open(app,a)
+  const v=app.current, documentId=v.doc.id
+  let archived=false
+  app.bridge.setArchived=async(id,value)=>{ assert.equal(id,a); archived=value }
+  app.bridge.preferredThread=async()=>({allArchived:true})
+  app.bridge.projects=async()=>[project,{...project,id:randomUUID()}]
+  app.chooseProject=async()=>undefined
+  const result=await app.pageRequest(v,v.key,'sessionarchive',{documentId,currentId:a,threadId:a,archived:true})
+  assert.equal(archived,true)
+  assert.equal(result.archived,true)
+  assert.equal(result.session.status,'archived')
+  assert.equal(result.created,false)
+  assert.equal(result.openUrl,undefined)
+  assert.match(result.warning,/已取消新建/)
+  assert.equal(created.length,0)
+})
+
 test('an explicit read-only choice overrides the default once and archiving uses the configured mode',async t=>{
   const {app,created}=setup(t)
   await app.command({action:'newDraft'})
