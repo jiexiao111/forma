@@ -5,5 +5,6 @@
 | 事项 | 为什么暂缓 | 何时再看 |
 | --- | --- | --- |
 | [Forma 正式发布与 Apple 开发者续费](正式发布与续费.md) | 目前只在自己的 Mac 上使用，本机签名已满足需求。 | 准备首次在 GitHub Releases 提供安装包，或决定是否续费时。 |
+| [只读清单 + Hook](../architecture/Codex%20协作/权限隔离.md#markdown-保护方案对比) | 新稿有保护空档，跨工程需分别授权。 | Codex 支持按扩展名只读，或新稿保护与 Hook 加载机制有变化时。 |
 
 [返回工程记录](../engineering/README.md)
