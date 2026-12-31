@@ -12,14 +12,20 @@ const readOnly = {
   network:'restricted'
 }
 
-function permissionRecord(home,id) {
+function permissionRecord(home,id,owner) {
   // Optional on older Node / Codex versions. No migrations, writes or locks
   // held across calls. Query just this thread, never its title or messages.
   const { DatabaseSync } = process.getBuiltinModule('node:sqlite')
   const db=new DatabaseSync(join(home,'state_5.sqlite'),{readOnly:true})
   try {
-    return db.prepare(`SELECT thread_source, project_id, cwd, rollout_path,
-      approval_mode, sandbox_policy FROM threads WHERE id=?`).get(id)
+    const query=`SELECT thread_source, project_id, cwd, rollout_path,
+      approval_mode, sandbox_policy FROM threads WHERE id=?`
+    if (!owner) return db.prepare(query).get(id)
+    // An unlisted chat needs positive evidence of visibility. Check the
+    // same row as its policy, without returning any message or account data.
+    return db.prepare(query+` AND archived=0 AND archived_at IS NULL
+      AND first_user_message='' AND has_user_event=0 AND attached_thread_parent_id IS NULL
+      AND creator_user_id=? AND creator_account_id=?`).get(id,owner.userId,owner.selectedWorkspaceAccountId)
   } finally { db.close() }
 }
 
@@ -47,13 +53,13 @@ async function sessionHeader(home,thread) {
   } finally { await file.close() }
 }
 
-// Only for a previously bound, task-tagged chat. A missing record (undefined)
-// permits a full check via Codex. A contradictory record (false) must never
-// be overwritten by resuming the thread with new permission overrides.
-export async function checkDesktopReadOnly(home,thread,expected,verifiedPath) {
+// Only for a previously bound chat. Missing evidence (undefined) may allow
+// a full check during a history switch, but never authorizes a first message.
+// A contradictory record (false) must never be overwritten by resuming.
+export async function checkDesktopReadOnly(home,thread,expected,{verifiedPath,owner}={}) {
   try {
     if (!thread.path || !expected.runtimeWorkspaceRoots || expected.desktop?.pending ||
-        thread.projectId!==expected.projectId || thread.cwd!==expected.cwd) return false
+        (thread.projectId ?? null)!==expected.projectId || thread.cwd!==expected.cwd) return false
     if (thread.environments!=null && (thread.environments.length!==1 ||
         !isDeepStrictEqual(thread.environments[0].runtimeWorkspaceRoots,expected.runtimeWorkspaceRoots))) return false
     if (verifiedPath) {
@@ -64,7 +70,7 @@ export async function checkDesktopReadOnly(home,thread,expected,verifiedPath) {
       if (meta.id!==thread.id || meta.thread_source!==expected.threadSource ||
           !isDeepStrictEqual(meta.runtime_workspace_roots,expected.runtimeWorkspaceRoots)) return false
     }
-    const row=permissionRecord(home,thread.id)
+    const row=permissionRecord(home,thread.id,owner)
     if (!row) return
     return row.thread_source===expected.threadSource && row.project_id===expected.projectId &&
       row.cwd===expected.cwd && row.rollout_path===thread.path && row.approval_mode==='never' &&

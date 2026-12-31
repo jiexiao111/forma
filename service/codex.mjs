@@ -333,9 +333,31 @@ export class CodexBridge {
     return session
   }
 
-  // After unbinding there is no current chat to fall back to. Only an
-  // explicit match in the account's active list can be selected automatically.
-  async activeThreadIds(ids) {
+  // Before the first user message Codex omits even a named, open chat
+  // from thread/list. Only check an already verified Forma binding by ID.
+  // Never resume a writer or alter the permissions to make a check pass.
+  async #unlistedReadOnly(client,id) {
+    const session=this.#verified.get(id)
+    if (!session || session.observing || session.expected.desktop?.pending) return false
+    const {expected}=session
+    const {activeSessionId,sessions}=await client.call('accountSession/list',{refreshWorkspaceMetadata:false})
+    const active=sessions.filter(s=>s.isActive===true)
+    const owner=active[0]
+    if (active.length!==1 || owner.sessionId!==activeSessionId ||
+        ![activeSessionId,owner.userId,owner.selectedWorkspaceAccountId].every(v=>typeof v==='string' && v.trim())) return false
+    const {thread}=await client.call('thread/read',{threadId:id,includeTurns:false})
+    checkIdentity(thread,expected,id)
+    if (thread.canAcceptDirectInput===false || thread.status?.type==='systemError') return false
+    // A projectless chat uses its private copy as both cwd and sole root.
+    const target=expected.projectId ? expected :
+      {...expected,projectId:null,runtimeWorkspaceRoots:[expected.cwd]}
+    const valid=await checkDesktopReadOnly(this.#codexHome,thread,target,{owner})
+    return valid===true && this.#verified.get(id)===session && session.expected===expected
+  }
+
+  // Automatic selection and history switches require explicit list membership.
+  // Only a request for one already-bound chat can use the first-message check.
+  async activeThreadIds(ids,{listedOnly=false}={}) {
     const valid=[...new Set(ids)].filter(id=>typeof id==='string' && uuid.test(id))
     const active=new Set()
     if (!valid.length) return active
@@ -344,6 +366,8 @@ export class CodexBridge {
       const batch=valid.slice(i,i+100)
       const listed=await listedThreads(client,batch,false,visibleThreads).catch(()=>null)
       for (const id of batch) if (listed?.has(id)) active.add(id)
+      if (!listedOnly && ids.length===1 && listed && !active.size &&
+          await this.#unlistedReadOnly(client,batch[0]).catch(()=>false)) active.add(batch[0])
     }
     return active
   }
@@ -508,7 +532,7 @@ export class CodexBridge {
         throw new Error('无法核对新建的 Codex 会话及所属工程，原会话保持不变。')
       }
     }
-    const id = await this.#writer(ordinary ? expected.cwd : cwd, ordinary || !!project, async client => {
+    const id = await this.#writer(ordinary ? expected.cwd : cwd, true, async client => {
       const result = await client.call('thread/start', {
         ...expected, ephemeral:false, ...(!ordinary && {...policy,developerInstructions:instructions})
       })
@@ -520,7 +544,9 @@ export class CodexBridge {
       }
       // The desktop reopens the thread in a separate process. Its first
       // user turn must still know which private copy belongs to this chat.
-      if (ordinary || project) await client.call('thread/inject_items', {threadId:id, items:[
+      // Without a persisted developer item an empty projectless chat can
+      // be indexed with the default approval policy instead of "never".
+      await client.call('thread/inject_items', {threadId:id, items:[
         {type:'message',role:'developer',content:[{type:'input_text',text:instructions}]}
       ]})
       // Naming also ensures an empty document has a readable session before its first message.
@@ -547,7 +573,7 @@ export class CodexBridge {
     const expected=checkIdentity(before,saved,threadId,history && !current)
     if (desktop?.pending && current) {
       // Do not resume the old directory or compete with the desktop writer.
-      this.#verified.set(threadId,{expected,turns:[]})
+      this.#verified.set(threadId,{expected,turns:[],observing:true})
       return 'observing'
     }
     // Reuse the readers, never a previous permission decision. Only an
@@ -558,7 +584,7 @@ export class CodexBridge {
       const local=await checkDesktopReadOnly(this.#codexHome,before,expected)
       if (local===false) throw new Error('会话的只读设置或文档副本与当前任务不符。请在 Codex 中核对后重试。')
       if (local) {
-        const active=await this.activeThreadIds([threadId]).catch(()=>null)
+        const active=await this.activeThreadIds([threadId],{listedOnly:true}).catch(()=>null)
         reuse=active?.has(threadId) ?? false
       }
     }
@@ -590,7 +616,7 @@ export class CodexBridge {
         }
       }
     })
-    const verified={expected,turns:[]}
+    const verified={expected,turns:[],observing:mode==='observing'}
     if (mode==='desktop') {
       // A move, changed copy or permission change during the account lookup
       // invalidates the selection. Pin the path only after this final check.
@@ -649,7 +675,7 @@ export class CodexBridge {
     const session = this.#verified.get(threadId)
     if (!session) throw new Error('请先关联会话。')
     const meta = await this.#metadata(session.expected, threadId)
-    if (session.desktopPath && !await checkDesktopReadOnly(this.#codexHome,meta,session.expected,session.desktopPath)) {
+    if (session.desktopPath && !await checkDesktopReadOnly(this.#codexHome,meta,session.expected,{verifiedPath:session.desktopPath})) {
       throw new Error('无法确认会话仍为只读，已暂停读取建议。请检查 Codex 权限后重新连接。')
     }
     const client = await this.#readClient()

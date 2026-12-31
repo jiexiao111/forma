@@ -100,7 +100,7 @@ async function replacementFor(bridge,task,id) {
   const candidates=task.data.sessions.filter(s=>s.id!==id)
   if (!candidates.length) return
   let active
-  try { active=await bridge.activeThreadIds(candidates.map(s=>s.id)) }
+  try { active=await bridge.activeThreadIds(candidates.map(s=>s.id),{listedOnly:true}) }
   catch { return } // Unknown archive state must not reopen an archived chat.
   for (const session of candidates) {
     if (!active.has(session.id)) continue
