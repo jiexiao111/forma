@@ -94,14 +94,61 @@ test('反查不同场景的旧入口，其他窗口、注释、示例和计划�
   assert(!errors.some(e=>/未来按钮|示例要求|未找到「拒绝所选」/.test(e)))
 })
 
-test('从同一份快照核对控件、服务上限与审阅规则，区分计划和当前行为', t=>{
-  const root=fixture(t)
-  function change(file,pattern,replacement) {
+function modify(root) {
+  return (file,pattern,replacement)=>{
     const path=join(root,file),source=readFileSync(path,'utf8')
     const changed=source.replace(pattern,replacement)
     assert.notEqual(changed,source,file)
     writeFileSync(path,changed)
   }
+}
+
+test('只读收稿核对 Web、Mac 与文档提示，源码入口删除后注释不能冒充实现', t=>{
+  const root=fixture(t),change=modify(root)
+  change('web/app.js','正文先审阅。','仅限当前篇。')
+  change('mac/Service.swift','保存文本素材无需确认','保存素材需确认')
+  change('web/materials.js','aria-label="刷新素材"','aria-label="重载素材"')
+  change('service/cli.mjs',"action==='prepare'","action==='prepareOld'")
+  change('service/material-reader.mjs','=prepareReview(','=renamed(')
+  change('service/workbench.mjs','=>collectReadonly(','=>other(')
+  appendFileSync(join(root,'service/workbench.mjs'),'\n// turn=>collectReadonly(view)\n')
+  change('service/readonly-delivery.mjs','base.receipt!==batch.receipt','false // base.receipt!==batch.receipt\n  ')
+  change('service/agent-documents.mjs','delivery?.commitMaterials()','/* delivery?.commitMaterials() */')
+  change('service/materials.mjs','md|markdown|txt','md|txt')
+  const errors=checkDocs(root).errors
+  for (const name of ['web/app.js','mac/Service.swift','web/materials.js','service/cli.mjs',
+    'service/material-reader.mjs','service/workbench.mjs','service/readonly-delivery.mjs',
+    'service/agent-documents.mjs','docs/product/素材管理/使用参考资料.md','docs/engineering/素材与引用/README.md'])
+    assert(errors.some(e=>e.startsWith(name+'  只读收稿')),name+'\n'+errors.join('\n'))
+})
+
+test('只读收稿区分自动收取和接受，防止新旧权限说明并存，保留历史和示例', t=>{
+  const root=fixture(t),change=modify(root)
+  const guide='docs/guide/协作改稿/指定改稿范围.md'
+  const storage='docs/engineering/文档与存储/多层目录送审.md'
+  const assets='docs/product/素材管理/使用参考资料.md'
+  const old='只读会话不能修改素材。'
+  appendFileSync(join(root,guide),['','只读会话不能直接改写正文。<!-- '+old+' -->','~~~md',old,'~~~',
+    '<!-- '+old+' -->','## 历史记录',old,'### 旧版',old,'## 后续计划',old,''].join('\n'))
+  assert.deepEqual(checkDocs(root).errors,[])
+  appendFileSync(join(root,guide),'\n## 当前操作\n'+old+'只读会话可直接改写正文。\n')
+  appendFileSync(join(root,storage),'\n创建目录和批量送审仅供绑定了任务文件夹的普通会话使用。\n')
+  appendFileSync(join(root,'DESIGN.md'),'\n只读会话不能批量送审。\n')
+  appendFileSync(join(root,'docs/architecture/文档与存储/任务与目录.md'),'\n正式版仍只对当前篇改稿。\n')
+  change(guide,'接受后才写入正文','正文自动接受')
+  change(storage,'重新读取并准备','继续提交')
+  change(assets,'每份最多 512 KB','每份最多 1024 KB')
+  change(assets,'仍须在原文档送审','无需送审')
+  change('docs/design/会话管理/页面与权限.md','正文先审阅。','')
+  const errors=checkDocs(root).errors
+  for (const hint of ['只读会话不能修改素材','只读会话可直接改写正文','只读会话不能批量送审','创建目录和批量送审仅供',
+    '正式版仍只对当前篇改稿','正文须接受后写入','版本变化后重新读取','单份文本素材上限',
+    '已登记的素材仍须送审','请同步只读权限提示'])
+    assert(errors.some(e=>e.includes(hint)),hint+'\n'+errors.join('\n'))
+})
+
+test('从同一份快照核对控件、服务上限与审阅规则，区分计划和当前行为', t=>{
+  const root=fixture(t),change=modify(root)
   change('web/index.html','>批量拒绝</button>','>拒绝所选</button>')
   change('service/materials.mjs',/uploadLimit\s*=\s*32/,'uploadLimit=16')
   change('docs/guide/编辑与排版/引用素材.md','512 KB','512 MB')
