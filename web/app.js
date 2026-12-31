@@ -1083,6 +1083,7 @@ async function decide(decision, bulk) {
     error()
     deciding = false
     receive(next, decision, index)
+    if (next.warning) inform(next.warning,false,true)
   } catch (e) {
     deciding = false
     if (e.state) receive(e.state)

@@ -46,8 +46,8 @@ export function reviewSpec(executable,input) {
   const {material,...source}=input??{}
   if (!valid(material)) throw Error('请提供实现或验证材料的文字摘录。')
   if (Object.hasOwn(source,'cases') || (Array.isArray(source.decisions) &&
-      source.decisions.some(d=>d && (Object.hasOwn(d,'review') || Object.hasOwn(d,'change')))))
-    throw Error('输入不能预先填写体验用例、约定变化或复核意见。')
+      source.decisions.some(d=>d && ['review','change','index','contribution'].some(key=>Object.hasOwn(d,key)))))
+    throw Error('输入不能预先填写体验用例、约定变化、复核意见、关键决策或技术贡献。')
   const spec=validateSpec(source)
   const {requests,constraints}=spec
   const {items:expectations}=ask(executable,
@@ -70,15 +70,23 @@ export function reviewSpec(executable,input) {
     '每项在 findings 写明证据和具体发现，包括普通缺陷。gap 单列关键验证缺口，写清已测到哪一步、'+
     '还有什么行为没验证。change 仅在已确认事实发生改变时对照原约定与新行为。open 只问需要用户判断的取舍。'+
     '这三项各用一句话，没有就填 null。不要把用户体验反馈视为批准，不要给出通过标记。'+
+    '逐项判断是否属于会约束后续开发的关键决策，例如产品边界、交互约定、架构取舍或协作规则。'+
+    '仅对这类决策用 summary 概括拟采用的高层选择。纯润色、临时实现细节、仍待定或未解决的事项'+
+    '（含 open 非空）填 null。摘要须可公开，无法安全概括时填 null。不要摘录用户原话、私密路径或敏感资料。'+
+    '另在 contribution 提炼技术贡献。仅依据已完成交付的实测材料，对照本项 evidence 与 material，概括难题、工程做法和可验证的结果。'+
+    '区分用户决策与 AI 完成的工程工作，不猜测个人归属、收益、提交号或量化指标。待实现、只跑检查或模拟结果不得写成已交付。'+
+    '未交付、纯文案、常规维护、仍待判断、没有 evidence 或缺少实测依据时填 null。'+
+    'summary 和 contribution 都须可公开，不含原话、私密路径或敏感资料，'+
+    '各用一句简短纯文本，最多 80 个 UTF-16 码元，不含 Markdown、换行、控制符、方括号、尖括号、竖线、反斜杠或反引号。'+
     '为整个功能生成 1 至 3 条互不重复的体验用例 cases，优先覆盖关键路径和高风险反例。'+
     'action 写明用户用临时样例即可尝试的具体操作，expected 写明亲眼可见的预期结果。'+
     '两者各限 300 字，尽量一句话。不要用测试命令或泛泛的检查要求代替操作，不要声称用户已体验。',
     {...spec,material,expectations},{id:text,indices:{type:'array',items:{type:'integer'}},findings:text,
-      open:optionalText,gap:optionalText,change:optionalText},spec.decisions.length,
+      open:optionalText,gap:optionalText,change:optionalText,summary:optionalText,contribution:optionalText},spec.decisions.length,
     {cases:{type:'array',items:record({action:text,expected:text})}})
   const byId=new Map(reviews.map(item=>[item.id,item])),covered=new Set()
   const decisions=spec.decisions.map(decision=>{
-    const {indices,findings,open,gap,change}=byId.get(decision.id)??{}
+    const {indices,findings,open,gap,change,summary,contribution}=byId.get(decision.id)??{}
     if (!Array.isArray(indices) || !indices.length || indices.length>requests.length ||
         new Set(indices).size!==indices.length ||
         indices.some(i=>!Number.isInteger(i) || i<1 || i>requests.length)) throw incomplete()
@@ -87,7 +95,12 @@ export function reviewSpec(executable,input) {
     const review={expected,findings}
     if (open!==null) review.open=open
     if (gap!==null) review.gap=gap
-    return change===null ? {...decision,review} : {...decision,change,review}
+    const index=summary===null ? false : {summary}
+    if (contribution!==null && !valid(contribution)) throw incomplete()
+    const result={...decision,review,index,contribution:
+      contribution===null || !decision.evidence || open!==null ? false : {summary:contribution}}
+    if (change!==null) result.change=change
+    return result
   })
   if (covered.size!==requests.length) throw incomplete()
   return validateSpec({...spec,cases,decisions})

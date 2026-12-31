@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdirSync,mkdtempSync,rmSync,cpSync,readFileSync,writeFileSync,appendFileSync,readdirSync} from 'node:fs'
+import {existsSync,mkdirSync,mkdtempSync,rmSync,cpSync,readFileSync,writeFileSync,appendFileSync,readdirSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -175,4 +175,58 @@ test('识别断链、导航缺口、架构图差异和无效脚本，忽略 Mark
   for (const message of ['缺页.md','缺少标题','无法直接预览','不存在.md','未配对.md','缺少 README.md',
     '从首页不可达','与 SVG','reader.mjs  [stdin]']) assert(result.includes(message),result)
   assert.doesNotMatch(result,/忽略|%E9%99%84/)
+})
+
+test('关键决策索引核对来源、表头、日期、状态、重复标识和协作入口',async t=>{
+  const {indexHeader,indexPath,parseIndex}=await import('../service/decision-index.mjs')
+  const root=fixture(t),file=join(root,indexPath)
+  const original=existsSync(file) && readFileSync(file,'utf8')
+  const initial=original ? [...parseIndex(original).rows.values()] : []
+  const row='| 2026-12-31 | 现行 | [复核范围](SPEC%20复核.md "spec") |'
+  const write=(rows,header=indexHeader)=>writeFileSync(file,'# 关键决策\n\n[返回](README.md)\n\n'+[header,...initial,rows].join('\n')+'\n')
+  for (const name of ['docs/collaboration/README.md','docs/collaboration/SPEC 复核.md']) {
+    appendFileSync(join(root,name),'\n[关键决策](关键决策.md)\n')
+  }
+  const agents=join(root,'AGENTS.md')
+  writeFileSync(agents,readFileSync(agents,'utf8').replaceAll('('+indexPath+')','(docs/collaboration/README.md)'))
+  write(row)
+  assert(checkDocs(root).errors.some(e=>e.includes('AGENTS.md') && e.includes(indexPath)))
+  appendFileSync(agents,'\n[关键决策]('+indexPath+')\n')
+  assert.deepEqual(checkDocs(root).errors,[])
+  for (const rows of [row+'\n'+row,row+'\n\n'+row,row.replace('12-31','02-31'),row.replace('现行','待审')]) {
+    write(rows)
+    assert(checkDocs(root).errors.some(e=>e.includes('关键决策表头')))
+  }
+  write(row,'| 旧表头 |')
+  assert(checkDocs(root).errors.some(e=>e.includes('关键决策表头')))
+  write(row.replace('SPEC%20复核.md','不存在.md'))
+  assert(checkDocs(root).errors.some(e=>e.includes('目标缺失') && e.includes('不存在.md')))
+})
+
+test('技术贡献须能沿决策标识回到对应原文，另有独立的工程验证记录',async t=>{
+  const {indexHeader,indexPath}=await import('../service/decision-index.mjs')
+  const {contributionHeader,contributionPath}=await import('../service/contribution-index.mjs')
+  const root=fixture(t)
+  const link='[决策](SPEC%20复核.md "spec")'
+  const evidence='[验证](../engineering/开发与测试/构建与回归.md "build")'
+  const row='| 先核验隔离再安装 | '+link+' | '+evidence+' | 自动 |'
+  const write=body=>writeFileSync(join(root,contributionPath),'# 技术贡献\n\n[返回](README.md)\n\n'+contributionHeader+'\n'+body+'\n')
+  writeFileSync(join(root,indexPath),'# 关键决策\n\n[返回](README.md)\n\n'+indexHeader+
+    '\n| 2026-12-31 | 现行 | [复核范围](SPEC%20复核.md "spec") |\n')
+  for (const [name,dest] of [['AGENTS.md',indexPath],['AGENTS.md',contributionPath],
+    ['docs/collaboration/README.md','关键决策.md'],['docs/collaboration/README.md','技术贡献.md'],
+    ['docs/collaboration/SPEC 复核.md','关键决策.md'],['docs/collaboration/开发与交付.md','技术贡献.md']])
+    appendFileSync(join(root,name),'\n[查阅]('+dest+')\n')
+  write(row)
+  assert.deepEqual(checkDocs(root).errors,[])
+  write(row.replace('"spec"','"absent"'))
+  assert(checkDocs(root).errors.some(e=>e.includes('关键决策标识与出处不符')))
+  write(row.replace('SPEC%20复核.md','文档检查.md'))
+  assert(checkDocs(root).errors.some(e=>e.includes('关键决策标识与出处不符')))
+  write(row.replace('构建与回归.md','无此证据.md'))
+  assert(checkDocs(root).errors.some(e=>e.includes('缺少工程验证依据')))
+  for (const bad of [row+'\n'+row,row.replace('自动','HEAD'),row.replace('../engineering/开发与测试/构建与回归.md','README.md')]) {
+    write(bad)
+    assert(checkDocs(root).errors.some(e=>e.includes('技术贡献表头')))
+  }
 })

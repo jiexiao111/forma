@@ -11,6 +11,7 @@ import { Workspace } from './workspace.mjs'
 import { containsDirectory } from './task-directories.mjs'
 import { agentMaterial, imageName, imageReferences, readTaskMaterial, materialDirectory, materialScope } from './materials.mjs'
 import { agentScope, listAgentDocuments, readNamedDocuments, submitDocuments } from './agent-documents.mjs'
+import { publishIndex } from './index-review.mjs'
 import { managedReferences } from './material-reader.mjs'
 import { canRenameFolder } from './rename.mjs'
 import { requestRelocation, resolveRelocation } from './move.mjs'
@@ -283,6 +284,7 @@ export class Workbench {
     if (first) this.onVisible?.(v.doc.id)
   }
   async request(v,op,body) {
+    let indexWarning
     if (v.local && !['save','decide','reveal','regenerate','taskreview','taskdecide','taskfeedback','taskopen','imagewindow'].includes(op)) {
       throw new Failure('请在菜单栏的「所有文件」中管理文档。',403)
     }
@@ -376,7 +378,17 @@ export class Workbench {
         if (!review) throw new Failure('当前文档未关联可审阅的任务，请重新选择文档。',403)
         return taskReview(review,body,op)
       }
-      case 'decide': v.doc.decide(body); break
+      case 'decide': {
+        v.doc.decide(body)
+        if (body.decision==='accept') {
+          const w=reviewContext(this,v)?.workspace
+          if (w?.bound) {
+            try { indexWarning=publishIndex(w,agentScope(w)) }
+            catch { indexWarning='正文已接受，无法核对关键决策索引所在的任务。' }
+          }
+        }
+        break
+      }
       case 'sessionarchive': {
         const {threadId,currentId,archived,documentId}=body
         if (v.connecting || !documentId || currentId!==v.task.data.current ||
@@ -460,6 +472,7 @@ export class Workbench {
       default: throw new Failure('没有这个操作。',404)
     }
     const state=this.state(v)
+    if (indexWarning) state.warning=indexWarning
     if (op==='session'||op==='reconnect'||op==='bindsession'||
         op==='unbind' && body.threadId===body.currentId && state.session.currentId) state.openUrl=this.link(v)
     return state

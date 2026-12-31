@@ -9,6 +9,9 @@ import {inlineTarget} from '../web/images.js'
 import {checkImplementation} from './check-doc-implementation.mjs'
 import {reportImpact} from './inspect.mjs'
 import {projectFacts} from './doc-facts.mjs'
+import {indexPath,parseIndex} from '../service/decision-index.mjs'
+import {contributionPath,parseContributions} from '../service/contribution-index.mjs'
+import {inspectContributions} from './contribution-git.mjs'
 
 const project = fileURLToPath(new URL('../',import.meta.url))
 const homes = {
@@ -154,7 +157,7 @@ function checkDiagrams(read, report) {
   for (const id of graph.nodes.keys()) if (!info?.[id]?.trim?.()) report(page,'缺少节点解释 '+id)
 }
 
-export function checkDocs(root=project) {
+export function checkDocs(root=project,gitRoot=root) {
   const errors=[], warnings=[], pages=new Map(), dirs=new Set(), resources=new Set()
   const report=(file,msg)=>errors.push(file+'  '+msg)
   const entries=new Map()
@@ -184,6 +187,19 @@ export function checkDocs(root=project) {
     if (file===promptFile && text.includes('docs/maintenance-prompts.md'))
       report(file,'周期整理指令仍引用旧路径')
     const page=parsePage(text,(n,msg)=>report(file+':'+n,msg))
+    if (file===indexPath) {
+      try {
+        const table=parseIndex(text)
+        page.decisions=table.entries
+        if (!table.rows.size) report(file,'关键决策索引为空')
+      } catch { report(file,'请核对关键决策表头、日期、状态、原文链接和唯一标识') }
+    }
+    if (file===contributionPath) {
+      try {
+        page.contributions=parseContributions(text).entries
+        if (!page.contributions.size) report(file,'技术贡献索引为空')
+      } catch { report(file,'请核对技术贡献表头、摘要、唯一标识、出处和 Git 编号') }
+    }
     page.length=readingLength(text)
     if (file===promptFile) page.sections=text.split(/(?=^## )/m)
     pages.set(file,page)
@@ -255,6 +271,29 @@ export function checkDocs(root=project) {
   for (const entry of ['README.md','PRODUCT.md','DESIGN.md','ARCHITECTURE.md','docs/engineering/README.md'])
     requireLink('AGENTS.md',entry)
   const collaboration='docs/collaboration/README.md'
+  if (pages.has(indexPath)) {
+    requireLink('AGENTS.md',indexPath)
+    requireLink('docs/collaboration/SPEC 复核.md',indexPath)
+  }
+  const work=pages.get(contributionPath)?.contributions
+  if (work) {
+    requireLink('AGENTS.md',contributionPath)
+    requireLink('docs/collaboration/开发与交付.md',contributionPath)
+    for (const item of work.values()) {
+      const decision=pages.get(indexPath)?.decisions?.get(item.decision)
+      if (!decision || item.source!==decision.source)
+        report(contributionPath,'关键决策标识与出处不符 '+item.key)
+      if (!pages.get(item.evidence)?.prose.trim()) report(contributionPath,'缺少工程验证依据 '+item.key)
+    }
+    if (lstatSync(join(gitRoot,'.git'),{throwIfNoEntry:false})) {
+      try {
+        const history=inspectContributions(gitRoot,{staged:gitRoot!==root})
+        for (const item of history.items) {
+          if (item.status==='unverified') warnings.push(contributionPath+' '+item.key+' 的 Git 关联待核实，'+item.reason)
+        }
+      } catch { warnings.push(contributionPath+' 无法核实 Git 提交，请检查本地历史') }
+    }
+  }
   for (const topic of ['文档组织','文档维护','文档检查','开发与交付']) {
     const file='docs/collaboration/'+topic+'.md'
     if (!pages.has(file)) report(collaboration,'缺少协作规范 '+file)
@@ -312,7 +351,7 @@ export function checkDocs(root=project) {
 function run(root) {
   try {
     reportImpact(project,root!==project)
-    const {errors,warnings,summary}=checkDocs(root)
+    const {errors,warnings,summary}=checkDocs(root,project)
     for (const issue of warnings) console.warn('请复核  '+issue)
     for (const issue of errors) console.error('错误  '+issue)
     console.log(summary+'，'+errors.length+' 个错误，'+warnings.length+' 项提醒')

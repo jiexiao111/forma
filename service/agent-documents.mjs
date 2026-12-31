@@ -4,6 +4,7 @@ import {documentFolderName} from './task-directories.mjs'
 import {createHash,randomUUID} from 'node:crypto'
 import {Failure,MAX_BYTES,readFile} from './library.mjs'
 import {attachSpec,checkSpecGroups,reviewSpec} from './spec.mjs'
+import {planIndex} from './index-review.mjs'
 
 // Pin a request to a conversation's actual folder, not to whichever document
 // happens to be selected when the agent finishes writing.
@@ -159,6 +160,7 @@ export function submitDocuments(workspace,entries=[],directories=[],author,spec)
     const plan=preflight(workspace,entries,staged,createdDirs,author)
     const batch=randomUUID(),submittedAt=Date.now()
     attachSpec(spec,entries,plan,batch,agentScope(workspace))
+    if (spec) planIndex(workspace,plan)
     // Reserve every new name before creating review records. No awaits
     // between preflight, recording suggestions and publishing membership.
     for (const item of plan) {
@@ -174,7 +176,7 @@ export function submitDocuments(workspace,entries=[],directories=[],author,spec)
       if (created && doc.sources.get(doc.synced)!=='') throw new Failure('新文档已有内容，请重新读取：'+name,409)
       const before=doc.data.pending.slice(),notice=doc.notice
       const items=created ? (text ? doc.prepareSuggestions(doc.synced,[{before:'',after:text}]) : []) : item.items
-      if (created && item.spec) Object.assign(items[0],{specScope:item.specScope,spec:item.spec})
+      if (created && item.spec) Object.assign(items[0],{specScope:item.specScope,spec:item.spec,indexTarget:item.indexTarget})
       for (const edit of items) Object.assign(edit,{turnId:batch,submittedAt})
       const added=items.length ? doc.submitSuggestions(items,author,item.legacy) : 0
       submitted.push({doc,before,notice})

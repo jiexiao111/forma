@@ -2,7 +2,7 @@ import {execFileSync,spawnSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {readdirSync,readFileSync} from 'node:fs'
 import {join} from 'node:path'
-import {reportImpact} from './inspect.mjs'
+import {reportContributions,reportImpact} from './inspect.mjs'
 
 // Include untracked files and the documents used by the regression suite.
 export function inputs(root) {
@@ -112,5 +112,7 @@ export async function runUpdate(root,args,install,snapshot) {
     return
   }
   console.log('全部验证通过，正在核对正式版。')
-  return install({migrate:args[0]==='--migrate-signing',assertUnchanged,appDigest:initial.app})
+  const result=await install({migrate:args[0]==='--migrate-signing',assertUnchanged,appDigest:initial.app})
+  reportContributions(root)
+  return result
 }

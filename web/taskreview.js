@@ -23,12 +23,16 @@ function facts(parent,entries) {
 }
 
 function decisionDetails(parent,group,fileCount) {
-  const {choice,change,limit,evidence,review}=group[0].spec
+  const {choice,change,limit,evidence,review,index,contribution}=group[0].spec
   const stale=group.some(item=>item.spec.stale)
+  const entry=!stale && index?.summary ? index : null
+  const work=!stale && review && !review.open && evidence && contribution?.summary && contribution.evidence ? contribution : null
   const notes=node('div',undefined,'tr-notes')
   const questions=[['约定有变',change,'tr-open'],['AI 的选择',choice],['需要你判断',review?.open,'tr-question'],
     ['尚未验证',review?.gap,'tr-open']]
-  if (stale) notes.append(node('p','建议已变化，需重新复核','tr-stale'))
+  if (entry) questions.push(['关键决策','本项全部接受后记入索引（'+entry.status+'）\n'+entry.summary])
+  if (stale) notes.append(node('p','建议已变化，需重新复核'+
+    (index ? '。分次接受时，只有原建议全部按送审稿接受才会记入索引。' : ''),'tr-stale'))
   else facts(notes,questions)
   if (!review) notes.append(node('p','没有独立复核记录','tr-missing'))
   if (notes.childElementCount) parent.append(notes)
@@ -38,7 +42,8 @@ function decisionDetails(parent,group,fileCount) {
   details.append(node('summary',label+fileCount+' 篇文档'))
   if (review) details.append(node('p','复核意见由送审方提供','tr-review-title'))
   facts(details,[...(stale ? questions : []),['实现限制',limit],['预期行为',review?.expected],
-    ['复核发现',review?.findings],['验证依据',evidence]])
+    ['复核发现',review?.findings],['验证依据',evidence],['决策出处',entry?.source],
+    ['技术贡献',work?.summary],['验证出处',work?.evidence]])
   parent.append(details)
   return details
 }
@@ -513,7 +518,7 @@ export function setupTaskReview(request,ready,submit,openDocument,restore) {
     try {
       const r=await submit({scope:data.scope,selection,decision,individual:!!one})
       await load('已'+verb+' '+r.processed+' 条。'+(r.skipped?'有 '+r.skipped+' 条冲突，请保留最新建议、重新生成或单独审阅。':'')+
-        (r.failed.length?'处理失败：'+r.failed.join('、'):''))
+        (r.failed.length?'处理失败：'+r.failed.join('、'):'')+(r.warning?' '+r.warning:''))
     } catch(e) { await load(e.message) }
   }
   el('taskPending').onclick=async()=>{

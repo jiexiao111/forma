@@ -90,3 +90,17 @@ test('changing sources during validation or while building the release invalidat
     assertUnchanged()
   }),/发生变化/)
 })
+
+test('successful delivery reports the contribution index only after installation, never on check-only or failed runs',async t=>{
+  const f=fixture(t)
+  mkdirSync(join(f.root,'docs/collaboration'))
+  const {contributionHeader,contributionPath}=await import('../service/contribution-index.mjs')
+  const report=()=>console.log.mock.calls.filter(c=>String(c.arguments[0]).includes('技术贡献 ·'))
+  await f.run(['--check'])
+  assert.equal(report().length,0)
+  const publish=()=>f.put(contributionPath,contributionHeader+'\n| 自动核对 | [决策](SPEC%20复核.md "spec") | [验证](../engineering/验收.md "check") | 自动 |\n')
+  await assert.rejects(f.run([],()=>{publish();throw Error('安装失败')}),/安装失败/)
+  assert.equal(report().length,0)
+  await f.run([],async()=>{assert.equal(report().length,0)})
+  assert.equal(report().length,1)
+})

@@ -2115,8 +2115,13 @@ test('工作台离线交互', async t => {
     await click('#reject')
     assert.equal(document.activeElement,q('#comparison'))
     assert(!text().includes('新标题'))
+    doc.warning='关键决策索引未更新。'
     await click('#acceptAll')
     assert.deepEqual(requests.at(-1).ids, ['次级标题'])
+    assert.equal(q('#notice.warning span').textContent,doc.warning)
+    assert.ok(!q('#notice').hidden && q('#failure').hidden)
+    delete doc.warning
+    await click('#notice button')
     assert(text().includes('子标题'))
     assert(!text().includes('建议正文'))
     assert.equal(q('#local').textContent, '写作内容')
@@ -3693,6 +3698,78 @@ test('按决策复核跨文档只显示一次原话与决策，保留同名分�
   await q('#trAccept').onclick()
   assert.deepEqual(submit.mock.calls[0].arguments[0].selection,[{...docA,ids:['1']},{...docB,ids:['4','5']}])
   assert.equal(q('#trCount').textContent,'已选 0 条')
+})
+
+test('按决策复核只预告仍有效的关键决策，出处折叠，索引异常与接受结果同时可见',async t=>{
+  const window=workbenchWindow()
+  t.after(()=>window.close())
+  const {setupTaskReview}=await import('../../web/taskreview.js')
+  const q=s=>document.querySelector(s)
+  q('#taskReview').showModal=()=>{q('#taskReview').open=true}
+  const index={key:'internal-key',summary:'页内预览 <img> 链接',status:'现行',source:'docs/预览.md'}
+  const spec={group:'g',feature:'链接',requests:['保留原稿'],decision:'preview',title:'预览',index,
+    review:{expected:'原稿不变',findings:'已核对预览'}}
+  const data={scope:'task',unavailable:[],documents:[
+    {id:'a',name:'docs/预览.md',version:'1',items:[{id:'1',spec},
+      {id:'2',spec:{...spec,decision:'wording',title:'润色',index:false}}]},
+    {id:'b',name:'B.md',version:'2',items:[{id:'3',spec}]},
+  ]}
+  const warning='关键决策索引未更新。'
+  const submit=t.mock.fn(async()=>({processed:3,failed:[],warning}))
+  setupTaskReview(async()=>data,async()=>true,submit)
+  await q('#taskPending').onclick()
+  q('#trMode').value='spec'
+  q('#trMode').dispatchEvent(new Event('change'))
+  assert.equal(q('#trList').textContent.match(/关键决策/g).length,1)
+  assert.equal(q('.tr-notes dd').textContent,'本项全部接受后记入索引（现行）\n'+index.summary)
+  assert.equal(q('#trList img'),null)
+  assert.ok(!q('.tr-evidence').open && !q('#trList').textContent.includes(index.key))
+  assert.ok(q('.tr-evidence').textContent.includes('决策出处'+index.source))
+  data.documents[1].items[0].spec={...spec,stale:true}
+  await q('#trRefresh').onclick()
+  assert.ok(q('.tr-stale') && !q('#trList').textContent.includes(index.summary))
+  assert.ok(!q('#trList').textContent.includes('决策出处'))
+  assert.equal(submit.mock.callCount(),0)
+  q('#trAll').click()
+  await q('#trAccept').onclick()
+  assert.equal(q('#trStatus').textContent,'已接受 3 条。 '+warning)
+})
+
+test('技术贡献只随有效的工程依据在明细中出现，沿用原决策且无需额外选择',async t=>{
+  const window=workbenchWindow()
+  t.after(()=>window.close())
+  const {setupTaskReview}=await import('../../web/taskreview.js')
+  const q=s=>document.querySelector(s)
+  q('#taskReview').showModal=()=>{q('#taskReview').open=true}
+  const contribution={summary:'页内查看 <img> 文档时原稿保留',evidence:'docs/engineering/文档与存储/恢复工作台.md',
+    key:'private-key',decision:'previous-id'}
+  const spec={group:'g',feature:'链接',requests:['保留原稿'],decision:'preview',title:'预览',index:false,
+    review:{expected:'原稿不变',findings:'已核对预览'},evidence:'安装版点击预览',contribution}
+  const items=[{id:'1',spec}]
+  const data={scope:'task',unavailable:[],documents:[{id:'a',name:'说明.md',version:'1',items}]}
+  const submit=t.mock.fn()
+  setupTaskReview(async()=>data,async()=>true,submit)
+  await q('#taskPending').onclick()
+  q('#trMode').value='spec'
+  q('#trMode').dispatchEvent(new Event('change'))
+  const details=q('.tr-evidence')
+  assert.ok(!details.open && !q('.tr-notes'))
+  assert.equal(q('#trCount').textContent,'已选 1 条')
+  details.querySelector('summary').click()
+  assert.equal(details.open,true)
+  assert.ok(details.textContent.includes('技术贡献'+contribution.summary))
+  assert.ok(details.textContent.includes('验证出处'+contribution.evidence))
+  assert.ok(!details.querySelector('img') && !details.textContent.includes(contribution.key))
+  assert.ok(!details.textContent.includes(contribution.decision))
+  for (const changed of [{stale:true},{contribution:false},{contribution:{summary:contribution.summary}},
+    {review:undefined},{review:{...spec.review,open:'如何处理？'}},{evidence:undefined}]) {
+    items[0].spec={...spec,...changed}
+    await q('#trRefresh').onclick()
+    assert.ok(!q('#trList').textContent.includes('技术贡献'))
+    assert.ok(!q('#trList').textContent.includes(contribution.summary))
+    assert.ok(!q('#trList').textContent.includes(contribution.evidence))
+  }
+  assert.equal(submit.mock.callCount(),0)
 })
 
 test('按决策复核先展示同批体验用例，保存和改选不改变勾选或自动接受，原话默认折叠',async t=>{

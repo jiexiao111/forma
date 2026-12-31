@@ -5,6 +5,7 @@ import { randomUUID, createHash } from 'node:crypto'
 import { revision, snapshot, instructions, decode, proposals, reviewItems, merge, ownEdits, continueEdit, queueEdits } from './review.mjs'
 import { containsDirectory } from './task-directories.mjs'
 import {rememberOrigins} from './spec.mjs'
+import {indexProgress} from './index-review.mjs'
 
 export const MAX_BYTES = 8 * 1024 * 1024
 const markdown=/\.(md|markdown)$/i
@@ -355,12 +356,25 @@ export class Library {
   // State polling should not reread every unopened record. Once opened,
   // the live document owns all changes to its pending list.
   unopenedCounts=new WeakMap()
+  unopenedParts=new WeakMap()
+  decisionParts(info) {
+    const opened=this.opened.get(info.id)
+    if (opened) return opened.data.decisionParts ?? []
+    if (!this.unopenedParts.has(info)) {
+      const data=readJson(path.join(this.home,'Records',info.id+'.json'),null)
+      this.unopenedParts.set(info,data?.decisionParts ?? [])
+    }
+    return this.unopenedParts.get(info)
+  }
   pendingCount(info) {
     const opened=this.opened.get(info.id)
     if (opened) return opened.data.pending.length
     if (this.unopenedCounts.has(info)) return this.unopenedCounts.get(info)
     const data=readJson(path.join(this.home,'Records',info.id+'.json'),null)
-    if (data) this.unopenedCounts.set(info,data.pending.length)
+    if (data) {
+      this.unopenedCounts.set(info,data.pending.length)
+      this.unopenedParts.set(info,data.decisionParts ?? [])
+    }
     return data?.pending.length ?? 0
   }
   // A document that originally hosted a session can outlive that binding.
@@ -633,14 +647,17 @@ class Document {
   suggest(version,edits,author) {
     return this.submitSuggestions(this.prepareSuggestions(version,edits,author),author)
   }
-  replacePending(replacements,accepted=[]) {
+  replacePending(replacements,accepted=[],previous) {
     // Persist a single new record. Other decisions made during generation win.
-    const {pending,sources,specOrigins}=this.data
+    const {pending,sources,specOrigins,decisionParts}=this.data
     if (accepted.length) this.data.specOrigins=rememberOrigins(specOrigins,accepted)
     this.data.pending=pending.map(s=>replacements.has(s.id) ? replacements.get(s.id) : s).filter(Boolean)
+    if (accepted.length && (decisionParts?.length || accepted.some(s=>s.indexTarget) || this.data.pending.some(s=>s.indexTarget))) {
+      Object.assign(this.data,indexProgress(decisionParts,this.data.pending,accepted,previous,this.synced))
+    }
     try { this.persist() }
     catch(error) {
-      Object.assign(this.data,{pending,sources,specOrigins})
+      Object.assign(this.data,{pending,sources,specOrigins,decisionParts})
       throw error
     }
   }
@@ -700,6 +717,7 @@ class Document {
   }
   decide({ids,decision,version,confirmConflict}) {
     const {suggestions,text,version:now} = this.state()
+    const previous=this.synced
     if (version!==now) conflict()
     if (!Array.isArray(ids) || !ids.length || !['accept','reject','latest'].includes(decision)) throw new Failure('请选择要处理的建议。')
     const wanted = new Set(ids)
@@ -718,6 +736,6 @@ class Document {
       this.save({text:result,version})
     }
     const accepted=decision==='accept' ? this.data.pending.filter(item=>wanted.has(item.id) && item.spec) : []
-    this.replacePending(new Map([...wanted].map(id=>[id,null])),accepted)
+    this.replacePending(new Map([...wanted].map(id=>[id,null])),accepted,previous)
   }
 }

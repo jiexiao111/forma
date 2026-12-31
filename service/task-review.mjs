@@ -4,6 +4,7 @@ import {agentScope} from './agent-documents.mjs'
 import {containsDirectory} from './task-directories.mjs'
 import {FileArea} from './workspace.mjs'
 import {checkSpecGroups,reviewSpec} from './spec.mjs'
+import {publishIndex} from './index-review.mjs'
 
 // The catalog URL stays pinned to one file. Only an explicit selection of
 // a registered task member can also review that task, never the whole tree.
@@ -177,6 +178,7 @@ export function taskReview(view,body,op) {
       processed+=decision==='latest' ? ids.length-kept : ids.length
     } catch { failed.push(name) }
   }
+  const warning=processed && decision==='accept' && publishIndex(w,scope)
   w.mirror?.()
-  return {processed,skipped,failed}
+  return {processed,skipped,failed,...(warning ? {warning} : {})}
 }

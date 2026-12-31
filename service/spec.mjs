@@ -1,4 +1,6 @@
 import {Failure} from './library.mjs'
+import {validIndexEntry} from './decision-index.mjs'
+import {validContribution} from './contribution-index.mjs'
 
 function requireField(ok,field) {
   if (!ok) throw new Failure('请核对 SPEC 的'+field+'。')
@@ -39,7 +41,7 @@ export function validateSpec(spec) {
   requireField(Array.isArray(decisions) && decisions.length && decisions.length<=50,'决策列表')
   const ids=new Set()
   for (const entry of decisions) {
-    fields(entry,['id','title','choice','change','limit','evidence','review'])
+    fields(entry,['id','title','choice','change','limit','evidence','review','index','contribution'])
     const {id,title,review}=entry
     requireField(typeof id==='string' && /^[a-zA-Z0-9_-]{1,64}$/.test(id) && !ids.has(id),'决策编号')
     ids.add(id)
@@ -51,6 +53,17 @@ export function validateSpec(spec) {
       text(review.findings,'复核发现')
       if (review.open!==undefined) text(review.open,'待判断事项')
       if (review.gap!==undefined) text(review.gap,'验证缺口')
+    }
+    if (entry.index!==undefined && entry.index!==false) {
+      fields(entry.index,['summary','status','source','key'])
+      requireField(review && !review.open && validIndexEntry(entry.index),'关键决策复核、摘要、状态、出处或标识')
+    }
+    if (entry.contribution!==undefined && entry.contribution!==false) {
+      fields(entry.contribution,['summary','key','decision','evidence'])
+      requireField(review && !review.open && entry.evidence && validContribution(entry.contribution),'技术贡献、独立复核和验证依据')
+      const metrics=value=>value.normalize('NFKC').replace(/\s+(?=%)/g,'').match(/\d+(?:\.\d+)?%/g)??[]
+      const proofs=metrics(entry.evidence)
+      requireField(metrics(entry.contribution.summary).every(value=>proofs.includes(value)),'技术贡献中的百分比依据')
     }
   }
   return spec

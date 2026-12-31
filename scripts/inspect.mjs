@@ -1,5 +1,6 @@
 import {parseArgs} from 'node:util'
 import {projectFacts,formatFacts} from './doc-facts.mjs'
+import {inspectContributions,formatContributions} from './contribution-git.mjs'
 import {execFileSync} from 'node:child_process'
 import {existsSync,lstatSync,readFileSync} from 'node:fs'
 import {join,posix,resolve} from 'node:path'
@@ -89,7 +90,7 @@ function graph(files) {
       connect(path,ref,'路径引用')
     const relative=(ref,reason)=>connect(path,posix.join(posix.dirname(path),ref),reason)
     if (path.endsWith('.md')) {
-      for (const [,link] of text.matchAll(/\]\(([^)#\n]+\.md)(?:#[^)]*)?\)/g)) {
+      for (const [,link] of text.matchAll(/\]\(([^)#\n]+\.md)(?:#[^\s)]*)?(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?\)/g)) {
         try { relative(decodeURIComponent(link),'文档链接') } catch { /* check-docs reports malformed links */ }
       }
     } else {
@@ -124,6 +125,7 @@ function graph(files) {
 }
 
 export function inspect(root=project,options={}) {
+  if (options.contributions) return inspectContributions(root,options)
   const {before,after,changes,rev}=snapshots(root,options)
   if (options.facts) return projectFacts(after)
   const previous=graph(before),current=graph(after)
@@ -217,20 +219,32 @@ export function reportImpact(root,staged=false) {
     const result=inspect(root,{staged})
     if (result.items.length) console.log(formatImpact(result,true))
   } catch (e) { console.warn('未完成 Git 影响分析，请人工复核。'+e.message) }
+  reportContributions(root,staged)
+}
+
+export function reportContributions(root=project,staged=false) {
+  try {
+    const result=inspectContributions(root,{staged})
+    console.log(formatContributions(result,true))
+    return result
+  } catch (e) { console.warn('未完成技术贡献核对，请人工复核。'+e.message) }
 }
 
 if (process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
   try {
     const {values}=parseArgs({options:{
       staged:{type:'boolean'},json:{type:'boolean'},facts:{type:'boolean'},file:{type:'string'},
-      feature:{type:'string'},base:{type:'string'},help:{type:'boolean'},
+      feature:{type:'string'},base:{type:'string'},help:{type:'boolean'},contributions:{type:'boolean'},
     }})
-    if (values.help) console.log('node scripts/inspect.mjs [--file 相对路径 | --feature 模块名或页面名 | --facts] [--base 修订] [--staged] [--json]')
+    if (values.help) console.log('node scripts/inspect.mjs [--file 相对路径 | --feature 模块名或页面名 | --facts | --contributions] [--base 修订] [--staged] [--json]')
     else {
       if (values.file && values.feature) throw Error('请选择 --file 或 --feature')
       if (values.facts && (values.file || values.feature || values.base)) throw Error('--facts 仅与 --staged 和 --json 组合使用')
+      if (values.contributions && (values.file || values.feature || values.base || values.facts))
+        throw Error('--contributions 仅与 --staged 和 --json 组合使用')
       const result=inspect(project,values)
-      console.log(values.json?JSON.stringify(result,null,2):values.facts?formatFacts(result):formatImpact(result))
+      const format=values.contributions?formatContributions:values.facts?formatFacts:formatImpact
+      console.log(values.json?JSON.stringify(result,null,2):format(result))
     }
   } catch (e) { console.error(e.message);process.exitCode=1 }
 }
