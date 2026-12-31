@@ -607,7 +607,7 @@ export class Workbench {
       if (!scope) throw new Failure('请先选择任务文件夹。',403)
       if (action==='materials') return {scope,folder:v.workspace.name,...readTaskMaterial(v.workspace,request)}
       if (request.scope!==scope) throw new Failure('请重新获取当前任务的文件列表，确认任务没有切换。',409)
-      if (action==='batch') return submitDocuments(v.workspace,request.documents,request.directories,threadId)
+      if (action==='batch') return submitDocuments(v.workspace,request.documents,request.directories,threadId,request.spec)
       if (action==='material') {
         const reading=request.create===undefined && request.version===undefined && request.text===undefined
         return {scope,...(reading ? readTaskMaterial(v.workspace,request,{editable:true}) : agentMaterial(v,request))}
@@ -620,6 +620,9 @@ export class Workbench {
     const {text}=v.doc.sync()
     v.workspace.mirror()
     if (action==='read') return {...info,scope,version:v.doc.synced,text,pendingEdits:v.doc.pendingEdits(threadId)}
+    if (request.spec!==undefined || (Array.isArray(edits) && edits.some(e=>e?.decision!==undefined))) {
+      throw new Failure('按决策送审请使用 batch。')
+    }
     const target=v.workspace.byRevision(version)
     if (!target) throw new Failure('建议对应的文稿版本已过期，请重新读取原文档。')
     return {...info,document:target.name,added:target.suggest(version,edits,threadId),pending:target.data.pending.length}

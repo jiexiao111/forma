@@ -3,6 +3,7 @@ import path from 'node:path'
 import {documentFolderName} from './task-directories.mjs'
 import {createHash,randomUUID} from 'node:crypto'
 import {Failure,MAX_BYTES,readFile} from './library.mjs'
+import {attachSpec,checkSpecGroups,reviewSpec} from './spec.mjs'
 
 // Pin a request to a conversation's actual folder, not to whichever document
 // happens to be selected when the agent finishes writing.
@@ -83,12 +84,23 @@ export function readReferenceDocuments(workspace,names) {
 
 export function readNamedDocuments(workspace,names,author) {
   const staged=[],docs=[]
+  const scope=agentScope(workspace)
   try {
     const result=readSet(workspace,names,(folder,base)=>{
       const doc=workspace.openDocument(folder,base,false,staged)
       docs.push(doc)
-      return {version:doc.synced,text:doc.sources.get(doc.synced),pendingEdits:doc.pendingEdits(author)}
+      const pendingEdits=doc.pendingEdits(author)
+      const byId=new Map(doc.data.pending.map(item=>[item.id,item]))
+      for (const edit of pendingEdits) {
+        const spec=reviewSpec(byId.get(edit.id),scope,doc.synced)
+        if (spec) edit.spec=spec
+      }
+      const origins=(doc.data.specOrigins??[]).filter(o=>o.scope===scope && o.author===author)
+        .map(({scope,author,...record})=>record)
+      return {version:doc.synced,text:doc.sources.get(doc.synced),pendingEdits,
+        ...(origins.length ? {specOrigins:origins} : {})}
     })
+    checkSpecGroups(result.flatMap(doc=>doc.pendingEdits),true)
     workspace.track(docs,staged)
     return result
   } catch(error) {
@@ -136,7 +148,7 @@ function release({file,stat}) {
       now.ctimeMs===stat.ctimeMs) fs.unlinkSync(file)
 }
 
-export function submitDocuments(workspace,entries=[],directories=[],author) {
+export function submitDocuments(workspace,entries=[],directories=[],author,spec) {
   if (!Array.isArray(directories) || directories.length>100 || (!directories.length && !entries?.length)) {
     throw new Failure('请指定文档或目录，每类最多 100 项。')
   }
@@ -145,6 +157,8 @@ export function submitDocuments(workspace,entries=[],directories=[],author) {
   try {
     for (const name of directories) directory(workspace,partsOf(name),createdDirs)
     const plan=preflight(workspace,entries,staged,createdDirs,author)
+    const batch=randomUUID(),submittedAt=Date.now()
+    attachSpec(spec,entries,plan,batch,agentScope(workspace))
     // Reserve every new name before creating review records. No awaits
     // between preflight, recording suggestions and publishing membership.
     for (const item of plan) {
@@ -154,13 +168,13 @@ export function submitDocuments(workspace,entries=[],directories=[],author) {
       try { reserved.push({file:item.file,stat:fs.fstatSync(fd)}) }
       finally { fs.closeSync(fd) }
     }
-    const batch=randomUUID(),submittedAt=Date.now()
     const documents=plan.map(item=>{
       const {name,created,text}=item
       const doc=item.doc ?? workspace.openDocument(path.dirname(item.file),path.basename(item.file),false,staged)
       if (created && doc.sources.get(doc.synced)!=='') throw new Failure('新文档已有内容，请重新读取：'+name,409)
       const before=doc.data.pending.slice(),notice=doc.notice
       const items=created ? (text ? doc.prepareSuggestions(doc.synced,[{before:'',after:text}]) : []) : item.items
+      if (created && item.spec) Object.assign(items[0],{specScope:item.specScope,spec:item.spec})
       for (const edit of items) Object.assign(edit,{turnId:batch,submittedAt})
       const added=items.length ? doc.submitSuggestions(items,author,item.legacy) : 0
       submitted.push({doc,before,notice})

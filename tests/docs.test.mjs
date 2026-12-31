@@ -63,6 +63,8 @@ test('反查不同场景的旧入口，其他窗口、注释、示例和计划�
   // Keep old and new names in the guide to exercise the reverse check alone.
   change('web/index.html','>批量拒绝</button>','>拒绝所选</button>')
   const batch='docs/guide/协作改稿/批量审阅.md'
+  change('web/index.html','<option value="spec">按决策复核</option>','<option value="spec">按功能</option>')
+  appendFileSync(join(root,batch),'\n切换到「按决策复核」。\n')
   appendFileSync(join(root,batch),'\n点击「拒绝所选」。\n说「示例要求」。\n## 后续计划\n点「未来按钮」。\n')
   change('web/index.html','id="reconnect"','id="removedReconnect"')
   change('web/index.html','id="overwrite"','id="removedOverwrite"')
@@ -82,7 +84,7 @@ test('反查不同场景的旧入口，其他窗口、注释、示例和计划�
   assert(errors.some(e=>e.includes('开始写作/打开文档.md') && e.includes('「新建文档」')))
   const reverse=errors.filter(e=>e.includes('当前场景未找到'))
   for (const [file,name] of [
-    [batch,'批量拒绝'],['design/审阅改稿/批量审阅','批量拒绝'],['design-spec/审阅改稿/批量审阅','全部折叠'],
+    [batch,'按决策复核'],[batch,'批量拒绝'],['design/审阅改稿/批量审阅','批量拒绝'],['design-spec/审阅改稿/批量审阅','全部折叠'],
     ['product/AI 协作/协作改稿/批量审阅','全部折叠'],['更新与恢复','重新连接'],
     ['切换模式与快捷键','用我的内容覆盖'],['引用素材','添加素材'],['绑定已有会话','确认改绑'],
     ['浏览所有文件','适应窗口'],['整理与删除','拷贝文件路径'],['开始写作/README','打开文档…'],

@@ -4,6 +4,7 @@ import path from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
 import { revision, snapshot, instructions, decode, proposals, reviewItems, merge, ownEdits, continueEdit, queueEdits } from './review.mjs'
 import { containsDirectory } from './task-directories.mjs'
+import {rememberOrigins} from './spec.mjs'
 
 export const MAX_BYTES = 8 * 1024 * 1024
 const markdown=/\.(md|markdown)$/i
@@ -632,13 +633,14 @@ class Document {
   suggest(version,edits,author) {
     return this.submitSuggestions(this.prepareSuggestions(version,edits,author),author)
   }
-  replacePending(replacements) {
+  replacePending(replacements,accepted=[]) {
     // Persist a single new record. Other decisions made during generation win.
-    const {pending,sources}=this.data
+    const {pending,sources,specOrigins}=this.data
+    if (accepted.length) this.data.specOrigins=rememberOrigins(specOrigins,accepted)
     this.data.pending=pending.map(s=>replacements.has(s.id) ? replacements.get(s.id) : s).filter(Boolean)
     try { this.persist() }
     catch(error) {
-      Object.assign(this.data,{pending,sources})
+      Object.assign(this.data,{pending,sources,specOrigins})
       throw error
     }
   }
@@ -715,6 +717,7 @@ class Document {
       catch(e) { throw new Failure(e.message,409) }
       this.save({text:result,version})
     }
-    this.replacePending(new Map([...wanted].map(id=>[id,null])))
+    const accepted=decision==='accept' ? this.data.pending.filter(item=>wanted.has(item.id) && item.spec) : []
+    this.replacePending(new Map([...wanted].map(id=>[id,null])),accepted)
   }
 }

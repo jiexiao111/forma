@@ -60,6 +60,126 @@ async function openInFiles(app,path) {
   return app.resolveView(url.split('/').at(-2))
 }
 
+const spec={
+  feature:'阅读位置',requests:['  保留原来的位置。\n','缩放后也保留。'],constraints:'正文不变。',
+  decisions:[
+    {id:'restore',title:'恢复位置',choice:'按段落定位',limit:'段落删除后取相邻段落',
+      evidence:'临时长文缩放',review:{expected:'回到原段',findings:'未覆盖删除',open:'删除时如何处理？'}},
+    {id:'zoom',title:'缩放定位'}
+  ]
+}
+
+test('SPEC groups span files, retain separate decisions per suggestion and only archive accepted origins',async t=>{
+  const {app,folder,request,restart,cli}=await setup(t)
+  const {scope}=await request('documents')
+  const name='指南.md', other='产品/指南.md'
+  writeFileSync(join(folder,name),'甲\n乙')
+  const {version}=await request('read',{scope,name})
+  await cli(['batch'],{scope,spec,documents:[
+    {...create(other),decision:'restore'},
+    {name,version,edits:[{before:'甲',after:'甲稿',decision:'restore'},{before:'乙',after:'乙稿',decision:'zoom'}]}
+  ]})
+  const listing=app=>app.request(app.current,'taskreview',{documentId:app.current.doc.id})
+  const {documents}=await listing(app)
+  const simple=documents.find(d=>d.name===name)
+  const nested=documents.find(d=>d.name===other)
+  const [first,second]=simple.items
+  assert.deepEqual(first.spec,nested.items[0].spec)
+  assert.deepEqual(first.spec.requests,spec.requests)
+  assert.deepEqual(first.spec.review,spec.decisions[0].review)
+  assert.equal(first.spec.group,second.spec.group)
+  assert.equal(second.spec.decision,'zoom')
+  assert.equal(second.spec.review,undefined)
+  assert.equal(first.spec.stale,undefined)
+  assert.deepEqual((await request('read',{scope,names:[name,other]})).documents[0].pendingEdits[0].spec,first.spec)
+  assert.equal((await request('read',{scope,name})).pendingEdits[0].spec.incomplete,true)
+  await assert.rejects(request('batch',{scope,spec:{...spec,decisions:[spec.decisions[0]]},
+    documents:[{name,version,decision:'restore',edits:[{before:'甲\n乙',after:'变更\n乙'}]}]}),/多个待审决策/)
+  assert.deepEqual((await listing(app)).documents.find(d=>d.name===name),simple)
+  assert.equal(readFileSync(join(folder,name),'utf8'),'甲\n乙')
+  const next=await restart()
+  const again=(await listing(next)).documents.find(d=>d.name===name)
+  assert.deepEqual(again,simple)
+  const decide=(decision,id)=>next.request(next.current,'taskdecide',{documentId:next.current.doc.id,scope,decision,
+    selection:[{name,version:again.version,id:again.id,ids:[id]}]})
+  await decide('reject',second.id)
+  assert.equal((await request('read',{scope,name})).specOrigins,undefined)
+  await decide('accept',first.id)
+  assert.equal(readFileSync(join(folder,name),'utf8'),'甲稿\n乙')
+  const {specOrigins}=await request('read',{scope,name})
+  assert.equal(specOrigins.length,1)
+  assert.deepEqual(specOrigins[0].requests,spec.requests)
+  assert(!('author' in specOrigins[0]) && !('scope' in specOrigins[0]))
+  assert.equal((await listing(next)).documents[0].items[0].spec.stale,true)
+  assert.equal((await request('read',{scope,name:other})).pendingEdits[0].spec.stale,true)
+  assert.equal(readFileSync(join(folder,other),'utf8'),'')
+})
+
+test('SPEC preflight rejects missing, duplicate, forged and unused metadata without side effects',async t=>{
+  const {request,folder}=await setup(t)
+  const {scope}=await request('documents')
+  const [one,two]=spec.decisions
+  const send=(spec,decision='restore')=>request('batch',{scope,spec,documents:[
+    {...create('新建/甲.md'),decision},{...create('乙.md'),decision:'zoom'}
+  ]})
+  for (const bad of [undefined,null,{...spec,group:'forged'},{...spec,requests:[' ']},{...spec,requests:['x'.repeat(16001)]},
+    {...spec,decisions:[one,one]},{...spec,decisions:[one,two,{id:'unused',title:'未关联'}]},
+    {...spec,decisions:[{...one,review:{passed:true}},two]}]) await assert.rejects(send(bad),/SPEC/)
+  await assert.rejects(send(spec,'absent'),/SPEC/)
+  assert(!existsSync(join(folder,'新建')))
+  assert(!existsSync(join(folder,'乙.md')))
+})
+
+test('SPEC continuation preserves quotes, invalidates evidence and does not conflate same-name batches',async t=>{
+  const {app,request}=await setup(t)
+  const {scope}=await request('documents')
+  const short={...spec,decisions:spec.decisions.slice(0,1)}
+  const send=(entry,extra=short)=>request('batch',{scope,spec:extra,documents:[{...entry,decision:'restore'}]})
+  const name='A.md'
+  await send(create(name))
+  await send(create('B.md'))
+  const {documents}=await app.request(app.current,'taskreview',{documentId:app.current.doc.id})
+  assert.notEqual(documents[0].items[0].spec.group,documents[1].items[0].spec.group)
+  const read=()=>request('read',{scope,name})
+  const {version,pendingEdits:[first]}=await read()
+  const change={name,version,edits:[{pendingId:first.id,before:first.after,after:'续改'}]}
+  await assert.rejects(send(change,{...short,requests:['替换原话']}),/原始需求/)
+  assert.deepEqual((await read()).pendingEdits,[first])
+  await request('batch',{scope,documents:[change]})
+  const {pendingEdits:[updated]}=await read()
+  assert.equal(updated.spec.stale,true)
+  assert.deepEqual(updated.spec.requests,spec.requests)
+  const requests=[...spec.requests,'再补充一句。']
+  await send({name,version,edits:[{pendingId:updated.id,before:'续改',after:'再改'}]},{...short,requests})
+  const final=await read()
+  assert.equal(final.pendingEdits.length,1)
+  assert.deepEqual(final.pendingEdits[0].spec.requests,requests)
+  assert.equal(final.pendingEdits[0].spec.stale,undefined)
+})
+
+test('SPEC source edits and regeneration invalidate old findings',async t=>{
+  const {app,request,folder}=await setup(t)
+  const {scope}=await request('documents'),name='内容.md'
+  writeFileSync(join(folder,name),'原文')
+  const {version}=await request('read',{scope,name})
+  await request('batch',{scope,spec:{...spec,decisions:[spec.decisions[0]]},
+    documents:[{name,version,decision:'restore',edits:[{before:'原文',after:'新稿'}]}]})
+  writeFileSync(join(folder,name),'自己写的')
+  const file=await openInFiles(app,app.current.doc.path)
+  const documentId=file.doc.id
+  const list=async()=>(await app.request(file,'taskreview',{documentId})).documents[0]
+  const doc=await list(),suggestionId=doc.items[0].id
+  assert.equal(doc.items[0].spec.stale,true)
+  app.bridge.regenerate=async()=>[{id:suggestionId,before:'自己写的',after:'合并稿'}]
+  const target={documentId,scope,name,id:doc.id,version:doc.version}
+  await app.request(file,'regenerate',{...target,ids:[suggestionId]})
+  const {items:[fresh]}=await list()
+  assert.notEqual(fresh.id,suggestionId)
+  assert.equal(fresh.spec.stale,true)
+  assert.deepEqual(fresh.spec.requests,spec.requests)
+  assert.equal(readFileSync(join(folder,name),'utf8'),'自己写的')
+})
+
 test('Files reviews only the selected task, with the same groups, counts, and decisions as the sidebar', async t=>{
   const {app,folder,request}=await setup(t)
   const {scope}=await request('documents')

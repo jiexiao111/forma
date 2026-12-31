@@ -7,6 +7,7 @@ import {Failure} from './library.mjs'
 import {agentScope} from './agent-documents.mjs'
 import {containsDirectory} from './task-directories.mjs'
 import {reviewContext} from './task-review.mjs'
+import {continueSpec} from './spec.mjs'
 
 const schema={type:'object',additionalProperties:false,required:['edits'],properties:{
   edits:{type:'array',items:{type:'object',additionalProperties:false,required:['id','before','after'],
@@ -89,6 +90,7 @@ export async function regenerate(app,view,body) {
         const old=doc.data.pending.find(c=>c.id===s.id)
         if (old.author) item.author=old.author
         if (old.request) item.request=old.request
+        continueSpec(item,old)
         replacements.set(s.id,item)
       } catch (e) { if (!(e instanceof Failure)) throw e }
     }

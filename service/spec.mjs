@@ -1,0 +1,126 @@
+import {Failure} from './library.mjs'
+
+function requireField(ok,field) {
+  if (!ok) throw new Failure('请核对 SPEC 的'+field+'。')
+}
+
+function fields(value,allowed) {
+  requireField(value && typeof value==='object' && !Array.isArray(value) &&
+    Object.keys(value).every(key=>allowed.includes(key)),'字段')
+}
+function text(value,field,max=2000) {
+  requireField(typeof value==='string' && value.trim() && value.isWellFormed() &&
+    !value.includes('\0') && value.length<=max,field)
+}
+
+// Original messages are excerpts supplied by the submitting session. Never
+// infer them from a patch, silently shorten them or treat a note as approval.
+export function validateSpec(spec) {
+  fields(spec,['feature','requests','constraints','decisions'])
+  const {feature,requests,constraints,decisions}=spec
+  text(feature,'功能名称',160)
+  requireField(Array.isArray(requests) && requests.length && requests.length<=16,'用户原话')
+  for (const message of requests) text(message,'用户原话',16000)
+  requireField(requests.join('').length<=16000,'原话总长度')
+  if (constraints!==undefined) text(constraints,'已确认约束')
+  requireField(Array.isArray(decisions) && decisions.length && decisions.length<=50,'决策列表')
+  const ids=new Set()
+  for (const entry of decisions) {
+    fields(entry,['id','title','choice','limit','evidence','review'])
+    const {id,title,review}=entry
+    requireField(typeof id==='string' && /^[a-zA-Z0-9_-]{1,64}$/.test(id) && !ids.has(id),'决策编号')
+    ids.add(id)
+    text(title,'决策名称',160)
+    for (const key of ['choice','limit','evidence']) if (entry[key]!==undefined) text(entry[key],key)
+    if (review!==undefined) {
+      fields(review,['expected','findings','open'])
+      text(review.expected,'独立预期')
+      text(review.findings,'复核发现')
+      if (review.open!==undefined) text(review.open,'待判断事项')
+    }
+  }
+  return spec
+}
+
+// A submission is one feature. Group identities come from the service, not
+// titles, dates or an ID chosen by a different conversation.
+export function attachSpec(spec,entries,plan,group,scope) {
+  const pool=new Map(),counts=new Map()
+  if (spec!==undefined) {
+    const {decisions,...common}=validateSpec(spec)
+    for (const {id,...detail} of decisions) pool.set(id,{group,...common,decision:id,...detail})
+  }
+  let bytes=0
+  for (const [i,entry] of entries.entries()) {
+    const edits=plan[i].created ? [{}] : entry.edits
+    for (const [j,edit] of edits.entries()) {
+      const id=edit.decision===undefined ? entry.decision : edit.decision
+      if (spec===undefined && id===undefined) continue
+      requireField(pool.has(id) && (entry.decision===undefined || entry.decision===id) &&
+        !plan[i].legacy && (!plan[i].created || entry.text.length),'建议与决策的对应关系')
+      const detail=pool.get(id)
+      // Bound the expanded size as each file is independently persisted.
+      bytes+=Buffer.byteLength(JSON.stringify(detail))
+      requireField(bytes<=2*1024*1024,'送审资料总大小')
+      counts.set(id,(counts.get(id)??0)+1)
+      const item=plan[i].created ? plan[i] : plan[i].items[j]
+      Object.assign(item,{specScope:scope,spec:detail})
+    }
+  }
+  requireField(counts.size===pool.size,'未关联的决策')
+  for (const [id,detail] of pool) detail.count=counts.get(id)
+}
+
+// Ordinary continuations have no fresh review. An explicit new submission
+// must retain the original wording before appending later clarifications.
+export function continueSpec(item,old,covered) {
+  if (!old.spec) return
+  if (covered && (old.spec.group!==covered.group || old.spec.decision!==covered.decision)) {
+    throw new Failure('不能用一条建议覆盖多个待审决策，请分开提交。',409)
+  }
+  if (!item.spec) {
+    item.specScope=old.specScope
+    item.spec={...old.spec,stale:true}
+  } else if (item.specScope!==old.specScope ||
+      !old.spec.requests.every((line,i)=>line===item.spec.requests[i])) {
+    throw new Failure('续改请保留原始需求和更正顺序，不同决策请分开提交。',409)
+  }
+}
+
+export function reviewSpec(item,scope,version) {
+  if (!item.spec || item.specScope!==scope) return
+  return {...item.spec,...(item.key===version ? {} : {stale:true})}
+}
+
+// Named reads must not open non-requested siblings just to check a decision.
+// Be conservative when the caller has not retrieved the entire group.
+export function checkSpecGroups(items,partial=false) {
+  const groups=new Map()
+  for (const {spec} of items) {
+    if (!spec) continue
+    const key=spec.group+'/'+spec.decision
+    if (!groups.has(key)) groups.set(key,[])
+    groups.get(key).push(spec)
+  }
+  for (const group of groups.values()) {
+    const incomplete=group.some(s=>s.count!==group.length)
+    if (incomplete || group.some(s=>s.stale)) {
+      for (const s of group) {
+        s.stale=true
+        if (partial && incomplete) s.incomplete=true
+      }
+    }
+  }
+}
+
+// Keep accepted provenance out of Markdown. Returning a document to a
+// different task or reading it from another chat must not reveal old quotes.
+export function rememberOrigins(history=[],accepted) {
+  const origins=history.slice()
+  for (const {spec,specScope,author,submittedAt} of accepted) {
+    if (!spec || !author || !specScope || origins.some(o=>o.group===spec.group && o.decision===spec.decision)) continue
+    const {group,feature,requests,decision,title}=spec
+    origins.push({scope:specScope,author,submittedAt,group,feature,requests,decision,title})
+  }
+  return origins.slice(-20)
+}

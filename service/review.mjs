@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
+import {continueSpec} from './spec.mjs'
 
 // Point to the working copy, never the original document. A project is for
 // grouping chats and does not make its files reference material.
@@ -171,14 +172,19 @@ export function queueEdits(pending,items,sources,text,author) {
   let added=0
   for (const item of items) {
     if (author) item.author=author
-    if (keep.some(c=>c.author===author && c.key===item.key && c.before===item.before && c.after===item.after)) continue
+    if (!item.spec && keep.some(c=>c.author===author && c.key===item.key && c.before===item.before && c.after===item.after)) continue
     const next=locate(item,sources.get(item.key),text)
     if (author && !next.conflict) {
+      let covered
       for (let i=keep.length-1;i>=0;i--) {
         const old=keep[i]
         if (old.author!==author) continue
         const prior=locate(old,sources.get(old.key),text)
-        if (!prior.conflict && next.start<=prior.start && next.end>=prior.end) keep.splice(i,1)
+        if (!prior.conflict && next.start<=prior.start && next.end>=prior.end) {
+          continueSpec(item,old,covered)
+          if (old.spec) covered=old.spec
+          keep.splice(i,1)
+        }
       }
     }
     keep.push(item)

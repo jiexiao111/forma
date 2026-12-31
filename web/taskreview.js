@@ -6,6 +6,38 @@ function node(tag,text,cls) {
   return n
 }
 
+// Preserve the submitted wording, including line breaks, as plain text.
+function facts(parent,entries) {
+  const dl=node('dl',undefined,'tr-facts')
+  for (const [label,text,cls] of entries) {
+    if (!text) continue
+    const field=node('div',undefined,cls)
+    const value=node('dd',text)
+    value.translate=false
+    field.append(node('dt',label),value)
+    dl.append(field)
+  }
+  if (dl.childElementCount) parent.append(dl)
+}
+
+function decisionDetails(parent,group,fileCount) {
+  const {choice,limit,evidence,review}=group[0].spec
+  const stale=group.some(item=>item.spec.stale)
+  const notes=node('div',undefined,'tr-notes')
+  facts(notes,[['AI 自主决策',choice],['实现限制',limit],['待确认',review?.open,'tr-open']])
+  if (stale) notes.append(node('p','建议已变化，需重新复核','tr-stale'))
+  if (!review) notes.append(node('p','没有独立复核记录','tr-missing'))
+  if (notes.childElementCount) parent.append(notes)
+
+  const details=node('details',undefined,'tr-evidence')
+  const label=review ? (stale?'历史 AI 复核意见与 ':'AI 复核意见与 ') : '查看 '
+  details.append(node('summary',label+fileCount+' 篇文档'))
+  if (review) details.append(node('p','复核意见由送审方提供','tr-review-title'))
+  facts(details,[['预期行为',review?.expected],['复核发现',review?.findings],['验证依据',evidence]])
+  parent.append(details)
+  return details
+}
+
 export function setupTaskReview(request,ready,submit) {
   const dialog=el('taskReview'),list=el('trList'),mode=el('trMode'),status=el('trStatus')
   const all=el('trAll'),accept=el('trAccept'),reject=el('trReject')
@@ -17,10 +49,10 @@ export function setupTaskReview(request,ready,submit) {
       .map(s=>s.latestId||s.id))
     return items.filter(s=>ids.has(s.id))
   }
-  let data,busy=false,checks=[]
+  let data,lastScope,busy=false,checks=[]
   const picked=new Set()
-  // Only document and grouping rows, never the separate conflict actions.
-  const rows='.tr-line > details'
+  // Include the request history and decision details, never separate conflict actions.
+  const rows=':is(.tr-line > details,.tr-requests,.tr-evidence)'
   function fullyOpen() {
     return !!items.length && !list.querySelector(rows+':not([open])')
   }
@@ -139,6 +171,33 @@ export function setupTaskReview(request,ready,submit) {
         else folders(row(parent,name,subset,'folderIcon',depth,depth===0),subset,depth+1)
       }
     }
+    function decisions(sorted) {
+      const features=groupBy(sorted,s=>s.spec?.group)
+      const legacy=features.get(undefined)
+      features.delete(undefined)
+      for (const group of features.values()) {
+        const {feature,requests,constraints}=group[0].spec
+        const root=row(list,feature,group,'read',0,true)
+        root.className='tr-feature'
+        const history=node('details',undefined,'tr-requests')
+        history.open=true
+        history.append(node('summary','会话原话（送审方提供）'))
+        facts(history,requests.map((text,i)=>[i?'后续补充':'原始需求',text]))
+        root.append(history)
+        facts(root,[['已确认约束',constraints]])
+        for (const changes of groupBy(group,s=>s.spec.decision).values()) {
+          const files=groupBy(changes,s=>s.path)
+          const detail=row(root,changes[0].spec.title,changes,'reviewIcon',1,true)
+          detail.className='tr-decision'
+          const evidence=decisionDetails(detail,changes,files.size)
+          for (const [path,g] of files) file(evidence,path,g,2)
+        }
+      }
+      if (legacy) {
+        const rest=row(list,'未关联决策',legacy,'reviewIcon',0,true)
+        for (const [path,g] of groupBy(legacy,s=>s.path)) file(rest,path,g,1)
+      }
+    }
     if (mode.value==='batch') {
       for (const [key,group] of groupBy(items.sort((a,b)=>(b.submittedAt||0)-(a.submittedAt||0)),s=>s.batch)) {
         const date=group[0].submittedAt
@@ -146,7 +205,11 @@ export function setupTaskReview(request,ready,submit) {
         const details=row(list,label,group,'reviewIcon',0)
         for (const [path,g] of groupBy(group,s=>s.path)) file(details,path,g,1)
       }
-    } else folders(list,items.sort((a,b)=>a.path.localeCompare(b.path,'zh-CN')),0)
+    } else {
+      const sorted=items.sort((a,b)=>a.path.localeCompare(b.path,'zh-CN'))
+      if (mode.value==='spec') decisions(sorted)
+      else folders(list,sorted,0)
+    }
     if (!items.length && !data.unavailable.length) list.append(node('p','暂无待审建议','tr-empty'))
     const conflicts=items.filter(s=>s.conflict).length
 
@@ -169,6 +232,8 @@ export function setupTaskReview(request,ready,submit) {
     try {
       data=await request('taskreview',{})
       items=data.documents.flatMap(doc=>doc.items.map((s,i)=>({...s,path:doc.name,number:i+1})))
+      if (mode.value==='spec' && lastScope!==data.scope) mode.value='path'
+      lastScope=data.scope
       if (selectAll) for (const item of items) picked.add(item.id)
       const files=data.documents.filter(doc=>doc.items.length).length
       el('trTotal').textContent=items.length ? files+' 篇文档 · '+items.length+' 条建议' : ''

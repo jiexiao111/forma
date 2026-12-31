@@ -3,6 +3,7 @@ import {Failure} from './library.mjs'
 import {agentScope} from './agent-documents.mjs'
 import {containsDirectory} from './task-directories.mjs'
 import {FileArea} from './workspace.mjs'
+import {checkSpecGroups,reviewSpec} from './spec.mjs'
 
 // The catalog URL stays pinned to one file. Only an explicit selection of
 // a registered task member can also review that task, never the whole tree.
@@ -77,8 +78,9 @@ export function taskReview(view,body,apply) {
     }
     const {id,version,suggestions}=state
     const items=suggestions.map((s,i)=>{
-      const {turnId,submittedAt}=doc.data.pending[i]
-      return {...s,batch:turnId||s.id,submittedAt}
+      const item=doc.data.pending[i]
+      const spec=reviewSpec(item,scope,doc.synced)
+      return {...s,batch:item.turnId||s.id,submittedAt:item.submittedAt,...(spec ? {spec} : {})}
     })
     if (!apply) {
       documents.push({id,name,version,items})
@@ -96,7 +98,12 @@ export function taskReview(view,body,apply) {
     const safe=chosen.filter(s=>decision!=='accept' || body.individual===true || !s.conflict)
     plan.push({doc,version,name,ids:safe.map(s=>s.id),kept:chosen.filter(s=>s.olderIds).length})
   }
-  if (!apply) return {scope,documents,unavailable}
+  if (!apply) {
+    // Partial decisions, re-generated suggestions or changed base versions
+    // cannot reuse the old review as evidence for the remaining selection.
+    checkSpecGroups(documents.flatMap(doc=>doc.items))
+    return {scope,documents,unavailable}
+  }
   if (plan.length!==wanted.size) throw new Failure('部分文档已不可用，请刷新后重试。',409)
   let processed=0,skipped=0
   const failed=[]

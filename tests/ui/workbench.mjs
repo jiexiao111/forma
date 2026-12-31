@@ -3402,3 +3402,128 @@ test('批量审阅可逐条勾选，同篇的其他建议不随之提交', async
   assert.equal(rejected.decision,'reject')
   assert.deepEqual(rejected.selection,[{...file,ids:['2']}])
 })
+
+test('按决策复核跨文档只显示一次原话与决策，保留同名分组、待确认事项和未关联的建议',async t=>{
+  const window=workbenchWindow()
+  t.after(()=>window.close())
+  const {setupTaskReview}=await import('../../web/taskreview.js')
+  const q=s=>document.querySelector(s)
+  const mode=q('#trMode'),list=q('#trList'),all=q('#trAll')
+  q('#taskReview').showModal=()=>{ q('#taskReview').open=true }
+  const requests=['保留 <img src=x> 原话\n  和换行','改成周三','还要标注时间']
+  const spec={group:'a',feature:'会议',requests,constraints:'只修改通知',decision:'date',title:'日期',
+    choice:'沿用本周',limit:'不支持跨周',evidence:'核对通知与日历',
+    review:{expected:'两处日期一致',findings:'两篇均已调整',open:'是否注明 <b>时区</b>？'}}
+  const other={group:'b',feature:'会议',requests:['另一次会议'],decision:'date',title:'日期',evidence:'核对议程'}
+  const docA={id:'a',name:'A/通知.md',version:'v1'},docB={id:'b',name:'B/通知.md',version:'v2'}
+  const documents=[
+    {...docA,items:[{id:'1',batch:'x',spec},{id:'2',batch:'x',spec:other},{id:'3',batch:'y'}]},
+    {...docB,items:[{id:'4',batch:'x',spec},{id:'5',batch:'x',spec}]},
+  ]
+  const submit=t.mock.fn(async()=>({processed:3,failed:[]}))
+  setupTaskReview(async()=>({scope:'task',unavailable:[],documents}),async()=>true,submit)
+  await q('#taskPending').onclick()
+  assert.equal(mode.value,'path')
+  const switchTo=value=>{ mode.value=value;mode.dispatchEvent(new Event('change')) }
+  switchTo('spec')
+  assert.equal(mode.selectedOptions[0].textContent,'按决策复核')
+  const features=list.querySelectorAll('.tr-feature')
+  assert.equal(features.length,2)
+  assert.equal(list.querySelectorAll('.tr-decision').length,2)
+  const first=features[0],decision=first.querySelector('.tr-decision')
+  assert.ok(first.open && first.querySelector('.tr-requests').open && decision.open)
+  assert.deepEqual([...first.querySelectorAll('.tr-requests dd')].map(el=>el.textContent),requests)
+  assert.match(first.textContent,/会话原话（送审方提供）.*原始需求/)
+  assert.match(first.textContent,/已确认约束只修改通知/)
+  assert.equal(decision.querySelector('.tr-amount').textContent,'3 条')
+  assert.deepEqual([...decision.querySelectorAll('.tr-notes dd')].map(el=>el.textContent),
+    [spec.choice,spec.limit,spec.review.open])
+  assert.equal(decision.querySelector('.tr-open').closest('details'),decision)
+  const evidence=decision.querySelector('.tr-evidence')
+  assert.ok(!evidence.open)
+  assert.equal(evidence.querySelector('summary').textContent,'AI 复核意见与 2 篇文档')
+  evidence.querySelector('summary').click()
+  assert.ok(evidence.open)
+  assert.match(evidence.textContent,/复核意见由送审方提供/)
+  assert.deepEqual([...evidence.querySelectorAll('dd')].map(el=>el.textContent),
+    [spec.review.expected,spec.review.findings,spec.evidence])
+  assert.deepEqual([...evidence.querySelectorAll('.tr-line .tr-name')].map(el=>el.textContent),[docA.name,docB.name])
+  assert.ok([...evidence.querySelectorAll('.tr-line > details')].every(row=>!row.open))
+  assert.equal(list.querySelector('img,b'),null)
+  assert.match(features[1].querySelector('.tr-notes').textContent,/没有独立复核记录/)
+  const files=features[1].querySelector('.tr-evidence')
+  assert.ok(!files.open)
+  assert.equal(files.querySelector('summary').textContent,'查看 1 篇文档')
+  assert.equal(files.querySelector('dd').textContent,other.evidence)
+  assert.equal(files.querySelector('.tr-line .tr-name').textContent,docA.name)
+  assert.equal(list.querySelectorAll('.tr-change').length,5)
+  const legacy=q('input[aria-label="未关联决策"]')
+  legacy.click()
+  assert.equal(q('#trCount').textContent,'已选 4 条')
+  all.click()
+  all.click()
+  decision.parentElement.querySelector('input').click()
+  assert.equal(q('#trCount').textContent,'已选 3 条')
+  assert.ok(all.indeterminate && !legacy.checked)
+  switchTo('batch')
+  switchTo('spec')
+  assert.equal(q('#trCount').textContent,'已选 3 条')
+  assert.equal(submit.mock.callCount(),0)
+  await q('#trAccept').onclick()
+  assert.deepEqual(submit.mock.calls[0].arguments[0].selection,[{...docA,ids:['1']},{...docB,ids:['4','5']}])
+  assert.equal(q('#trCount').textContent,'已选 0 条')
+})
+
+test('按决策复核提示过期意见，同篇不同决策可分别勾选并展开冲突，切换任务后恢复默认分组',async t=>{
+  const window=workbenchWindow()
+  t.after(()=>window.close())
+  const {setupTaskReview}=await import('../../web/taskreview.js')
+  const q=s=>document.querySelector(s)
+  const dialog=q('#taskReview'),mode=q('#trMode')
+  dialog.showModal=()=>{dialog.open=true}
+  dialog.close=()=>{dialog.open=false}
+  const spec={group:'group',feature:'会议信息',requests:['调整日期和地点'],decision:'date',title:'日期'}
+  const place={...spec,decision:'place',title:'地点',review:{expected:'地点一致',findings:'已核对地点'}}
+  const a={id:'a',name:'A.md',version:'v1'}
+  const data={scope:'task',unavailable:[],documents:[
+    {...a,items:[{id:'1',spec},{id:'2',spec:place,conflict:true,before:'东',after:'西',current:'北'}]},
+    {id:'b',name:'B.md',version:'v2',items:[{id:'3',spec:{...place,stale:true}}]},
+  ]}
+  setupTaskReview(async()=>data,async()=>true,null)
+  const open=()=>q('#taskPending').onclick()
+  await open()
+  mode.value='spec'
+  mode.dispatchEvent(new Event('change'))
+  assert.match(q('.tr-notes .tr-stale').textContent,/已变化，需重新复核/)
+  const evidence=()=>[...document.querySelectorAll('.tr-evidence')]
+  assert.equal(evidence()[1].querySelector('summary').textContent,'历史 AI 复核意见与 2 篇文档')
+  assert.ok(evidence().every(row=>!row.open))
+  q('#trToggleAll').click()
+  assert.equal(q('#trToggleAll').getAttribute('aria-expanded'),'true')
+  assert.ok(evidence().every(row=>row.open))
+  q('#trToggleAll').click()
+  assert.ok(!q('.tr-requests').open && evidence().every(row=>!row.open))
+  q('.tr-feature').open=true
+  const decisions=()=>[...document.querySelectorAll('.tr-decision')]
+  const second=decisions()[1]
+  second.open=true
+  evidence()[1].querySelector('summary').click()
+  second.querySelector('.tr-evidence .tr-line summary').click()
+  assert.ok(q('.tr-current').closest('details').open)
+  q('#trAll').click()
+  second.parentElement.querySelector('input').click()
+  assert.ok(q('#trList input').indeterminate)
+  assert.equal(q('#trRetry').textContent,'重新生成所选冲突（1）')
+  assert.deepEqual(decisions().map(row=>row.open),[false,true])
+  assert.deepEqual(evidence().map(row=>row.open),[false,true])
+  assert.equal(q('.tr-current').textContent,'当前内容\n北')
+  assert.equal(q('#trCount').textContent,'已选 2 条')
+  second.querySelector('.tr-change input').click()
+  assert.ok(second.parentElement.querySelector('input').indeterminate)
+  assert.equal(q('#trCount').textContent,'已选 1 条')
+  q('#trClose').click()
+  data.scope='other'
+  await open()
+  assert.equal(mode.value,'path')
+  assert.ok(q('#trAll').checked)
+})
