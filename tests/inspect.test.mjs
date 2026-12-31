@@ -63,6 +63,15 @@ test('暂存快照隔离工作区，控件增删、未跟踪文件和忽略项',
   assert.equal(added.path,'service/新增 文件.mjs')
 })
 
+test('评论按钮按名称匹配文档，数量和编号不属于控件名',t=>{
+  const {root,put}=fixture(t)
+  put('web/index.html','<button id="commentsToggle">评论<span id="commentCount" class="review-count">0</span></button>')
+  put('docs/guide/示例操作.md','打开「评论」')
+  const button=inspect(root).items.find(x=>x.path==='web/index.html').controls.find(x=>x.change==='新增')
+  assert.equal(button.name,'评论')
+  assert.deepEqual(button.docs,['docs/guide/示例操作.md'])
+})
+
 test('重命名和删除保留旧版本引用，不把已删除测试算作当前覆盖',t=>{
   const {root,git}=fixture(t)
   renameSync(join(root,'service/sample-action.mjs'),join(root,'service/other.mjs'))

@@ -33,6 +33,6 @@ Mac 应用、网页和 Skills 让你在已有对话里继续工作。目前支�
 
 - [打开文件或接着对话写](docs/guide/开始写作/README.md)
 - [编辑表格、引用素材和查快捷键](docs/guide/编辑与排版/README.md)
-- [请 Codex 改稿、批量审阅和处理冲突](docs/guide/协作改稿/README.md)
+- [发送选文评论、请 Codex 改稿和审阅建议](docs/guide/协作改稿/README.md)
 - [切换任务、查找和移动文档](docs/guide/管理任务与文件/README.md)
 - [设置会话权限和恢复工作台](docs/guide/管理会话/README.md)

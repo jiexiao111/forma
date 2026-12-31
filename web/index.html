@@ -208,12 +208,53 @@
         <span><kbd>⌘</kbd><kbd>S</kbd> 保存</span>
       </div>
     </div>
-    <div id="selectionTools" role="group" aria-label="选区排版" hidden>
+    <div id="selectionTools" role="group" aria-label="选区操作" hidden>
+      <span id="draftTools" hidden>
+        <button id="addComment" data-comment type="button" aria-label="添加评论" title="标注选文，稍后统一发送">添加评论</button>
+      </span>
       <button data-wrap="**" aria-label="粗体" title="粗体 ⌘B"><b>B</b></button>
       <button data-wrap="*" aria-label="斜体" title="斜体 ⌘I"><i>I</i></button>
       <button data-wrap="~~" aria-label="删除线" title="删除线"><s>S</s></button>
       <button data-wrap="&#96;" aria-label="行内代码" title="行内代码"><svg aria-hidden="true"><use href="#source"/></svg></button>
     </div>
+    <div id="draftPins" role="group" aria-label="本篇评论"></div>
+    <aside id="draftBubble" aria-label="选文评论" hidden>
+      <div class="draft-head">
+        <strong id="draftLabel"></strong><span id="draftStatus" role="status"></span>
+        <button id="draftCollapse" type="button" title="收起评论 (Esc)" aria-label="收起评论">×</button>
+      </div>
+      <textarea id="draftNote" name="draftNote" rows="2" maxlength="2000" autocomplete="off"
+        aria-label="补充建议，可选" placeholder="补充建议，例如精简这段话…"></textarea>
+      <div class="draft-actions">
+        <button id="draftDelete" type="button">删除</button>
+        <button id="draftDone" type="button">完成</button>
+      </div>
+    </aside>
+    <aside id="commentsPanel" aria-labelledby="commentsTitle" hidden>
+      <div class="draft-head">
+        <strong id="commentsTitle">本篇评论</strong>
+        <span id="commentsStatus" role="status"></span>
+        <button id="commentsClose" type="button" aria-label="关闭评论" title="关闭评论 (Esc)">×</button>
+      </div>
+      <div id="commentSource" dir="auto" hidden></div>
+      <section id="commentConflict" aria-labelledby="commentConflictTitle" hidden>
+        <strong id="commentConflictTitle">其他窗口的新版</strong>
+        <div id="commentOther" tabindex="0" role="region" aria-label="新版评论"></div>
+        <strong>本页草稿</strong>
+      </section>
+      <div id="commentList"></div>
+      <div id="commentMessage" role="status" hidden></div>
+      <div id="commentSides" role="group" aria-label="选择接收评论的侧聊" hidden></div>
+      <div class="draft-actions">
+        <button id="commentRetry" type="button" hidden>重新保存</button>
+        <button id="commentLatest" type="button" hidden>载入新版</button>
+        <button id="commentMerge" type="button" hidden>合并评论</button>
+        <button id="commentRestore" type="button" hidden>恢复为草稿</button>
+        <button id="commentCheck" type="button" hidden>核对发送状态</button>
+        <button id="commentSide" type="button">发送到侧聊</button>
+        <button id="commentMain" type="button">发送到主聊</button>
+      </div>
+    </aside>
     <section id="review" aria-label="原文审阅" hidden>
       <div id="reviewTop">
         <div class="row">
@@ -265,6 +306,9 @@
       <button data-mode="source" title="源码" aria-label="源码" aria-pressed="false"><svg aria-hidden="true"><use href="#source"/></svg><span>源码</span></button>
       <button data-mode="read" title="阅读" aria-label="阅读" aria-pressed="false"><svg aria-hidden="true"><use href="#read"/></svg><span>阅读</span></button>
     </div>
+    <button id="commentsToggle" aria-controls="commentsPanel" aria-expanded="false" title="本篇评论" hidden>
+      评论<span id="commentCount" class="review-count">0</span>
+    </button>
     <div class="review-entry" role="group" aria-label="待审建议">
       <span class="review-label">待审</span>
       <button id="pending" aria-label="待审建议" disabled>

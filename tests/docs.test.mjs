@@ -53,6 +53,29 @@ test('选区排版双向核对，删除、改名和新增必须同步产品说�
   assert(checkDocs(root).errors.some(e=>e.includes('清单缺少「删除线」')))
 })
 
+test('评论入口、投递和恢复双向核对，不把选文评论混入 Markdown 排版',t=>{
+  const root=fixture(t)
+  const page=join(root,'docs/guide/协作改稿/发送选文评论.md')
+  const ui=join(root,'web/index.html')
+  const doc=readFileSync(page,'utf8'),html=readFileSync(ui,'utf8')
+  const removed=html.replace(/<button [^>]*id="(?:addComment|commentMain|commentSide)"[^>]*>.*?<\/button>/g,'')
+  writeFileSync(ui,removed.replace('>恢复为草稿<','>解锁评论<'))
+  const errors=checkDocs(root).errors
+  for(const label of ['添加评论','发送到主聊','发送到侧聊','恢复为草稿','解锁评论'])
+    assert(errors.some(e=>e.includes('发送选文评论.md') && e.includes('「'+label+'」')),errors.join('\n'))
+  assert(errors.some(e=>e.includes('data-comment')))
+  assert(!errors.some(e=>e.includes('排版清单')))
+  writeFileSync(ui,html)
+  writeFileSync(page,doc.replace('「合并评论」','合并').replace('不会自动重发','自动重发')
+    .replace('转交主聊','自动提交').replace('不会撤回','可以撤回'))
+  appendFileSync(join(root,'docs/guide/协作改稿/指定改稿范围.md'),'\n选区工具栏只用于排版。\n')
+  appendFileSync(join(root,'docs/product/AI 协作/协作改稿/提出修改.md'),'\n选区工具栏只调整排版。\n')
+  const issues=checkDocs(root).errors
+  for (const label of ['合并评论','不自动重发','不会撤回','用户转交主聊'])
+    assert(issues.some(e=>e.includes(label)),issues.join('\n'))
+  assert.equal(issues.filter(e=>e.includes('选文评论入口和侧聊回稿方式')).length,2)
+})
+
 test('反查不同场景的旧入口，其他窗口、注释、示例和计划不能冒充当前操作', t=>{
   const root=fixture(t)
   const change=(file,before,after)=>{

@@ -41,7 +41,7 @@ function rpcError(error) {
 }
 
 // Local newline-delimited JSON-RPC. This client never accepts a server request for
-// approval or starts a model turn. Users send their requests in the desktop chat.
+// approval or starts a model turn. Explicit comment submissions go to the desktop queue.
 export class CodexRPC {
   #child
   #done
@@ -73,7 +73,7 @@ export class CodexRPC {
       if (!entry) return
       this.#pending.delete(msg.id)
       clearTimeout(entry.timeout)
-      if (msg.error) entry.reject(rpcError(msg.error))
+      if (msg.error) entry.reject(Object.assign(rpcError(msg.error),{rpcCode:msg.error.code}))
       else entry.resolve(msg.result)
     })
     this.ready = this.call('initialize', {

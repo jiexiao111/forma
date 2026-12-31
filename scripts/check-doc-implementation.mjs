@@ -8,6 +8,8 @@ const batch=review+'批量审阅.md'
 const modes=guide+'编辑与排版/切换模式与快捷键.md'
 const materials=guide+'编辑与排版/引用素材.md'
 const editor='docs/product/文档创作/编辑与阅读.md'
+const comments=review+'发送选文评论.md'
+const proposal='docs/product/AI 协作/协作改稿/提出修改.md'
 const ui='web/index.html'
 
 export function checkImplementation(pages,read,report,warnings) {
@@ -17,7 +19,7 @@ export function checkImplementation(pages,read,report,warnings) {
   for (const [,attrs,body] of html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/gi)) {
     const attr=name=>attrs.match(new RegExp('\\s'+name+'=["\']([^"\']+)["\']'))?.[1]
     const label=body.replace(/<span\b[^>]*class="review-count"[^>]*>.*?<\/span>/g,'')
-      .replace(/<[^>]+>/g,'').trim() || attr('aria-label')
+      .replace(/<[^>]+>/g,'').trim().replace(/^×$/,'') || attr('aria-label')
     if (attr('id')) buttons.set(attr('id'),label)
     if (attr('data-mode')) buttons.set('mode:'+attr('data-mode'),label)
   }
@@ -34,12 +36,19 @@ export function checkImplementation(pages,read,report,warnings) {
     [review+'处理冲突.md',['keepLatest','retryOne','retryAll']],
     [modes,['reload','overwrite']],
     [editor,['mode:edit','mode:source','mode:read']],
+    [comments,['addComment','commentsToggle','draftDone','draftDelete','draftCollapse','commentsClose','commentMain','commentSide',
+      'commentCheck','commentRestore','commentLatest','commentMerge','commentRetry']],
   ]) for (const id of ids) expect(file,buttons.get(id),id)
   // Extract both lists independently. Looking only at the surviving buttons
   // silently loses a check when one is removed.
   const toolbar=html.match(/<div\b[^>]*\sid=["']selectionTools["'][^>]*>([\s\S]*?)<\/div>/i)?.[1] ?? ''
   const formatting=new Set()
+  count++
+  if (!/<button\b(?=[^>]*\sid=["']addComment["'])(?=[^>]*\sdata-comment(?:\s|=|>))[^>]*>/.test(toolbar))
+    report(ui,'选区工具栏缺少评论入口或 data-comment 标记')
   for (const [tag] of toolbar.matchAll(/<button\b[^>]*>/gi)) {
+    // Comments share the floating toolbar but never wrap or edit Markdown.
+    if (/\sdata-comment\b/.test(tag) && !/\sdata-wrap=/.test(tag)) continue
     const name=tag.match(/\saria-label=["']([^"']+)["']/)?.[1]?.trim()
     if (!name || !/\sdata-wrap=["'][^"']+["']/.test(tag)) {
       report(ui,'选区排版按钮缺少名称或 data-wrap'+(name?' → '+name:''))
@@ -83,6 +92,11 @@ export function checkImplementation(pages,read,report,warnings) {
     if (!pattern.test(prose(file))) report(file,'缺少关键行为说明，请核对「'+description+'」')
   }
   requireRule(batch,/所有文件/,'主窗口审阅入口')
+  requireRule(comments,/不会自动重发/,'结果不明时保留评论且不自动重发')
+  requireRule(comments,/不会撤回[^。\n]*重复/,'恢复草稿不会撤回，重发可能重复')
+  requireRule(comments,/侧聊[^。\n]*讨论[^。\n]*转交主聊/,'侧聊讨论后由用户转交主聊')
+  requireRule(proposal,/相对路径[^。\n]*版本[^。\n]*选文/,'同名文档的来源和定位')
+  requireRule('docs/design-spec/写作与阅读/表格.md',/单元格[^。\n]*评论/,'表格单元格选文评论')
   requireRule(review+'处理冲突.md',/失败[^不未。！\n]{0,12}保留原建议/,'重新生成失败保留原建议')
   for (const file of [batch,'docs/product/AI 协作/协作改稿/批量审阅.md',
     'docs/design/审阅改稿/批量审阅.md','docs/design-spec/审阅改稿/批量审阅.md']) {
@@ -99,6 +113,8 @@ export function checkImplementation(pages,read,report,warnings) {
       if (depth && (!plannedDepth || depth<=plannedDepth))
         plannedDepth=/后续|计划|未来|暂缓|历史/.test(line)?depth:0
       if (plannedDepth) continue
+      if (/(?:选区|浮动)工具栏只(?:用于|能|可|支持|调整|做)?排版|侧聊自动(?:回稿|送审)/.test(line))
+        report(file+':'+(i+1),'请核对选文评论入口和侧聊回稿方式')
       for (const sentence of line.split(/[。！？]/)) {
         if (/尚未|计划|暂不|不能|不支持|没有|无法|未实现/.test(sentence)) continue
         const reason=/导出.{0,24}HTML|HTML.{0,16}导出|保存[和、与]导出/i.test(sentence)?'文档导出是否已实现':

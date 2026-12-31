@@ -518,9 +518,30 @@ body.keyboard #imageViewport:focus-visible {outline:2px solid var(--ring);outlin
 #imageViewport.dragging img {cursor:grabbing}
 #imageViewport p {margin:auto;padding:16px;color:var(--alert);font-size:.875rem}
 .md-hr {color:transparent;background:linear-gradient(var(--hair),var(--hair)) center/100% 1px no-repeat}
-#selectionTools {display:flex;position:fixed;z-index:5;padding:3px;gap:1px;background:#252525;color:#fff;box-shadow:var(--float);border-radius:8px}
+#selectionTools {display:flex;position:fixed;z-index:5;padding:3px;gap:1px;background:#252525;color:#fff;box-shadow:var(--float);border-radius:8px;max-width:calc(100vw - 16px);flex-wrap:wrap;justify-content:center;align-items:center}
+#draftTools {display:flex;align-items:center;gap:1px}
+#selectionTools #draftTools button {width:auto;white-space:nowrap;font-size:.75rem;padding-inline:8px}
+#selectionTools [data-wrap]:first-of-type {margin-inline-start:2px}
 #selectionTools button {width:30px;height:28px;font-size:.8125rem}
 #selectionTools i {font:italic 600 15px Georgia,serif}
+::highlight(forma-chat-mark) {background-color:var(--selection);text-decoration:underline var(--online)}
+#draftBubble,#draftPins button {position:fixed;z-index:5;box-shadow:var(--float);font-size:.8125rem}
+#draftPins button {z-index:3;border-radius:9px 9px 9px 2px;min-width:20px;min-height:20px;height:20px;padding:0 5px;justify-content:center;font-weight:600;font-size:.6875rem;color:var(--accent);background:var(--tint);border:1px solid var(--online)}
+#draftPins button:is(.commented,:hover) {background:var(--accent);color:var(--on-accent)}
+#draftBubble {width:min(284px,calc(100vw - 16px));padding:8px 10px;background:var(--paper);border:1px solid var(--hair);border-radius:13px}
+#draftBubble::before {content:"";position:absolute;left:var(--tip);top:-6px;width:10px;height:10px;transform:translateX(-50%) rotate(45deg);border-top:1px solid var(--hair);border-left:1px solid var(--hair);background:var(--paper)}
+#draftBubble.above::before {top:auto;bottom:-6px;transform:translateX(-50%) rotate(225deg)}
+.draft-head,.draft-actions {display:flex;align-items:center;gap:8px;position:relative}
+#draftLabel {font-weight:600;color:var(--accent)}
+#draftStatus {font-size:.75rem;color:var(--muted)}
+#commentsClose,#draftCollapse {margin-left:auto;width:24px;height:24px;justify-content:center;padding:0;font-size:1.125rem;color:var(--muted)}
+#draftNote {display:block;width:100%;resize:none;font:inherit;color:var(--type);background:var(--paper);padding:6px 2px;margin:5px 0 8px;border:0;border-radius:4px}
+#draftNote:focus-visible {outline:2px solid var(--ring);outline-offset:2px}
+#draftNote::placeholder {color:var(--muted)}
+.draft-actions {justify-content:flex-end;gap:4px}
+.draft-actions button {height:26px;padding:0 10px;border-radius:13px;font-size:.75rem}
+#draftDone {background:var(--accent);color:var(--on-accent)}
+#draftDone:enabled:hover {background:var(--strong)}
 #selectionTools button:enabled:is(:hover,:focus-visible) {background:#3a584f;color:#fff}
 #selectionTools button:focus-visible {outline-color:#a7ebce;outline-offset:-1px}
 /* Keep save state, three modes and review on one row at sidebar widths. */
@@ -814,3 +835,60 @@ body.keyboard #comparison:focus {outline:2px solid var(--ring)}
 .tr-options button {margin:0;font-size:.8125rem}
 .tr-change details {color:var(--type);font-size:.8125rem}
 .tr-change summary {padding-block:6px}
+
+/* The comment list opens above its footer control and never narrows the manuscript. */
+#commentsToggle {gap:5px;border:1px solid var(--hair);height:30px;color:var(--ink)}
+#commentsToggle.marked .review-count {background:var(--accent);color:var(--on-accent)}
+#commentsToggle[aria-expanded=true] {background:var(--tint);color:var(--accent)}
+#commentsToggle.warning,#commentList small {color:var(--alert)}
+#draftDelete {margin-right:auto}
+#draftDelete,.comment-remove {color:var(--removed)}
+#commentsPanel {
+  position:fixed;right:var(--bar-edge);bottom:48px;z-index:6;
+  width:min(370px,calc(100vw - 2 * var(--bar-edge)));max-height:min(540px,calc(100dvh - 96px));
+  display:flex;flex-direction:column;overflow:auto;overscroll-behavior:contain;
+  border-radius:13px;border:1px solid var(--hair);background:var(--paper);color:var(--ink);
+  box-shadow:var(--float);font-size:var(--detail-size);line-height:var(--detail-leading)
+}
+#commentsPanel .draft-head {padding:8px 12px;border-bottom:1px solid var(--hair)}
+#commentsStatus,#commentMessage,#commentSource {font-size:.75rem;color:var(--muted)}
+#commentSource {padding:5px 13px;overflow-wrap:anywhere;background:var(--desk);max-height:5.5em;overflow:auto;flex:none}
+#commentConflict {padding:7px 13px 0;font-size:.75rem}
+#commentConflict strong {display:block;color:var(--alert)}
+#commentOther {margin:4px 0 8px;padding:6px 9px;max-height:min(132px,20dvh);white-space:pre-wrap;overflow-wrap:anywhere;background:var(--amber);border-radius:6px}
+#commentOther:focus-visible {outline:2px solid var(--ring);outline-offset:1px}
+#commentOther p+p {margin-top:6px}
+#commentList,#commentSides,#commentOther {overflow:auto;overscroll-behavior:contain}
+#commentList:not(:empty) {min-height:68px}
+#commentList article {padding:10px 13px}
+#commentList article+article {border-top:1px solid var(--hair)}
+#commentList article>div {display:flex;align-items:start;gap:6px}
+.comment-quote {flex:1;min-width:0;justify-content:flex-start;text-align:left;align-items:baseline;line-height:1.5;padding:2px 4px 2px 0}
+.comment-quote b {min-width:18px;text-align:center;border-radius:8px 8px 8px 2px;font-size:.6875rem;background:var(--tint);color:var(--accent)}
+.comment-quote span {display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;white-space:pre-line}
+.comment-remove {font-size:.75rem;padding:2px 4px;flex:none}
+#commentList textarea {display:block;width:100%;font:inherit;color:var(--type);margin-top:6px;padding:6px 8px;resize:vertical;border:1px solid var(--hair);border-radius:7px;background:var(--paper)}
+#commentList textarea:focus-visible {outline:2px solid var(--ring);outline-offset:1px}
+#commentList textarea::placeholder {color:var(--muted)}
+#commentMessage {padding:10px 13px;overflow-wrap:anywhere}
+#commentSides {padding:0 8px 6px;min-height:48px}
+#commentSides button {width:100%;text-align:left;padding:5px;overflow-wrap:anywhere}
+#commentsPanel .draft-actions {padding:9px 12px;border-top:1px solid var(--hair);flex-wrap:wrap;gap:7px}
+#commentsPanel .draft-actions:not(:has(button:not([hidden]))) {display:none}
+#commentsPanel .draft-actions button {min-height:29px;border:1px solid var(--hair);border-radius:7px}
+#commentMain,#commentCheck,#commentMerge {background:var(--accent);color:var(--on-accent)}
+#commentMain:enabled:hover,#commentCheck:enabled:hover,#commentMerge:enabled:hover {background:var(--strong)}
+@media(max-width:630px) { #count {display:none} }
+@media(max-width:505px) { #save span {display:none} #save svg {display:block} }
+@media(max-width:430px) {
+  footer {padding-inline:6px;gap:3px}
+  #commentsToggle {gap:3px;padding-inline:4px}
+  footer:has(#taskPending:not([hidden])) #modes span {display:none}
+  footer:has(#taskPending:not([hidden])) #modes svg {display:block}
+  #modes button,#save {padding-inline:4px;min-width:24px;justify-content:center}
+}
+@media(max-width:365px) {
+  #modes span,.review-label {display:none}
+  #modes svg {display:block}
+  .review-entry button {padding-inline:3px}
+}

@@ -28,6 +28,73 @@ function cells(row, columns) {
 const tags = {StrongEmphasis:'strong', Emphasis:'em', Strikethrough:'s', InlineCode:'code'}
 const hidden = new Set(['EmphasisMark','StrikethroughMark','LinkMark','CodeMark'])
 
+// CodeMirror sees the entire table as a single replacement widget. Keep the
+// source bounds of its visible text, including the escape in a rendered pipe.
+const cellRuns = new WeakMap()
+function renderCell(cell, content, ctx) {
+  const runs = []
+  inline(cell,content,{...ctx,runs})
+  cellRuns.set(cell,{from:content.from,runs})
+}
+
+function literal(parent, ctx, from, to, escaped = false) {
+  if (from >= to) return
+  const node = document.createTextNode(ctx.slice(from + Number(escaped),to))
+  parent.append(node)
+  ctx.runs.push({node,from,to})
+}
+
+export function tableCommentSelection(view, range) {
+  const cellOf = node => (node.nodeType === 1 ? node : node.parentElement)?.closest('td,th')
+  const cell = cellOf(range.startContainer)
+  if (!cell) {
+    // A selection can also begin and end in paragraphs on either side of a table.
+    for (const root of view.contentDOM.querySelectorAll('.md-table-preview')) {
+      if (range.intersectsNode(root)) return null
+    }
+    return
+  }
+  if (cell !== cellOf(range.endContainer)) return null
+  let from, to
+  for (const run of cellRuns.get(cell)?.runs ?? []) {
+    if (!range.intersectsNode(run.node)) continue
+    const start = range.startContainer === run.node ? range.startOffset : 0
+    const end = range.endContainer === run.node ? range.endOffset : run.node.length
+    if (start >= end) continue
+    from ??= run.from + start
+    to = run.to - (run.node.length - end)
+  }
+  return from < to ? {from,to} : null
+}
+
+export function tableCommentRange(view, from, to) {
+  const block = view.lineBlockAt(from)
+  if (!(block.widget instanceof TablePreview)) return
+  let row = syntaxTree(view.state).resolveInner(from,1)
+  while (row && row.name !== 'TableRow' && row.name !== 'TableHeader') row = row.parent
+  if (!row || to > row.to) return null
+  const root = view.contentDOM.querySelector('.md-table-preview[data-table-at="' + block.from + '"]')
+  // The Markdown separator line is absent from the rendered table.
+  const line = view.state.doc.lineAt(from).number - view.state.doc.lineAt(block.from).number
+  const columns = root?.querySelector('table').rows[line ? line-1 : 0]?.cells
+  if (!columns) return null
+  const ranges = cells(row,columns.length)
+  const index = ranges.findIndex(cell => cell.from <= from && to <= cell.to)
+  const rendered = cellRuns.get(columns[index])
+  if (!rendered) return null
+  // Editing a prior cell can move the source while this DOM stays in place.
+  const delta = ranges[index].from - rendered.from
+  from -= delta
+  to -= delta
+  const a = rendered.runs.find(r => r.from <= from && from < r.to)
+  const b = rendered.runs.find(r => r.from < to && to <= r.to)
+  if (!a || !b) return null
+  const range = document.createRange()
+  range.setStart(a.node,from - a.from)
+  range.setEnd(b.node,b.node.length - (b.to - to))
+  return range
+}
+
 // Build only known inline elements. Raw HTML stays text, and links and
 // images use the same local preview routes as the rest of the document.
 function inline(parent, node, ctx, end = node.to) {
@@ -36,7 +103,7 @@ function inline(parent, node, ctx, end = node.to) {
   for (let part = node.firstChild; part; part = part.nextSibling) {
     if (part.from >= end) break
     if (part.from < pos) continue
-    if (part.from > pos) parent.append(slice(pos, part.from))
+    if (part.from > pos) literal(parent,ctx,pos,part.from)
     pos = part.to
     if (hidden.has(part.name)) continue
     if (part.name === 'Image' || part.name === 'Link') {
@@ -64,16 +131,24 @@ function inline(parent, node, ctx, end = node.to) {
       const el = document.createElement(tags[part.name])
       if (part.name === 'InlineCode') {
         el.className = 'md-code'
-        el.textContent = slice(part.firstChild.to, part.lastChild.from).replace(/\\\|/g, '|')
+        const start = part.firstChild.to, end = part.lastChild.from
+        let at = start
+        for (const match of slice(start,end).matchAll(/\\\|/g)) {
+          const pipe = start + match.index
+          literal(el,ctx,at,pipe)
+          literal(el,ctx,pipe,pipe+2,true)
+          at = pipe+2
+        }
+        literal(el,ctx,at,end)
       } else inline(el, part, ctx)
       parent.append(el)
     } else {
       const text = slice(part.from, part.to)
       if (part.name === 'HTMLTag' && /^<br\s*\/?>$/i.test(text)) parent.append(document.createElement('br'))
-      else parent.append(part.name === 'Escape' ? text.slice(1) : text)
+      else literal(parent,ctx,part.from,part.to,part.name === 'Escape')
     }
   }
-  if (pos < end) parent.append(slice(pos, end))
+  if (pos < end) literal(parent,ctx,pos,end)
 }
 
 // Only the edited cell is replaced. Keep the author's whitespace and the
@@ -164,7 +239,7 @@ function editCell(view, root, ctx, cell, event) {
     if (rowIndex === 0 && originalKey !== ctx.key && tableSizing(root)?.widths) tableSizing(root).save()
     const {content} = cells(row(),columns)[column]
     cell.replaceChildren()
-    if (content) inline(cell,content,ctx)
+    if (content) renderCell(cell,content,ctx)
     tableSizing(root)?.refresh()
     view.requestMeasure()
   }
@@ -192,6 +267,7 @@ function editCell(view, root, ctx, cell, event) {
   const editor = document.createElement('span')
   editor.className = 'md-cell-editor'
   editor.append(mirror,field)
+  cellRuns.delete(cell)
   cell.replaceChildren(editor)
   field.focus({preventScroll:true})
   if (event) field.setSelectionRange(caret,caret)
@@ -268,7 +344,7 @@ class TablePreview extends WidgetType {
         if (header) cell.scope = 'col'
         if (!read) cell.dataset.editable = ''
         cell.style.textAlign = header ? 'center' : align[i]
-        if (content) inline(cell,content,ctx)
+        if (content) renderCell(cell,content,ctx)
         row.append(cell)
       })
     }
