@@ -1,0 +1,168 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join,resolve} from 'node:path'
+import {spawnSync,execFileSync} from 'node:child_process'
+import {configure,script} from '../scripts/configure-cleanup.mjs'
+import {removeProject} from '../scripts/live-project.mjs'
+
+test('cleanup configuration preserves setup and actions, and does not replace a custom cleanup',()=>{
+  const old="[setup]\nscript = 'echo setup'\n[[actions]]\nname = 'Run'"
+  const result=configure(old)
+  assert(result.startsWith(old))
+  assert(result.includes('[cleanup]'))
+  assert.equal(configure(result),result)
+  assert.throws(()=>configure(old+"\n[cleanup]\nscript = 'echo keep'"))
+})
+
+// Real loopback service in a temporary process. Never connect to a Codex account.
+function fixture(t) {
+  const base=fs.realpathSync(fs.mkdtempSync(join(tmpdir(),'forma-live-regression-')))
+  t.after(()=>fs.rmSync(base,{recursive:true,force:true}))
+  const tree=join(base,'tree a'),other=join(base,'tree b')
+  for (const dir of [tree,other]) fs.mkdirSync(dir)
+  const env={...process.env,TMPDIR:base,CODEX_SOURCE_TREE_PATH:resolve('.')}
+  const run=(mode,cwd=tree)=>{
+    const body=`import {withLiveTest,cleanupWorktree} from ${JSON.stringify(new URL('../scripts/live-test.mjs',import.meta.url).href)}
+      import fs from 'node:fs'
+      import assert from 'node:assert/strict'
+      await withLiveTest(async ({app,root,home})=>{
+        console.log(JSON.stringify({root,origin:app.origin}))
+        assert(fs.existsSync(home))
+        if ('${mode}'==='crash') process.exit(52)
+        await assert.rejects(cleanupWorktree(),/保留/)
+        if ('${mode}'==='fail') throw Error('intentional failure')
+      })`
+    const result=spawnSync(process.execPath,['--input-type=module','-e',body],{env,cwd,encoding:'utf8'})
+    assert.equal(result.status,mode==='crash'?52:mode==='fail'?1:0,result.stderr)
+    if (mode==='fail') assert.match(result.stderr,/intentional failure/)
+    return JSON.parse(result.stdout.split('\n')[0])
+  }
+  const clean=(dir=tree,ok=true)=>{
+    const result=spawnSync('/bin/sh',['-c',script],{env:{...env,CODEX_WORKTREE_PATH:dir},cwd:other,encoding:'utf8'})
+    assert.equal(result.status===0,ok,result.stderr)
+  }
+  return {run,clean,tree,other}
+}
+
+test('normal return and exception close the temporary server and remove its profile',async t=>{
+  const {run}=fixture(t)
+  for (const mode of ['ok','fail']) {
+    const {root,origin}=run(mode)
+    assert(!fs.existsSync(root))
+    await assert.rejects(fetch(origin))
+  }
+})
+
+test('cleanup script handles interrupted runs independently, rejects replaced roots and can repeat',t=>{
+  const {run,clean,other,tree}=fixture(t)
+  const a=run('crash').root,b=run('crash',other).root
+  fs.renameSync(a,a+'.saved')
+  fs.symlinkSync(b,a)
+  clean(tree,false)
+  assert(fs.existsSync(b))
+  fs.unlinkSync(a)
+  fs.renameSync(a+'.saved',a)
+  clean()
+  clean()
+  assert(!fs.existsSync(a))
+  assert(fs.existsSync(b))
+  clean(other)
+  assert(!fs.existsSync(b))
+})
+
+test('missing and damaged registration cannot authorize deleting files',t=>{
+  const {run,clean,tree}=fixture(t)
+  const a=run('crash').root,file=a+'.json'
+  const data=JSON.parse(fs.readFileSync(file))
+  fs.unlinkSync(file)
+  clean(tree,false)
+  assert(fs.existsSync(a))
+  fs.writeFileSync(file,JSON.stringify({...data,owner:'wrong'}),{mode:0o600})
+  clean(tree,false)
+  assert(fs.existsSync(a))
+  fs.writeFileSync(file,JSON.stringify({...data,project:undefined}))
+  clean(tree,false)
+  assert(fs.existsSync(a))
+  fs.writeFileSync(file,JSON.stringify(data))
+  clean()
+  assert(!fs.existsSync(a))
+})
+
+function scenario(options={}) {
+  const project={id:'p',name:'Temporary',roots:[{path:'/test'}],metadata:{formaTest:'token'}}
+  const thread={id:'t',projectId:'p',threadSource:'forma-doc:copy',cwd:'/test'}
+  const record={id:'p',name:project.name,roots:['/test'],token:'token',threads:[{id:'t',source:thread.threadSource}]}
+  const changes=[]
+  let archived=false
+  const client={async call(method,p){
+    if (method==='project/read') return {project:{...project,...options.project}}
+    if (method==='thread/list') {
+      if (options.error) throw Error('lookup failed')
+      if (p.cursor) return {data:[{...thread,id:'unknown'}]}
+      return {data:!options.empty && archived===p.archived?[thread]:[],
+        nextCursor:options.extra===p.archived || options.late && archived?'2':null}
+    }
+    if (method==='thread/read') return {thread:{...thread,...options.thread}}
+    if (method==='thread/turns/list') return {data:options.busy?[{status:'inProgress'}]:[]}
+    if (method==='thread/archive') archived=!options.lost
+    changes.push(method)
+  }}
+  const indexed=()=>options.index??[{id:'t',archived:Number(archived),cwd:thread.cwd,source:thread.threadSource}]
+  return {changes,run:()=>removeProject(client,record,indexed)}
+}
+
+test('archive must be verified before deleting the registered project, even for an unlisted first turn',async()=>{
+  for (const empty of [false,true]) {
+    const {run,changes}=scenario({empty})
+    await run()
+    assert.deepEqual(changes,['thread/archive','project/delete'])
+  }
+})
+
+test('foreign, busy, changed or unverifiable members protect the whole project',async()=>{
+  for (const options of [{extra:true},{extra:false},{error:true},{busy:true},{index:[{id:'other'}]},
+    {project:{metadata:{}}},{project:{roots:[{path:'/outside'}]}},{thread:{threadSource:'other'}}]) {
+    const {run,changes}=scenario(options)
+    await assert.rejects(run())
+    assert.deepEqual(changes,[])
+  }
+  for (const options of [{late:true},{lost:true}]) {
+    const {run,changes}=scenario(options)
+    await assert.rejects(run())
+    assert.deepEqual(changes,['thread/archive'])
+  }
+})
+
+test('configure a linked checkout without a prior selection twice, preserving another selection',t=>{
+  const root=fs.realpathSync(fs.mkdtempSync(join(tmpdir(),'forma-env-')))
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+  const source=join(root,'source'),tree=join(root,'linked')
+  const git=(...args)=>execFileSync('git',['-C',source,...args],{encoding:'utf8',stdio:'pipe'}).trim()
+  const file=join(source,'.codex','environments','environment.toml')
+  fs.mkdirSync(join(source,'.codex','environments'),{recursive:true})
+  fs.writeFileSync(file,"[setup]\nscript = 'echo original'")
+  git('init','-q')
+  git('-c','user.name=Test','-c','user.email=test@example.org','-c','commit.gpgSign=false','commit','--allow-empty','-m','base')
+  git('worktree','add','--detach',tree)
+  const config=join(git('-C',tree,'rev-parse','--absolute-git-dir'),'config.worktree')
+  const key='codex.localEnvironmentConfigPath'
+  const install=()=>spawnSync(process.execPath,[resolve('scripts/configure-cleanup.mjs')],{cwd:tree,encoding:'utf8'})
+  for (let i=0;i<2;i++) {
+    const result=install()
+    assert.equal(result.status,0,result.stderr)
+    assert.equal(git('config','--file',config,'--get',key),file)
+  }
+  assert.equal(fs.readFileSync(file,'utf8'),configure("[setup]\nscript = 'echo original'"))
+  const copy=join(tree,'.codex','environments','environment.toml')
+  fs.mkdirSync(join(tree,'.codex','environments'),{recursive:true})
+  fs.writeFileSync(copy,"[setup]\nscript = 'echo local'")
+  git('config','--file',config,key,copy)
+  assert.equal(install().status,0)
+  assert.equal(git('config','--file',config,'--get',key),copy)
+  assert.equal(fs.readFileSync(copy,'utf8'),configure("[setup]\nscript = 'echo local'"))
+  git('config','--file',config,key,'other')
+  assert.notEqual(install().status,0)
+  assert.equal(git('config','--file',config,'--get',key),'other')
+})
