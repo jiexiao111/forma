@@ -78,6 +78,17 @@ export class WorkbenchAddresses {
     this.#register(id,key,owner,thread)
     return key
   }
+  // A task and its original file can share an ID but never a capability.
+  retire(files,tasks) {
+    for (const [key,owner] of this.owners) {
+      if (!(owner.startsWith('file:') ? files.has(owner.slice(5)) : tasks.has(owner))) continue
+      const thread=this.threads.get(key)
+      this.keys.delete(thread ? sessionId(owner,thread) : owner)
+      this.owners.delete(key)
+      this.threads.delete(key)
+    }
+    if (this.port) atomicWrite(this.file,JSON.stringify({port:this.port,keys:[...this.keys]}))
+  }
   revoke(owner,thread) {
     const id=sessionId(owner,thread)
     const key=this.keys.get(id)
