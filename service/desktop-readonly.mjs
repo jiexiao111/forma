@@ -58,10 +58,11 @@ async function sessionHeader(home,thread) {
 // A contradictory record (false) must never be overwritten by resuming.
 export async function checkDesktopReadOnly(home,thread,expected,{verifiedPath,owner}={}) {
   try {
-    if (!thread.path || !expected.runtimeWorkspaceRoots || expected.desktop?.pending ||
+    if (!expected.runtimeWorkspaceRoots || expected.desktop?.pending ||
         (thread.projectId ?? null)!==expected.projectId || thread.cwd!==expected.cwd) return false
     if (thread.environments!=null && (thread.environments.length!==1 ||
         !isDeepStrictEqual(thread.environments[0].runtimeWorkspaceRoots,expected.runtimeWorkspaceRoots))) return false
+    if (!thread.path) return
     if (verifiedPath) {
       if (thread.path!==verifiedPath) return false
     } else {

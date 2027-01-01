@@ -78,6 +78,21 @@ export async function verifyHistory(bridge,task,session) {
   return {session,project:mode?.project,desktopReadOnly:mode?.desktopReadOnly}
 }
 
+// Commit only after the caller has rechecked which page owns this verification.
+export function savePageProject(bridge,view,binding,project) {
+  if (!project) return
+  try { view.task.rememberProject(binding,project) }
+  catch (error) {
+    const {id}=binding
+    view.watching.delete(id)
+    bridge.forget?.(id)
+    const status={status:'offline',busy:false,message:'无法保存会话目录，请重新连接。'}
+    if (view.task.data.current===id) view.session=status
+    else view.connections.set(id,status)
+    throw error
+  }
+}
+
 export const desktopNote='Forma 已核对保存的只读设置，只读取回复。'
 
 export function activate(view,session,desktopReadOnly=false) {
