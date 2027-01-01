@@ -332,7 +332,8 @@ export function setupTaskReview(request,ready,submit,openDocument,restore) {
       details.dataset.key=key
       details.open=expanded ? expanded.has(key) : open
       line.querySelector('.tr-icon use').setAttribute('href','#'+icon)
-      line.querySelector('.tr-name').textContent=label
+      const name=line.querySelector('.tr-name')
+      name.textContent=name.title=label
       const count=group.filter(s=>s.conflict).length
       if (count) line.querySelector('.tr-label').append(node('span',count+' 条冲突','tr-warn'))
       line.querySelector('.tr-amount').textContent=group.length+' 条'

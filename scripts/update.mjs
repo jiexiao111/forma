@@ -83,7 +83,7 @@ async function verify({origin,key},previous,reference=built) {
     const active=service()
     if (!active || active.pid===previous) continue
     if (active.origin!==origin) throw new Error('工作台端口发生变化。')
-    for (const file of key ? ['app.js','bind.js','styles.css','workspace.js','editor.js','chatmarks.js','images.js','zoom.html','zoom.js','reader.html','reader.js','tables.js','tablemenu.js','tablewidths.js','tableorder.js','vendor.js','materials.js','materials.css','taskreview.js','reviewdiff.js'] : ['']) {
+    for (const file of key ? ['app.js','names.js','bind.js','styles.css','workspace.js','editor.js','chatmarks.js','images.js','zoom.html','zoom.js','reader.html','reader.js','tables.js','tablemenu.js','tablewidths.js','tableorder.js','vendor.js','materials.js','materials.css','taskreview.js','reviewdiff.js'] : ['']) {
       const url=key ? origin+'/d/'+key+'/'+file : origin+'/'
       const res=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(2500)})
       if (res.status!==(key ? 200 : 404) || res.headers.get('cache-control')!=='no-store') {

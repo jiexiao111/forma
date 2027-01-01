@@ -65,8 +65,9 @@ private final class FileCell: NSTableCellView {
             : NSColor(srgbRed: 17/255, green: 99/255, blue: 78/255, alpha: 1)
     }
     private let symbol = NSImageView()
-    private let title = NSTextField(labelWithString: "")
-    private let detail = NSTextField(labelWithString: "")
+    private let title = HoverName()
+    private let detail = HoverName()
+    private lazy var detailMinimum = detail.widthAnchor.constraint(greaterThanOrEqualToConstant: 0)
     private let amount = NSTextField(labelWithString: "")
     let more = NSButton()
 
@@ -74,8 +75,9 @@ private final class FileCell: NSTableCellView {
         super.init(frame: frame)
         textField = title
         imageView = symbol
-        title.lineBreakMode = .byTruncatingMiddle
-        detail.lineBreakMode = .byTruncatingMiddle
+        // Leave a hover target for the parent path even beside a long folder name.
+        detailMinimum.priority = .defaultLow + 2
+        detailMinimum.isActive = true
         detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         title.setContentCompressionResistancePriority(.defaultLow + 1, for: .horizontal)
         amount.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -113,6 +115,7 @@ private final class FileCell: NSTableCellView {
         title.stringValue = row.name
         title.font = .systemFont(ofSize: 13, weight: row.folder ? .medium : .regular)
         detail.stringValue = row.folder ? row.group.parent ?? "" : ""
+        detailMinimum.constant = min(42, detail.intrinsicContentSize.width)
         amount.stringValue = row.folder ? "\(row.documentCount) 篇" : ""
         symbol.image = NSImage(systemSymbolName: row.folder ? "folder.fill" : "doc.text", accessibilityDescription: nil)
         symbol.contentTintColor = row.folder ? Self.folderColor : .secondaryLabelColor
@@ -140,7 +143,7 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
     private var closing = false
     private let codex = NSButton()
     private let history = NSButton()
-    private let sessionTitle = NSTextField(labelWithString: "")
+    private let sessionTitle = HoverName()
     private let sessionBar = NSStackView()
     private var previewRequest: FileRequest?
     private var linked = false
@@ -148,7 +151,7 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
     var documentID: String? { editor.documentID }
     private let search = NSSearchField()
     private let outline = FileOutline()
-    private let status = NSTextField(labelWithString: "")
+    private let status = HoverName()
     private let placeholder = NSTextField(wrappingLabelWithString: "正在读取文件…")
     private let expand = NSButton()
     private let restore = NSButton()
@@ -259,7 +262,6 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
         }
         placeholder.alignment = .center
         placeholder.textColor = .secondaryLabelColor
-        status.lineBreakMode = .byTruncatingMiddle
         status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         status.textColor = .secondaryLabelColor
         status.font = .systemFont(ofSize: 12)
@@ -345,8 +347,6 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
         accessory.layoutAttribute = .right
         sessionTitle.font = .systemFont(ofSize: 12, weight: .medium)
         sessionTitle.alignment = .right
-        sessionTitle.lineBreakMode = .byTruncatingMiddle
-        sessionTitle.maximumNumberOfLines = 1
         sessionTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         sessionTitle.setAccessibilityLabel("将打开的 Codex 会话")
         sessionBar.spacing = 3

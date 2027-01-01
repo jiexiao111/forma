@@ -3,7 +3,7 @@
 document.body.insertAdjacentHTML('beforeend', `
   <dialog id="imageViewer" aria-label="图片预览">
     <div class="row image-controls">
-      <span id="imageCaption" translate="no"></span>
+      <span id="imageCaption" class="scroll-name" translate="no"></span>
       <button id="zoomOut" type="button" title="缩小 (−)" aria-label="缩小"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M3 10h14"/></svg></button>
       <button id="imageSize" type="button" title="原始大小 (0)" aria-live="polite"></button>
       <button id="zoomIn" type="button" title="放大 (+)" aria-label="放大"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M3 10h14M10 3v14"/></svg></button>

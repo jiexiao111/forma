@@ -79,13 +79,17 @@ button,header,footer,#reviewTop {user-select:none;-webkit-user-select:none}
 .divider {width:1px;height:14px;background:var(--hair);flex:none}
 .folder-title,.document-title {display:flex;align-items:center;min-width:0}
 .folder-title {flex:1;margin-left:-4px;position:relative}
-.document-title {max-width:54%;margin-right:-5px}
-.top h1 {font-size:.8125rem;font-weight:540;min-width:0;flex:1;container-type:inline-size}
+.document-title {margin-right:-5px}
+.top h1 {font-size:.8125rem;font-weight:540;min-width:0;flex:1}
 #chooseFolder {max-width:100%;padding-inline:4px;gap:5px}
 #chooseFolder[aria-expanded=true] {background:var(--track)}
 #chooseFolder[aria-expanded=true] .mini {transform:rotate(180deg)}
 #chooseFolder svg,#filesButton svg {color:var(--muted)}
-#folderName,#filename,.file-name {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.scroll-name {display:block;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.scroll-name.scrolling {text-overflow:clip}
+@media (hover:none),(prefers-reduced-motion:reduce) {
+  .scroll-name {overflow-x:auto;scrollbar-width:none;touch-action:pan-x pan-y pinch-zoom}
+}
 #taskBar {position:relative;display:flex;align-items:center;justify-content:space-between;gap:10px;flex:none;padding:0 var(--bar-edge);font-size:.75rem;border-bottom:1px solid var(--hair)}
 #taskTabs {display:flex;flex:none;align-items:stretch;gap:14px}
 #taskTabs button {position:relative;min-height:34px;gap:5px;border-radius:3px;padding:4px 1px 6px;color:var(--muted);font-weight:470;white-space:nowrap;background:none}
@@ -145,13 +149,9 @@ button,header,footer,#reviewTop {user-select:none;-webkit-user-select:none}
   :is(#taskFilter,#bindFilter):focus-within {outline:2px solid Highlight}
 }
 .folder-path {display:flex;align-items:baseline;min-width:0;flex:1;white-space:nowrap;color:var(--muted)}
-.folder-parent {min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:400}
-.folder-path .file-name {flex:1 0 auto;max-width:68%;color:var(--ink)}
-/* The header button hugs its text. Limit the leaf against available header
-   space, so a short project name never forces a long task to truncate early. */
-#folderName.folder-path .file-name {max-width:58cqi}
-#filename .file-name {flex-shrink:1;max-width:none}
-#filename .folder-parent {flex-shrink:4}
+/* Shrink the parent first, but leave enough of it to hover independently. */
+.folder-parent {font-weight:400;flex:1 0 min(2.5em,25%);max-width:max-content}
+.folder-path .file-name {flex:0 1 auto;color:var(--ink)}
 #fileList,#folderList {min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
 #fileList button,#newFile,#upDirectory,#folderList button,#pickFolder {display:flex;justify-content:flex-start;width:100%;min-height:32px;gap:7px}
 #upDirectory {flex:none;font-weight:580;margin-bottom:2px}
@@ -163,12 +163,7 @@ button,header,footer,#reviewTop {user-select:none;-webkit-user-select:none}
 #folderList .item-open svg {color:var(--muted)}
 #fileList button[aria-current=true] svg,#folderList button[aria-current=true] svg {color:var(--accent)}
 .file-name {flex:1;text-align:left}
-/* Keep distinguishing suffixes and parent paths visible before a file action. */
-#folderList .folder-path,#documentDirectory {display:block;text-align:left}
-#folderList .folder-path .file-name,#documentDirectory .file-name {display:inline-block;max-width:100%;vertical-align:top}
-#folderList .folder-path,#folderList .file-name,#fileList .file-name,#documentDirectory,#documentDirectory .file-name {
-  white-space:normal;overflow-wrap:anywhere
-}
+#folderList .folder-path,#documentDirectory {text-align:left}
 .item-row {display:flex;align-items:center;flex-wrap:wrap;border-radius:6px}
 .item-row:has([aria-current=true]) {background:var(--tint)}
 .item-row:has(.item-action[aria-expanded=true]) {background:var(--track)}
@@ -223,7 +218,6 @@ button,header,footer,#reviewTop {user-select:none;-webkit-user-select:none}
 #sessionPanel .session-heading {display:flex;align-items:center;gap:6px;min-width:0}
 #sessionPanel :is(.session-archive,.session-current) {flex:none;padding:0 5px;border-radius:4px;background:var(--track);color:var(--muted);font-size:.6875rem;line-height:16px;font-weight:500}
 #sessionPanel .session-current {background:var(--tint);color:var(--strong)}
-#sessionPanel .session-name,#sessionPanel small span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #sessionPanel small {display:flex;align-items:center;gap:4px;font-size:.75rem;font-weight:400;color:var(--muted)}
 #sessionPanel .session-permission {flex:none;margin-inline-start:auto;font-size:.75rem;font-weight:500;color:var(--muted)}
 #sessionPanel .session-permission[data-kind=readonly] {color:var(--strong)}
@@ -260,7 +254,7 @@ button,header,footer,#reviewTop {user-select:none;-webkit-user-select:none}
 #bindScroll {overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
 #bindResults button {padding-block:6px;content-visibility:auto;contain-intrinsic-size:auto 46px}
 #bindPrompt h2 {overflow-wrap:anywhere}
-#bindResults .bound-task {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.75rem;color:var(--accent)}
+#bindResults .bound-task {font-size:.75rem;color:var(--accent)}
 #sessionPanel #bindMore {justify-content:center;color:var(--accent)}
 #bindStatus:empty {display:none}
 :is(#bindPrompt,#unbindPrompt) h2 {margin:6px 8px 4px;font-size:.875rem;font-weight:600}
@@ -492,7 +486,7 @@ kbd + kbd {margin-right:3px}
   padding:0;border:0;margin:0;background:var(--desk);color:var(--ink);overflow:hidden
 }
 #imageViewer[open],#fileViewer[open] {display:flex;flex-direction:column}
-#fileCaption {flex:1;min-width:0;margin-inline:8px;overflow:hidden;text-overflow:ellipsis;text-align:right;color:var(--muted)}
+#fileCaption {flex:1;margin-inline:8px;text-align:right;color:var(--muted)}
 #closeFileViewer,#backFile,#fileNavigation button {color:var(--accent);gap:3px}
 #closeFileViewer,#closeFileViewer + #backFile {flex:none}
 #fileNavigation {justify-content:space-between;gap:12px}
@@ -511,7 +505,7 @@ kbd + kbd {margin-right:3px}
   flex:none;gap:2px;padding:6px 8px 6px var(--bar-edge);
   background:var(--paper);border-bottom:1px solid var(--hair);font-size:.8125rem;white-space:nowrap
 }
-#imageCaption {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--type);margin-right:6px}
+#imageCaption {flex:1;color:var(--type);margin-right:6px}
 .image-controls button {min-width:30px;min-height:30px}
 body[data-image-window] .image-controls,#fileNavigation {padding-inline:16px 12px}
 #imageSize {min-width:54px;font-variant-numeric:tabular-nums}
@@ -743,7 +737,6 @@ body.keyboard #comparison:focus {outline:2px solid var(--ring)}
 .tr-icon {margin-top:calc((var(--detail-leading) - 15px) / 2);color:var(--muted)}
 .tr-icon use[href="#folderIcon"] {color:var(--accent)}
 .tr-label {display:flex;gap:2px 8px;flex-wrap:wrap;min-width:0}
-.tr-name {overflow-wrap:anywhere}
 .tr-line>details>summary:has(.tr-file) {padding-block:0;gap:0}
 .tr-line>details>summary:has(.tr-file) .tr-chevron {margin:calc((var(--tr-row) - 13px) / 2) 5px 0 0}
 .tr-file {
@@ -854,7 +847,7 @@ body.keyboard #comparison:focus {outline:2px solid var(--ring)}
 #commentsStatus,#commentMessage,#commentSource {font-size:.75rem;color:var(--muted)}
 #commentsStatus.warning,#draftStatus.warning,#commentMessage.warning {color:var(--alert)}
 #commentsStatus.warning,#draftStatus.warning {font-weight:600}
-#commentSource {padding:min(5px,var(--comment-pad)) 13px;overflow-wrap:anywhere;background:var(--desk);max-height:5.5em;overflow:auto;flex:none}
+#commentSource {padding:min(5px,var(--comment-pad)) 13px;background:var(--desk);flex:none}
 #commentConflict {padding:7px 13px 0;font-size:.75rem}
 #commentConflict strong {display:block;color:var(--alert)}
 #commentOther {margin:4px 0 8px;padding:6px 9px;max-height:min(132px,20dvh);white-space:pre-wrap;overflow-wrap:anywhere;background:var(--amber);border-radius:6px}
@@ -878,7 +871,7 @@ body.keyboard #comparison:focus {outline:2px solid var(--ring)}
 #commentList textarea::placeholder {color:var(--muted)}
 #commentMessage {padding:var(--comment-pad) 13px;overflow-wrap:anywhere}
 #commentSides {padding:0 8px 6px;min-height:48px}
-#commentSides button {width:100%;text-align:left;padding:5px;overflow-wrap:anywhere}
+#commentSides button {width:100%;text-align:left;padding:5px}
 #commentsPanel .draft-actions {flex-shrink:0;padding:min(9px,var(--comment-pad)) 12px;border-top:1px solid var(--hair);flex-wrap:wrap;gap:7px}
 #commentsPanel .draft-actions:not(:has(button:not([hidden]))) {display:none}
 #commentsPanel .draft-actions button {padding-inline:clamp(4px,5vw - .5rem,10px);min-height:29px;border:1px solid var(--hair);border-radius:7px}

@@ -7,7 +7,7 @@ import { addMaterial, currentPreview, listMaterials, materialScope, previewImage
 import { pageBinding } from './session-pages.mjs'
 
 const assets = new Map([['','text/html'],['styles.css','text/css'],['fonts/font.css','text/css'],
-  ['reviewdiff.js','text/javascript'],
+  ['reviewdiff.js','text/javascript'],['names.js','text/javascript'],
   ['fonts/public-sans.woff2','font/woff2'],['taskreview.js','text/javascript'],['app.js','text/javascript'],['bind.js','text/javascript'],
   ['materials.js','text/javascript'],['materials.css','text/css'],['workspace.js','text/javascript'],
   ['editor.js','text/javascript'],['chatmarks.js','text/javascript'],['images.js','text/javascript'],['tables.js','text/javascript'],

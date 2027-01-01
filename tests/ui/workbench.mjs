@@ -200,14 +200,16 @@ test('隐藏、换库或再次刷新时中止旧的素材列表请求，迟到�
   const original=materials.show(state)
   const refreshed=materials.show({...state,materialRevision:'changed'})
   const current=materials.show({...state,materialScope:'other'})
-  pending[3].resolve({items:[{name:'新素材',size:1}]})
+  pending[3].resolve({items:[{name:'新素材',relativePath:'较长的旧稿名称.assets/新素材',size:1}]})
   await current
   pending[0].reject(Error('旧请求失败'))
   pending[1].resolve({items:[]})
   pending[2].reject(Error('刷新已过期'))
   await Promise.all([hidden,original,refreshed])
   assert.deepEqual(pending.map(item=>item.signal?.aborted),[true,true,true,false])
-  assert.equal(panel.querySelector('.mat-name').textContent,'新素材')
+  assert.equal(panel.querySelector('.mat-name.scroll-name').textContent,'新素材')
+  assert.equal(panel.querySelector('.mat-size .scroll-name').textContent,'较长的旧稿名称.assets')
+  assert.equal(panel.querySelector('.mat-size').textContent,'较长的旧稿名称.assets · 1 B')
   assert.equal(panel.querySelector('.mat-error').textContent,'')
   assert(!panel.querySelector('.mat-refresh').disabled)
 })
@@ -5155,22 +5157,96 @@ test('评论保存失败时，短窗允许列表先滚动，重试操作保留�
   assert.equal(getComputedStyle(document.getElementById('commentList')).overflow,'auto')
 })
 
-test('任务和文档菜单允许长路径换行，顶栏保持单行', t => {
+test('任务与文档路径分段单行显示，只在鼠标连续停留于同一个溢出名称时滚动', async t => {
   styledWorkbench(t)
-  document.getElementById('folderList').innerHTML=
-    '<button><span class="folder-path"><span class="folder-parent">资料/第一组</span>/<span class="file-name">春季面试</span></span></button>'
-  document.getElementById('fileList').innerHTML='<button><span class="file-name">会议纪要第一期.md</span></button>'
-  const directory=document.getElementById('documentDirectory')
-  directory.className='folder-path'
-  directory.innerHTML='<span class="folder-parent">资料/第一组</span>/<span class="file-name">归档</span>'
-  const path=document.querySelector('#folderList .folder-path')
-  assert.equal(getComputedStyle(path).display,'block')
-  for (const element of [path,path.querySelector('.file-name'),directory,directory.querySelector('.file-name'),document.querySelector('#fileList .file-name')]) {
-    const label=getComputedStyle(element)
-    assert.equal(label.whiteSpace,'normal')
-    assert.equal(label.overflowWrap,'anywhere')
+  const {setupWorkspace}=await import('../../web/workspace.js')
+  const prefix='华东区域年度经营分析与预算调整方案_终审归档版_'
+  const documents=[prefix+'v17.md',prefix+'v18.markdown','读我.md'].map(name=>({name}))
+  const directory='资料/第一组'
+  const workspace=setupWorkspace({request:async()=>({directory,directoryKey:'dir',documents,bound:true})})
+  workspace.show({folder:'春季面试',folderParent:'项目',directory,name:documents[0].name,folderBound:true})
+  const q=selector=>document.querySelector(selector)
+  await q('#filesButton').onclick({detail:1})
+  const [a,b,short]=document.querySelectorAll('#fileList .file-name')
+  for (const parent of ['#folderName','#filename','#documentDirectory']) {
+    assert.equal(getComputedStyle(q(parent)).display,'flex')
+    assert.equal(q(parent).querySelectorAll('.scroll-name').length,2)
   }
-  for (const id of ['folderName','filename']) {
-    assert.equal(getComputedStyle(document.getElementById(id)).whiteSpace,'nowrap')
+  for (const node of [a,b,short,q('.folder-parent'),q('#filename .file-name')]) {
+    const style=getComputedStyle(node)
+    assert.equal(style.whiteSpace,'nowrap')
+    assert.equal(style.overflow,'hidden')
+    assert.equal(style.textOverflow,'ellipsis')
   }
+
+  // jsdom has no layout. Use the same widths as the 360 px browser sample.
+  for (const [node,width] of [[a,323],[b,365],[short,220]]) {
+    Object.defineProperties(node,{clientWidth:{value:220,writable:true},scrollWidth:{value:width}})
+  }
+  const media=new window.EventTarget()
+  window.matchMedia=()=>media
+  let resize, frame
+  window.ResizeObserver=class {
+    constructor(callback) { resize=callback }
+    observe() {}
+    disconnect() {}
+  }
+  t.mock.method(globalThis,'requestAnimationFrame',fn=>{ frame=fn; return 1 })
+  t.mock.method(globalThis,'cancelAnimationFrame',()=>{ frame=null })
+  t.mock.method(performance,'now',()=>0)
+  t.mock.timers.enable({apis:['setTimeout']})
+  const tick=ms=>t.mock.timers.tick(ms)
+  const pointer=(node,type='pointerover',pointerType='mouse')=>{
+    node.dispatchEvent(Object.assign(new MouseEvent(type,{bubbles:true}),{pointerType}))
+  }
+  await import('../../web/names.js')
+  pointer(a)
+  tick(450)
+  pointer(a,'pointerout')
+  tick(800)
+  assert(!frame)
+  pointer(short)
+  tick(800)
+  assert(!frame)
+  pointer(a)
+  tick(599)
+  assert(!frame)
+  tick(1)
+  frame(500)
+  assert.equal(a.scrollLeft,24)
+  assert.equal(getComputedStyle(a).textOverflow,'clip')
+  pointer(a,'pointerout')
+  pointer(b)
+  tick(599)
+  assert(!frame)
+  assert.deepEqual([a.scrollLeft,b.scrollLeft],[0,0])
+  tick(1)
+  frame(4000)
+  assert.equal(b.scrollLeft,145)
+  b.clientWidth=400
+  resize()
+  assert.equal(b.scrollLeft,0)
+  assert(!frame)
+  pointer(a)
+  tick(300)
+  a.clientWidth=400
+  resize()
+  tick(600)
+  assert(!frame)
+  a.clientWidth=220
+  pointer(a,'pointerover','touch')
+  tick(800)
+  assert(!frame)
+  pointer(a)
+  tick(600)
+  frame(3000)
+  assert.equal(a.scrollLeft,103)
+  a.textContent='新的名称.md'
+  await Promise.resolve()
+  assert.equal(a.scrollLeft,0)
+  media.matches=true
+  b.clientWidth=220
+  pointer(b)
+  tick(700)
+  assert(!frame)
 })

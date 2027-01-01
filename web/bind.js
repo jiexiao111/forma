@@ -63,7 +63,7 @@ export function setupBinding({request,submit,state}) {
     const name=[item.title,project,showPermission(button,item.kind)].filter(Boolean).join(' · ')
     if (item.boundTo) {
       const source=document.createElement('span')
-      source.className='bound-task'
+      source.className='bound-task scroll-name'
       source.textContent='已绑定「'+item.boundTo+'」'
       button.append(source)
       button.title=name+' · '+source.textContent

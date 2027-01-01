@@ -461,7 +461,10 @@ export function createChatMarks(parent, api, jump) {
           sides.replaceChildren()
           for (const choice of result.sides) {
             const button=document.createElement('button')
-            button.textContent=choice.title
+            const label=document.createElement('span')
+            label.className='scroll-name'
+            label.textContent=label.title=choice.title
+            button.append(label)
             button.onclick=()=>{ if (current===currentId) void deliver('side',choice.id) }
             sides.append(button)
           }
@@ -556,7 +559,7 @@ export function createChatMarks(parent, api, jump) {
       if (docId!==id) { clear(); docId=id }
       view=editor
       source.hidden=!sourceName
-      if (source.textContent!==(sourceName || '')) source.textContent=sourceName || ''
+      if (source.textContent!==(sourceName || '')) source.textContent=source.title=sourceName || ''
       if (current!==currentId) { current=currentId; sides.hidden=true; feedback=''; interruptedSend=null }
       if (data?.error && !dirty && !writing) { failure=data.error; blocked=true }
       if (dirty && !writing && !busy) reconcile(data)

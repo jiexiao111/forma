@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="./fonts/font.css">
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./materials.css">
+  <script type="module" src="./names.js"></script>
   <script type="module" src="./app.js"></script>
 </head>
 <body>
@@ -78,11 +79,11 @@
     </button>
     <template id="sessionLabel">
       <span class="session-heading">
-        <span class="session-name" dir="auto"></span>
+        <span class="session-name scroll-name" dir="auto"></span>
         <span class="session-current" aria-hidden="true" hidden>当前</span>
         <span class="session-archive" hidden></span>
       </span>
-      <small><svg class="mini" aria-hidden="true"><use href="#folderIcon"/></svg><span dir="auto"></span><span class="session-permission" hidden></span></small>
+      <small><svg class="mini" aria-hidden="true"><use href="#folderIcon"/></svg><span class="scroll-name" dir="auto"></span><span class="session-permission" hidden></span></small>
     </template>
     <template id="sessionOptions">
       <button class="session-more" aria-expanded="false"><svg aria-hidden="true"><use href="#moreIcon"/></svg></button>
@@ -236,7 +237,7 @@
         <span id="commentsStatus" role="status"></span>
         <button id="commentsClose" type="button" aria-label="关闭评论" title="关闭评论 (Esc)">×</button>
       </div>
-      <div id="commentSource" dir="auto" hidden></div>
+      <div id="commentSource" class="scroll-name" dir="auto" hidden></div>
       <section id="commentConflict" aria-labelledby="commentConflictTitle" hidden>
         <strong id="commentConflictTitle">其他窗口的新版</strong>
         <div id="commentOther" tabindex="0" role="region" aria-label="新版评论"></div>
@@ -362,7 +363,7 @@
         <summary>
           <svg class="tr-chevron" aria-hidden="true"><use href="#next"/></svg>
           <svg class="tr-icon" aria-hidden="true"><use/></svg>
-          <span class="tr-label"><span class="tr-name" translate="no"></span></span>
+          <span class="tr-label"><span class="tr-name scroll-name" translate="no"></span></span>
           <span class="tr-amount"></span>
         </summary>
       </details>
@@ -372,7 +373,7 @@
     <div class="row image-controls">
       <button id="closeFileViewer" type="button" title="返回正文 (Esc)" aria-keyshortcuts="Escape" autofocus><svg aria-hidden="true"><use href="#pageIcon"/></svg>返回正文</button>
       <button id="backFile" type="button" hidden><svg class="reverse" aria-hidden="true"><use href="#next"/></svg>返回上一级</button>
-      <span id="fileCaption" translate="no"></span>
+      <span id="fileCaption" class="scroll-name" translate="no"></span>
     </div>
     <div id="fileReader" translate="no"></div>
   </dialog>

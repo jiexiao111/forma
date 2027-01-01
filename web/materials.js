@@ -149,6 +149,7 @@ export function createMaterials(parent, request) {
       const actions = document.createElement('div')
       actions.className = 'mat-reference'
       const source = document.createElement('code')
+      source.className = 'scroll-name'
       source.translate = false
       currentPreview.updateReference = () => {
         source.textContent = source.title = referencePath(item)
@@ -168,7 +169,7 @@ export function createMaterials(parent, request) {
     button.className = 'mat-row'
     button.setAttribute('aria-expanded','false')
     button.innerHTML = `<span class="mat-icon">${paper}</span>
-      <span class="mat-info"><span class="mat-name" translate="no"></span><span class="mat-size"></span></span>
+      <span class="mat-info"><span class="mat-name scroll-name" translate="no"></span><span class="mat-size"></span></span>
       <span class="mat-used"></span>
       <svg class="mini" aria-hidden="true"><use href="#chevron"/></svg>`
     if (item.kind === 'image') {
@@ -184,7 +185,15 @@ export function createMaterials(parent, request) {
     button.title = item.relativePath || item.name
     button.querySelector('.mat-name').textContent = item.name
     const origin = item.relativePath?.split('/')[0]
-    button.querySelector('.mat-size').textContent = (active.shared && origin ? origin + ' · ' : '') + fileSize(item.size)
+    const size = button.querySelector('.mat-size')
+    if (active.shared && origin) {
+      const folderName = document.createElement('span')
+      folderName.className = 'scroll-name'
+      folderName.translate = false
+      folderName.textContent = origin
+      size.append(folderName,' · ')
+    }
+    size.append(fileSize(item.size))
     button.querySelector('.mat-used').textContent = item.used
       ? (active.shared ? number.format(item.referenceCount) + ' 篇引用' : '已引用')
       : (incomplete ? '未确认' : '未引用')
