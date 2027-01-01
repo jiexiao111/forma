@@ -12,6 +12,25 @@ const comments=review+'发送选文评论.md'
 const proposal='docs/product/AI 协作/协作改稿/提出修改.md'
 const ui='web/index.html'
 
+// parsePage already removes code, comments and link targets. Historical notes
+// and future plans neither establish nor contradict current product behavior.
+export function currentGuidance(pages) {
+  const docs=new Map()
+  for (const [file,page] of pages) {
+    if (!/^(?:(?:README|PRODUCT|DESIGN|ARCHITECTURE)\.md$|docs\/(?:guide|product|design|design-spec|architecture|engineering)\/)/.test(file)) continue
+    if (/^\*\*历史验收记录 · Forma /m.test(page.prose)) continue
+    let skip=0
+    const text=page.prose.split('\n').filter(line=>{
+      const depth=line.match(/^#+(?= )/)?.[0].length
+      if (depth && (!skip || depth<=skip))
+        skip=/^#+\s+(?:历史|早期实验|后续|未来|计划|暂缓|示例)/.test(line) ? depth : 0
+      return !skip
+    }).join('\n')
+    docs.set(file,text)
+  }
+  return docs
+}
+
 export function checkImplementation(pages,read,report,warnings) {
   let count=0
   const prose=file=>pages.get(file)?.prose ?? ''

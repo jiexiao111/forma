@@ -309,29 +309,64 @@ test('Files prefers the primary root over a secondary default and reuses the bin
   assert.equal(app.library.defaultProject.id,extra.id)
 })
 
-test('Files allows cancelling and retrying a primary tie without changing the default or permission mode',async t=>{
+test('Files uses the matching default to break a tie between primary roots without prompting',async t=>{
   const {app,doc,projects,created}=await sharedProjectFile(t)
-  const [extra,primary]=projects, other={...primary,id:randomUUID()}
-  projects.push(other)
-  const prompts=[]
-  app.chooseProject=async prompt=>{prompts.push(prompt);return prompts.length===1 ? undefined : other.id}
-  assert.deepEqual(await session(app,doc,'new'),{cancelled:true})
-  assert.equal(created.length,0)
-  assert.deepEqual((await session(app,doc)).fileSessions,[])
-  assert.equal(app.fileSelection.doc.id,doc.id)
-  assert.equal(readFileSync(doc.path,'utf8'),'原稿')
+  const preferred={...projects[1],id:randomUUID()}
+  projects.push(preferred)
+  await app.command({action:'setDefaultProject',projectId:preferred.id})
+  app.chooseProject=async()=>assert.fail('the default already identifies a primary root')
   await session(app,doc,'new')
-  assert.equal(prompts.length,2)
-  for (const prompt of prompts) {
-    assert.equal(prompt.docId,doc.id)
-    assert.equal(prompt.folder,primary.path)
-    assert.deepEqual(new Set(prompt.projects.map(p=>p.id)),new Set([primary.id,other.id]))
-  }
-  assert.equal(created.length,1)
-  assert.equal(created[0].project.id,other.id)
-  assert.equal(app.state(app.current).session.kind,'readonly')
-  assert.equal(app.library.defaultProject.id,extra.id)
+  assert.deepEqual(created.map(c=>c.project.id),[preferred.id])
 })
+
+for (const [choice,kind] of [['new','readonly'],['new-ordinary','ordinary']]) {
+  test('Files keeps comments through picker cancellation and only sends after an explicit request in '+kind,async t=>{
+    const {app,doc,projects,created}=await sharedProjectFile(t)
+    const [extra,primary]=projects, other={...primary,id:randomUUID()}
+    projects.push(other)
+    const prompts=[],sends=[]
+    app.chooseProject=async prompt=>{prompts.push(prompt);return prompts.length===1 ? undefined : other.id}
+    app.bridge.activeThreadIds=async ids=>new Set(ids)
+    app.bridge.commentClient=async()=>({async call(method,params) {
+      assert.equal(method,'thread/queue/add')
+      sends.push(params)
+      return {queuedSubmission:{id:randomUUID(),clientUserMessageId:params.clientUserMessageId}}
+    }})
+    const documentId=doc.id, key=app.addresses.keyFor('file:'+documentId), local=app.resolveView(key,true)
+    const items=[{id:'note',from:0,to:2,source:'原稿',text:'原稿',note:'请改成初稿'}]
+    const saved=await app.pageRequest(local,key,'commentsave',{documentId,revision:0,items})
+    assert.deepEqual(saved.items,items)
+
+    assert.deepEqual(await session(app,doc,choice),{cancelled:true})
+    assert.equal(created.length,0)
+    assert.deepEqual((await session(app,doc)).fileSessions,[])
+    assert.equal(app.fileSelection.doc.id,doc.id)
+    assert.equal(readFileSync(doc.path,'utf8'),'原稿')
+    assert.deepEqual(await app.pageRequest(local,key,'commentread',{documentId}),saved)
+    await session(app,doc,choice)
+    assert.equal(prompts.length,2)
+    for (const prompt of prompts) {
+      assert.equal(prompt.docId,doc.id)
+      assert.equal(prompt.folder,primary.path)
+      assert.deepEqual(new Set(prompt.projects.map(p=>p.id)),new Set([primary.id,other.id]))
+    }
+    assert.equal(created.length,1)
+    assert.equal(created[0].project.id,other.id)
+    const view=app.current, currentId=view.task.data.current, page=view.keyFor(currentId)
+    assert.equal(app.state(view).session.kind,kind)
+    assert.equal(app.library.defaultProject.id,extra.id)
+    assert.deepEqual(await app.pageRequest(view,page,'commentread',{documentId}),saved)
+    assert.equal(sends.length,0)
+
+    const request={documentId,currentId,revision:saved.revision,target:'main'}
+    assert.deepEqual((await app.pageRequest(view,page,'commentsend',request)).items,[])
+    assert.equal(sends.length,1)
+    assert.equal(sends[0].threadId,currentId)
+    assert(sends[0].input[0].text.includes('提纲.md'))
+    assert(sends[0].input[0].text.includes(items[0].note))
+    assert.equal(readFileSync(doc.path,'utf8'),'原稿')
+  })
+}
 
 test('Files refuses a project removed while the picker is open without silently choosing the remaining project',async t=>{
   const {app,doc,projects,created}=await sharedProjectFile(t)

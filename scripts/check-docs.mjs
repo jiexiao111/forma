@@ -6,7 +6,8 @@ import {spawnSync, execFileSync} from 'node:child_process'
 import {Script} from 'node:vm'
 import {markdownLanguage} from '../web/vendor.js'
 import {inlineTarget} from '../web/images.js'
-import {checkImplementation} from './check-doc-implementation.mjs'
+import {checkImplementation,currentGuidance} from './check-doc-implementation.mjs'
+import {checkProjectChoice} from './check-doc-projects.mjs'
 import {checkReadonlyDelivery} from './check-doc-readonly.mjs'
 import {reportImpact} from './inspect.mjs'
 import {projectFacts} from './doc-facts.mjs'
@@ -339,7 +340,9 @@ export function checkDocs(root=project,gitRoot=root) {
   checkDiagrams(read,report)
   const facts=new Map(['mac/Info.plist','service/materials.mjs','service/library.mjs'].map(path=>[path,read(path)]))
   try { projectFacts(facts) } catch (error) { report('scripts/doc-facts.mjs',error.message) }
-  const checks=checkImplementation(pages,read,report,warnings)+checkReadonlyDelivery(pages,read,report)
+  const guidance=currentGuidance(pages)
+  const checks=checkImplementation(pages,read,report,warnings)
+    +checkReadonlyDelivery(guidance,read,report)+checkProjectChoice(guidance,read,report)
   for (const path of scripts) {
     const input=read(path)
     if (!input) continue

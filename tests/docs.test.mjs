@@ -24,6 +24,49 @@ function fixture(t) {
   return root
 }
 
+test('工程选择核对优先级、一次性与取消后果，历史材料不能充当现行规则',t=>{
+  const root=fixture(t)
+  const sessions='docs/product/AI 协作/会话管理/'
+  const engineering=join(root,'docs/engineering/Codex 协作/工作目录核验.md')
+  const old='若最近匹配的目录属于多个工程，只有默认工程在其中时才优先选它，否则提示用户指定。'
+  appendFileSync(engineering,'\n<!-- '+old+' -->\n\n## 历史规则\n\n'+old+'\n')
+  assert.deepEqual(checkDocs(root).errors,[])
+  appendFileSync(engineering,'\n## 当前规则\n\n'+old+'\n')
+  const changes=[
+    [sessions+'首次关联.md','先保留以它为主目录的工程','先选附加目录','同层主目录'],
+    [sessions+'首次关联.md','默认工程在候选中才优先','总是选默认工程','剩余候选'],
+    [sessions+'切换与解绑.md','优先沿用当前工程','按目录匹配','工作台手动新建'],
+    [sessions+'切换与解绑.md','「所有文件」新建按','所有入口都按','所有文件按目录'],
+    [sessions+'默认模式.md','取消就不会新建','取消也会新建','中止自动新建'],
+    [sessions+'会话关联.md','不修改默认工程','修改默认工程','默认设置和权限'],
+    [sessions+'归档与恢复.md','仍保留归档状态','自动撤销归档','已完成的归档'],
+    ['docs/guide/开始写作/打开文档.md','不新建会话','仍新建会话','取消不新建'],
+    ['docs/guide/管理任务与文件/切换任务与文档.md','不会在目标文件夹新建空稿','新建空稿','取消改绑'],
+  ]
+  for (const [file,before,after] of changes) {
+    const path=join(root,file),doc=readFileSync(path,'utf8')
+    assert(doc.includes(before),file+' '+before)
+    writeFileSync(path,doc.replace(before,after)+'\n<!-- '+before+' -->\n')
+  }
+  const errors=checkDocs(root).errors
+  for (const [file,,,label] of changes)
+    assert(errors.some(e=>e.includes(file) && e.includes(label)),errors.join('\n'))
+  assert(errors.some(e=>e.includes('工作目录核验.md') && e.includes('过时的默认工程')))
+})
+
+test('工程选择反查原生菜单和服务，其他窗口的取消和已注释的处理不能替代',t=>{
+  const root=fixture(t)
+  const ui=join(root,'mac/Forma.swift'),service=join(root,'service/project-choice.mjs')
+  const original=readFileSync(ui,'utf8')
+  const cancel='menu.addItem(withTitle: "取消", action: #selector(select(_:))'
+  writeFileSync(ui,original.replace(cancel,cancel.replace('取消','返回')).replace('（仅本次）','')+'\n'+cancel+'\n')
+  writeFileSync(service,readFileSync(service,'utf8').replace('row=>row.primary','row=>!row.primary')
+    .replace('if (!selected) throw new ProjectCancelled()','// if (!selected) throw new ProjectCancelled()'))
+  const errors=checkDocs(root).errors
+  for (const label of ['当前场景未找到「取消」','临时选择提示','主目录筛选','取消选择处理'])
+    assert(errors.some(e=>e.includes(label)),errors.join('\n'))
+})
+
 test('选区排版双向核对，删除、改名和新增必须同步产品说明', t=>{
   const root=fixture(t)
   const ui=join(root,'web/index.html')
