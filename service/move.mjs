@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { Failure } from './library.mjs'
+import { Failure } from './failure.mjs'
 import { folderChoice } from './recent-folders.mjs'
 import { canRenameFolder, documentTarget, relocate, renameTarget } from './rename.mjs'
 

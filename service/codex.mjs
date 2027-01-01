@@ -9,7 +9,7 @@ import { desktopProjects } from './desktop-projects.mjs'
 import { checkDesktopReadOnly } from './desktop-readonly.mjs'
 import { moveThread } from './move-thread.mjs'
 import { projectInstructions } from './review.mjs'
-import { Failure } from './library.mjs'
+import { Failure } from './failure.mjs'
 
 const source = 'forma-doc'
 const policy = { sandbox: 'read-only', approvalPolicy: 'never' }

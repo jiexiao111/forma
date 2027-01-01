@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import {homedir} from 'node:os'
-import {atomicWrite,Failure} from './library.mjs'
+import {Failure} from './failure.mjs'
 import {containsDirectory} from './task-directories.mjs'
 
 const stat=file=>fs.lstatSync(file,{throwIfNoEntry:false})
@@ -159,7 +159,11 @@ export function relocate(app,view,{source,folder,dev,ino,ctimeNs},target) {
   }
   try {
     if (moving && !folder) transferDocument(view,source,target,patches,staged,switches)
-    const next=library.index.map(record=>patches.has(record) ? {...record,...patches.get(record)} : record).concat(staged)
+  } catch (error) {
+    library.discardStaged(staged)
+    throw error
+  }
+  library.commitFileOperation({file:source,target,dev,ino},patches,staged,()=>{
     // Reading an adjacent document can take time. Recheck the source just
     // before committing, even when it has been replaced at the same path.
     const latest=fs.lstatSync(source,{bigint:true,throwIfNoEntry:false})
@@ -167,23 +171,13 @@ export function relocate(app,view,{source,folder,dev,ino,ctimeNs},target) {
         fs.realpathSync.native(source)!==source) {
       throw new Failure('文件或任务已变化，请重新打开列表后再试。',409)
     }
-    move(source,target,folder)
-    try { if (patches.size) atomicWrite(library.indexPath,JSON.stringify(next)) }
-    catch(e) {
-      try { move(target,source,folder) }
-      catch { throw new Failure('文件位置已改变，但关联未能保存。请在访达中确认文件位置。',500) }
-      throw e
+    try { move(source,target,folder) }
+    catch (error) {
+      if (error.code==='EXDEV') throw new Failure('请在同一磁盘中选择目标文件夹，原位置已保留。')
+      throw error
     }
-  } catch (error) {
-    library.discardStaged(staged)
-    if (error.code==='EXDEV') throw new Failure('请在同一磁盘中选择目标文件夹，原位置已保留。')
-    throw error
-  }
-  library.index.push(...staged)
+  },()=>move(target,source,folder))
   for (const [record,patch] of patches) {
-    Object.assign(record,patch)
-    const opened=library.opened.get(record.id)
-    if (opened) Object.assign(opened,patch)
     if (patch.workspace) {
       const other=app.views.get(record.id)
       if (other) {

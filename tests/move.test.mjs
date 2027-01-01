@@ -1,3 +1,4 @@
+import {syncBuiltinESMExports} from 'node:module'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -473,4 +474,76 @@ test('a failed directory refresh keeps the saved binding and stops the reader',a
   assert.deepEqual(task.data.sessions[0].project,project)
   assert.equal(read(file),before)
   assert(!restored.watching.has(id))
+})
+
+for (const scenario of ['original','replacement','newer index','parent replaced','permission denied','continue editing']) test('restart after interrupted move with '+scenario,async t=>{
+  const {app,open,moveDoc,decide,restart}=setup(t)
+  const from=await open(), to=await open(), doc=from.workspace.select('转交.md',true)
+  const source=doc.path, target=join(to.workspace.folder,doc.name)
+  const thread=from.task.data.current, receiver=to.task.data.current
+  doc.suggest(doc.synced,[{before:'',after:'保留建议'}])
+  const prompt=await moveDoc(from)
+  const rename=fs.renameSync
+  // Lose both the index commit and the attempt to roll back on disk.
+  const hook=t.mock.method(fs,'renameSync',(a,b)=>{
+    if (b===app.library.indexPath || b===source) throw new Error('interrupted')
+    rename(a,b)
+  })
+  syncBuiltinESMExports()
+  try { await assert.rejects(decide(prompt,to.workspace.folder),/关联未能保存/) }
+  finally {
+    hook.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert(exists(target))
+  assert(!exists(source))
+  if (scenario==='replacement') {
+    fs.renameSync(target,target+'.old')
+    fs.writeFileSync(target,'无关文档')
+  }
+  if (scenario==='newer index') fs.appendFileSync(app.library.indexPath,'\n')
+  if (scenario==='parent replaced') {
+    fs.renameSync(to.workspace.folder,to.workspace.folder+'.old')
+    fs.writeFileSync(to.workspace.folder,'普通文件')
+  }
+  if (scenario==='continue editing') {
+    const before=read(app.library.indexPath)
+    assert.throws(()=>app.library.open({docId:to.doc.id}),/重启/)
+    const metadata=read(to.task.metadata)
+    assert.throws(()=>app.library.bindSession(to.task,{id:randomUUID(),kind:'ordinary'}),/重启/)
+    assert.throws(()=>app.library.select(to.task,to.task.workspace),/重启/)
+    assert.throws(()=>to.task.attach(randomUUID()),/重启/)
+    assert.equal(read(to.task.metadata),metadata)
+    let starts=0
+    app.bridge.ordinaryProject=async()=>undefined
+    app.bridge.create=async()=>{ starts++; return randomUUID() }
+    await assert.rejects(app.request(to,'session',{action:'new',kind:'readonly',documentId:to.doc.id}),/重启/)
+    assert.equal(starts,0)
+    assert.equal(to.task.data.current,receiver)
+    assert.equal(read(app.library.indexPath),before)
+  }
+  const stat=fs.lstatSync
+  const denied=t.mock.method(fs,'lstatSync',(file,...rest)=>{
+    if (scenario==='permission denied' && file===target) throw Object.assign(new Error('denied'),{code:'EACCES'})
+    return stat(file,...rest)
+  })
+  syncBuiltinESMExports()
+  let next
+  try { next=await restart() }
+  finally {
+    denied.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert(!exists(next.library.fileOperationPath))
+  if (!['original','continue editing'].includes(scenario)) {
+    assert.equal(next.library.index.find(r=>r.id===doc.id).path,source)
+    assert((await open()).doc.path)
+    return
+  }
+  assert.equal(next.library.index.find(r=>r.id===doc.id).path,target)
+  const original=await open(thread), destination=await open(receiver)
+  assert.notEqual(original.doc.id,doc.id)
+  assert(!original.task.workspace.members.includes(doc.id))
+  assert(destination.task.workspace.members.includes(doc.id))
+  assert.equal(destination.workspace.select(doc.name).data.pending.length,1)
 })

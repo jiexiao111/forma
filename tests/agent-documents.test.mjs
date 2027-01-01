@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
   symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -789,6 +789,36 @@ test('overlapping alternatives stay pending while a disjoint selection can proce
   await assert.rejects(apply('stale'))
   assert.deepEqual(await apply(scope),{processed:1,skipped:2,failed:[]})
   assert.equal(readFileSync(join(folder,name),'utf8'),'甲乙新')
+})
+
+for (const order of [
+  ['甲乙','乙丙','丙丁'], ['丙丁','乙丙','甲乙'],
+  ['乙丙','甲乙','丙丁'], ['甲乙','丙丁','乙丙']
+]) test('batch review skips both ends and retries only the failed document: '+order.join(' → '),async t=>{
+  const {app,folder,request}=await setup(t)
+  const {scope}=await request('documents')
+  const documentId=app.current.doc.id
+  const name='链.md', file=join(folder,name), blocked=join(folder,'只读.md')
+  writeFileSync(file,'甲乙丙丁戊己')
+  const {version}=await request('read',{scope,name})
+  for (const before of [...order,'己']) {
+    await request('batch',{scope,documents:[{name,version,edits:[{before,after:'新'}]}]})
+  }
+  await request('batch',{scope,documents:[create('只读.md')]})
+  const review=async()=> (await app.request(app.current,'taskreview',{documentId})).documents
+  const apply=docs=>app.request(app.current,'taskdecide',{scope,documentId,decision:'accept',
+    selection:docs.map(({name,id,version,items})=>({name,id,version,ids:items.map(s=>s.id)}))})
+  const docs=await review()
+  const chain=docs.find(d=>d.name===name).items
+  chmodSync(blocked,0o444)
+  try {
+    assert.deepEqual(await apply(docs),{processed:1,skipped:3,failed:['只读.md']})
+  } finally { chmodSync(blocked,0o600) }
+  assert.equal(readFileSync(file,'utf8'),'甲乙丙丁戊新')
+  const pending=await review()
+  assert.deepEqual(pending.find(d=>d.name===name).items.map(s=>s.id),chain.slice(0,3).map(s=>s.id))
+  assert.deepEqual(await apply(pending.filter(d=>d.name==='只读.md')),{processed:1,skipped:0,failed:[]})
+  assert.equal(readFileSync(blocked,'utf8'),create('只读.md').text)
 })
 
 async function conflictFixture(t) {

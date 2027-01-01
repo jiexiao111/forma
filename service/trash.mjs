@@ -3,7 +3,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { atomicWrite, Failure } from './library.mjs'
+import { Failure } from './failure.mjs'
 import { canRenameFolder, documentTarget } from './rename.mjs'
 import { folderChoice } from './recent-folders.mjs'
 
@@ -102,23 +102,10 @@ export function resolveTrash(app,decision) {
       }
       if (patch.workspace || removed.has(item.id)) patches.set(item,patch)
     }
-    const index=library.index.map(r=>patches.has(r) ? {...r,...patches.get(r)} : r).concat(staged)
-    // Commit metadata first so a failing index cannot cause a disk move.
-    atomicWrite(library.indexPath,JSON.stringify(index))
-    try { app.trash(current) }
-    catch (error) {
-      atomicWrite(library.indexPath,JSON.stringify(library.index))
-      throw error
-    }
   } catch (error) {
     library.discardStaged(staged)
     throw error
   }
-  library.index.push(...staged)
-  for (const [item,patch] of patches) {
-    Object.assign(item,patch)
-    const doc=library.opened.get(item.id)
-    if (doc) Object.assign(doc,patch)
-  }
+  library.commitFileOperation(current,patches,staged,()=>app.trash(current))
   for (const [id,next] of switches) app.views.get(id)?.workspace.afterRemoval(next)
 }

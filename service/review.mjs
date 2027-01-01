@@ -137,15 +137,36 @@ export function merge(text, chosen, confirmConflict) {
 // compare only offsets from the same base, never unrelated missing ranges.
 export function reviewItems(pending,sources,text) {
   const items=pending.map(c=>locate(c,sources.get(c.key),text))
-  const winners=[]
-  const ordered=pending.map((c,i)=>({c,s:items[i],i})).sort((a,b)=>
+  const entries=pending.map((c,i)=>({c,s:items[i],i}))
+  // Missing targets can connect disjoint current ranges through base offsets.
+  if (items.some(s=>s.start<0)) resolveAlternatives(entries)
+  else {
+    entries.sort((a,b)=>a.s.start-b.s.start)
+    for (let i=0;i<entries.length;) {
+      const {start}=entries[i].s
+      let end=entries[i].s.end,j=i+1
+      while (j<entries.length && (entries[j].s.start===start || entries[j].s.start<end)) {
+        end=Math.max(end,entries[j++].s.end)
+      }
+      if (j>i+1) resolveAlternatives(entries.slice(i,j))
+      i=j
+    }
+  }
+  return items
+}
+
+function resolveAlternatives(entries) {
+  const winners=[],alternatives=[]
+  const ordered=entries.sort((a,b)=>
     (b.c.submittedAt||0)-(a.c.submittedAt||0) || b.i-a.i)
-  for (const entry of ordered) {
-    const {c,s}=entry
-    const winner=winners.find(({c:other,s:t})=>s.start>=0 && t.start>=0
+  const overlaps=({c,s},{c:other,s:t})=>s.start>=0 && t.start>=0
       ? overlap(s.start,s.end-s.start,t.start,t.end-t.start)
-      : c.key===other.key && overlap(c.offset,c.before.length,other.offset,other.before.length))
+      : c.key===other.key && overlap(c.offset,c.before.length,other.offset,other.before.length)
+  for (const entry of ordered) {
+    const {s}=entry
+    const winner=winners.find(other=>overlaps(entry,other))
     if (!winner) { winners.push(entry); continue }
+    alternatives.push(entry)
     const latest=winner.s
     for (const item of [s,latest]) {
       item.textConflict??=item.conflict
@@ -154,7 +175,14 @@ export function reviewItems(pending,sources,text) {
     }
     ;(latest.olderIds??=[]).push(s.id)
   }
-  return items
+  // A wider alternative can touch two independent winners. Block bulk
+  // acceptance of both without letting "keep latest" discard either one.
+  for (const entry of winners) {
+    if (!entry.s.conflict && alternatives.some(other=>overlaps(entry,other))) {
+      entry.s.textConflict=false
+      entry.s.conflict=true
+    }
+  }
 }
 
 // Keep the newest suggestion only when every affected group is complete.

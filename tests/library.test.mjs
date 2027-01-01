@@ -4,7 +4,7 @@ import * as fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { Library } from '../service/library.mjs'
-import { revision, decode } from '../service/review.mjs'
+import { revision, decode, reviewItems } from '../service/review.mjs'
 
 const start = '# 试稿\n\n请你把这个文件打开看一下。\n\n第三段保留。\n'
 const initial = start.split('\n\n')[1]
@@ -174,4 +174,37 @@ test('missing files, binary files and redirected paths are not overwritten',t=>{
   assert.throws(()=>lib.open({path:other.path}))
   assert.throws(()=>lib.open({path:doc.cwd+'/current.md'}))
   assert.throws(()=>lib.open({path:doc.cwd+'/file.txt'}))
+})
+
+test('review preserves arrival order and independent winners across adjacent ranges',()=>{
+  const text='甲乙丙丁戊己庚辛'
+  const pending=[[4,6],[0,4],[2,4],[6,6],[0,2],[6,7],[7,8]].map(([offset,end],i)=>({
+    id:String(i),key:'base',offset,before:text.slice(offset,end),after:'新'
+  }))
+  const items=reviewItems(pending,new Map([['base',text]]),text)
+  assert.deepEqual(items.map(s=>s.id),pending.map(c=>c.id))
+  assert.deepEqual(items.map(s=>s.conflict),[false,true,true,true,true,true,false])
+  assert.deepEqual(items[4].olderIds,['1'])
+  assert.deepEqual(items[5].olderIds,['3'])
+  assert.equal(items[2].latestId,undefined)
+})
+
+test('a pending insertion overlaps the start and interior but not the end of a replacement',()=>{
+  const text='甲乙丙丁'
+  const sources=new Map([['base',text]])
+  const replacement={id:'replace',key:'base',offset:1,before:'乙丙',after:'新'}
+  const missing={id:'gone',key:'expired',offset:1,before:'乙',after:'旧'}
+  for (const offset of [1,2,3]) {
+    const insert={id:'insert',key:'base',offset,before:'',after:'追加'}
+    for (const pair of [[insert,replacement],[replacement,insert]]) {
+      for (const pending of [pair,[...pair,missing]]) {
+        const [older,newer]=reviewItems(pending,sources,text)
+        const conflict=offset!==3
+        assert.equal(older.conflict,conflict)
+        assert.equal(newer.conflict,conflict)
+        assert.equal(older.latestId,conflict ? newer.id : undefined)
+        assert.deepEqual(newer.olderIds,conflict ? [older.id] : undefined)
+      }
+    }
+  }
 })

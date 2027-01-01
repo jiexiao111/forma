@@ -1,4 +1,4 @@
-import { Failure } from './library.mjs'
+import { Failure } from './failure.mjs'
 import { savePageProject, desktopNote, isTransientConnectionError, verifyHistory } from './session-binding.mjs'
 import { commentRequest } from './comments.mjs'
 import { detectSidebar } from './sidebar-session.mjs'
@@ -21,11 +21,6 @@ export function pageBinding(app,view,key) {
   // Shared addresses from earlier releases cannot identify their host chat.
   if (task.data.sessions.length>1) return {threadId:null,needsSelection:true}
   return {threadId:task.data.current ?? null}
-}
-
-export function pageConnection(view,id) {
-  if (id===view.task.data.current) return view.session
-  return view.connections.get(id) ?? {status:'offline',busy:false}
 }
 
 // Recovery is owned by the failed connection. Replacing that connection
@@ -57,7 +52,7 @@ async function checkPage(app,view,key,id) {
       const result=await app.bridge.preferredThread?.([id])
       if (!valid()) return
       if (result?.allArchived) {
-        view.connections.set(id,{status:'archived',busy:false})
+        view.setConnection(id,{status:'archived',busy:false})
         return
       }
     }
@@ -67,7 +62,7 @@ async function checkPage(app,view,key,id) {
     if (valid()) {
       const status=error.code==='DELETED' ? {status:'deleted',busy:false,message:'原会话已删除。'}
         : {status:'offline',busy:false,message:'暂时无法核对这条会话，请重新连接。'}
-      view.connections.set(id,restoreFailure(status,previous,binding,error))
+      view.setConnection(id,restoreFailure(status,previous,binding,error))
     }
     return
   }
@@ -81,7 +76,7 @@ async function checkPage(app,view,key,id) {
   if (binding.kind!=='ordinary') {
     view.watching.set(id,{next:0,reading:false,until:Date.now()+90000,message})
   }
-  view.connections.set(id,{status:'connected',busy:false,message})
+  view.setConnection(id,{status:'connected',busy:false,message})
 }
 
 export async function readPage(app,view,key,visible) {
@@ -91,7 +86,7 @@ export async function readPage(app,view,key,visible) {
   // Let the existing visible page poll drive recovery. No timers, 'open'
   // or user-initiated 'reconnect' operations may select a different chat.
   const current=id===view.task.data.current
-  const retry=visible && id && !view.connecting && retries.get(pageConnection(view,id))
+  const retry=visible && id && !view.connecting && retries.get(view.connectionFor(id))
   const due=retry && Date.now()>=retry.at && retry.binding.id===id &&
     view.task.data.sessions.includes(retry.binding)
   if (current && due) void app.connect(view,'resume',{page:id})
@@ -120,7 +115,7 @@ function checkTarget(view,page,op,body) {
         (body.target ?? 'current')!==(current ? 'current' : 'history') ||
         !view.task.data.sessions.some(s=>s.id===body.threadId)) throw stale()
     if (op==='sessionarchive' && body.archived) {
-      const target=pageConnection(view,body.threadId)
+      const target=view.connectionFor(body.threadId)
       if (target.busy) throw new Failure('会话正在处理请求，请在完成后归档。',409)
       if (target.status==='archived') throw stale()
     }

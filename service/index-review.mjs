@@ -76,23 +76,6 @@ export function planIndex(w,plan) {
   if (bytes>2*1024*1024) throw new Failure('请核对 SPEC 的送审资料总大小。')
 }
 
-// Receipts share the document's atomic pending-record write. Never count a
-// rejected, regenerated or externally changed edit as a reviewed decision.
-export function indexProgress(parts=[],pending,accepted,previous,current) {
-  const groups=new Set(accepted.map(s=>s.spec.group))
-  const receipts=parts.map(p=>p.version===previous && groups.has(p.group) ? {...p,version:current} : p)
-  const fresh=s=>s.indexTarget && !s.spec.stale && (s.reviewedVersion ?? s.key)===previous
-  for (const s of accepted) {
-    if (!fresh(s)) continue
-    const {group,decision,count,index}=s.spec
-    receipts.push({group,decision,count,entry:index,contribution:s.spec.contribution,scope:s.specScope,id:s.id,
-      ...s.indexTarget,version:current,at:Date.now()})
-  }
-  // Applying another reviewed edit from the same batch is a known change.
-  const remaining=pending.map(s=>fresh(s) && groups.has(s.spec.group) ? {...s,reviewedVersion:current} : s)
-  return {decisionParts:receipts,pending:remaining}
-}
-
 const warning='正文已接受，关键决策索引未同步。请核对原文、索引表、待审改动和写入权限，修复后下次接受时重试。'
 const workWarning='技术贡献索引未同步。请核对表格、待审改动和写入权限，修复后下次接受时重试。'
 const expiredWarning='部分关键决策或技术贡献的原文、验证依据或索引条目已变化，未收录这些内容，请重新复核送审。'

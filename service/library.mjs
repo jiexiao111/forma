@@ -6,16 +6,13 @@ import { randomUUID, createHash } from 'node:crypto'
 import { revision, snapshot, instructions, decode, proposals, reviewItems, latestSuggestionIds,
   merge, ownEdits, continueEdit, queueEdits } from './review.mjs'
 import { containsDirectory } from './task-directories.mjs'
-import {rememberOrigins} from './spec.mjs'
-import {indexProgress} from './index-review.mjs'
+import {rememberOrigins,indexProgress} from './spec.mjs'
+import {Failure} from './failure.mjs'
+export {Failure}
 
 export const MAX_BYTES = 8 * 1024 * 1024
 const markdown=/\.(md|markdown)$/i
 const taskName=name=>name && !name.startsWith('.') && !/(^|\.)assets$/i.test(name) && !/[\\/:\x00-\x1f\x7f]/.test(name)
-export class Failure extends Error {
-  constructor(message, status = 400) { super(message); this.status = status }
-}
-
 // Older indexes store only the first ordinary chat. Keep it readable as
 // well as the complete list when the task has more than one ordinary chat.
 export function isOrdinary(item,threadId) {
@@ -109,6 +106,8 @@ export class Library {
         fs.mkdirSync(dir,{recursive:true,mode:0o700})
       }
     }
+    this.fileOperationPath = path.join(this.home,'pending-file-operation.json')
+    if (initialize) this.#recoverFileOperation()
     this.index = readJson(this.indexPath,[])
     // An existing draft stays a draft when a different project is selected.
     // Only remember roots where a document was actually opened.
@@ -182,6 +181,109 @@ export class Library {
       if (create) throw new Failure('无法打开草稿箱，请检查工程目录和「草稿箱」文件夹，或重新选择默认会话工程。')
     }
   }
+  #writeIndex(index) {
+    this.requireCurrentIndex()
+    atomicWrite(this.indexPath,JSON.stringify(index))
+  }
+
+  // The native Trash cannot be undone here. A reversible move commits
+  // the index last. Only this transaction and startup recovery can write
+  // the index while the journal is pending.
+  commitFileOperation(source,patches,staged,apply,undo) {
+    let journaled=false, interrupted=false
+    try {
+      this.requireCurrentIndex()
+      if (undo && !patches.size) return apply()
+      const next=this.index.map(r=>patches.has(r) ? {...r,...patches.get(r)} : r).concat(staged)
+      const updated=JSON.stringify(next)
+      if (undo) {
+        this.#stageFileOperation(source,fs.readFileSync(this.indexPath),next)
+        journaled=true
+        apply()
+        try { atomicWrite(this.indexPath,updated) }
+        catch (error) {
+          try { undo() }
+          catch {
+            interrupted=true // Recovery still needs the staged records.
+            throw new Failure('文件位置已改变，但关联未能保存。请重启 Forma 并在访达中确认文件位置。',500)
+          }
+          throw error
+        }
+      } else {
+        this.#stageFileOperation(source,updated,this.index)
+        journaled=true
+        atomicWrite(this.indexPath,updated)
+        try { apply() }
+        catch (error) {
+          interrupted=true
+          atomicWrite(this.indexPath,JSON.stringify(this.index))
+          interrupted=false
+          throw error
+        }
+      }
+    } catch (error) {
+      if (!interrupted || !undo) this.discardStaged(staged)
+      throw error
+    } finally {
+      if (journaled && !interrupted) this.#finishFileOperation()
+    }
+    this.index.push(...staged)
+    for (const [record,patch] of patches) {
+      Object.assign(record,patch)
+      const opened=this.opened.get(record.id)
+      if (opened) Object.assign(opened,patch)
+    }
+  }
+
+  // Moves change disk first, Trash changes the index first. Persist the
+  // index needed if the process stops between those two commits. Recovery
+  // never moves files and never overrides a later index or replacement file.
+  #stageFileOperation({file,dev,ino,target=file},expected,recovery) {
+    if (fs.existsSync(this.fileOperationPath)) throw new Failure('上次文件操作未完成，请重启 Forma。',409)
+    const entry=fs.lstatSync(file,{bigint:true})
+    if (entry.dev!==dev || entry.ino!==ino || fs.realpathSync.native(file)!==file) {
+      throw new Failure('文件位置已变化，请重新选择。',409)
+    }
+    const identity=[dev,ino,entry.birthtimeNs].join('/')
+    atomicWrite(this.fileOperationPath,JSON.stringify({identity,file:target,
+      expected:diskVersion(expected),recovery}))
+    this.fileOperationPending=true
+  }
+
+  // A failed rollback leaves the live index stale until service restart.
+  // Do not let an unrelated open or selection invalidate the recovery plan.
+  requireCurrentIndex() {
+    if (this.fileOperationPending) throw new Failure('上次文件操作未完成，请重启 Forma。',409)
+  }
+
+  #finishFileOperation() {
+    this.fileOperationPending=false
+    // A leftover completed operation is harmless on restart.
+    try { fs.unlinkSync(this.fileOperationPath) } catch {}
+  }
+
+  #recoverFileOperation() {
+    const pending=readJson(this.fileOperationPath,null)
+    if (!pending) return
+    const {file,identity,expected,recovery}=pending
+    if (diskVersion(fs.readFileSync(this.indexPath))===expected) {
+      let verified=false
+      try {
+        const entry=fs.lstatSync(file,{bigint:true})
+        verified=[entry.dev,entry.ino,entry.birthtimeNs].join('/')===identity &&
+          (entry.isDirectory() || (entry.isFile() && entry.nlink===1n)) &&
+          fs.realpathSync.native(file)===file
+      } catch {
+        // The destination may be offline, inaccessible or no longer a directory.
+        // Keep the existing index available to unrelated tasks.
+      }
+      if (verified && Array.isArray(recovery)) {
+        atomicWrite(this.indexPath,JSON.stringify(recovery))
+      }
+    }
+    this.#finishFileOperation()
+  }
+
   // The document index also changes when a tab reloads. Only explicit opens
   // determine which bound task (and its current chat) the menu should use.
   folderOwners() {
@@ -314,6 +416,7 @@ export class Library {
   createDraftFile(requestedName) {
     // Reserve the directory first. Even an empty previous task must never
     // receive a new session, suggestions or material library by accident.
+    this.requireCurrentIndex()
     const root=this.draftDirectory(true)
     const used=new Set()
     for (const item of this.index) {
@@ -387,11 +490,12 @@ export class Library {
   // Reopening it must neither move that session back nor duplicate the file.
   independentTask(doc,{folderBound=false}={}) {
     const folder=path.dirname(doc.path)
+    this.requireCurrentIndex()
     const task={id:randomUUID(),threadIds:[],workspace:{
       folder,activeId:doc.id,members:[doc.id],single:!folderBound && !this.isDraftRoot(folder) && !this.isDraftTask(folder)
     }}
     const updated=[task,...this.index]
-    atomicWrite(this.indexPath,JSON.stringify(updated))
+    this.#writeIndex(updated)
     this.index=updated
     return this.record(task)
   }
@@ -404,9 +508,19 @@ export class Library {
   }
   record(doc) {
     if (this.opened.has(doc.id)) return this.opened.get(doc.id)
-    const opened=new Document(this.home,doc,ids=>{
-      doc.threadIds=ids
-      if (this.index.includes(doc)) atomicWrite(this.indexPath,JSON.stringify(this.index))
+    const opened=new Document(this.home,doc,session=>{
+      // A new ordinary draft has no index entry until open publishes it.
+      if (!this.index.includes(doc)) {
+        this.requireCurrentIndex()
+        const previous=opened.data
+        opened.data=withCurrent(previous,session)
+        try { opened.persist() }
+        catch (error) { opened.data=previous; throw error }
+      } else if (opened.data.sessions.includes(session)) {
+        this.activateSession(opened,{session})
+      } else {
+        this.bindSession(opened,session)
+      }
     })
     this.opened.set(doc.id,opened)
     return opened
@@ -414,6 +528,7 @@ export class Library {
   // Commit a transfer with one index replacement. Never expose a detached
   // intermediate state to an open workbench or lose an index entry's identity.
   #saveBindings(changes) {
+    this.requireCurrentIndex()
     const updates=new Map()
     for (const {task,data,workspace} of changes) {
       const info=this.index.find(item=>item.id===task.id)
@@ -425,7 +540,11 @@ export class Library {
       if (workspace) bindings.workspace=workspace
       if (ids.length) {
         bindings.ordinaryThreadId=ids[0]
-        bindings.ordinaryThreadIds=ids
+        // Switching to a managed chat must not add a second routing
+        // field to a legacy single-chat record.
+        if (ids.length!==1 || info.ordinaryThreadId!==ids[0] || info.ordinaryThreadIds) {
+          bindings.ordinaryThreadIds=ids
+        }
       }
       const apply=item=>{
         delete item.ordinaryThreadId
@@ -442,7 +561,7 @@ export class Library {
         atomicWrite(task.metadata,JSON.stringify(data))
         written.push({task,existed})
       }
-      atomicWrite(this.indexPath,JSON.stringify(index))
+      this.#writeIndex(index)
     } catch (error) {
       const errors=[error]
       for (const {task,existed} of written.reverse()) {
@@ -509,8 +628,9 @@ export class Library {
   }
   select(owner,workspace,additions=[]) {
     const info=this.index.find(d=>d.id===owner.id)
+    this.requireCurrentIndex()
     const updated=this.index.map(d=>d===info ? {...d,workspace} : d).concat(additions)
-    atomicWrite(this.indexPath,JSON.stringify(updated))
+    this.#writeIndex(updated)
     info.workspace=owner.workspace=workspace
     this.index.push(...additions)
   }
@@ -527,6 +647,7 @@ export class Library {
     }
   }
   open({docId,path:filename,staged},ordinaryThreadId) {
+    this.requireCurrentIndex()
     if (docId) {
       filename = this.index.find(it=>it.id===docId)?.path
       if (!filename) throw new Failure('无法找到这份文档。')
@@ -556,7 +677,7 @@ export class Library {
     // without making any of them the most recently opened document.
     if (staged) return opened
     this.index = [doc,...this.index.filter(it=>it.id!==doc.id)]
-    atomicWrite(this.indexPath,JSON.stringify(this.index))
+    this.#writeIndex(this.index)
     return opened
   }
 }
@@ -637,10 +758,7 @@ class Document {
     const session=known ?? {id:threadId,createdAt:Date.now(),seen:[]}
     if (!known && isOrdinary(this,threadId)) session.kind='ordinary'
     if (!known && project) session.project={id:project.id,path:project.path}
-    this.data=withCurrent(previous,session)
-    try { this.persist() }
-    catch (error) { this.data=previous; throw error }
-    if (!known) this.onAttach(this.data.sessions.map(s=>s.id))
+    this.onAttach(session)
   }
   pendingEdits(author) {
     return ownEdits(this.data.pending,this.sources,this.sources.get(this.synced),author)
