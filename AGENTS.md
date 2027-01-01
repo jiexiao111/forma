@@ -9,6 +9,7 @@
 - 交付时从实测提炼[技术贡献](docs/collaboration/技术贡献.md)，关联决策、验证和 Git 提交，不推测收益。
 - [按功能提交](docs/collaboration/开发与交付.md#按功能提交)。每项功能独立分支，推送到远端并向 `main` 发起一个 PR。等用户明确批准该 PR 后再合并。禁止直推 `main`。
 - 应用、服务或工作台改动统一用 `node scripts/update.mjs` 验证并按需安装。只用临时样例测试，保留用户页面。安装后核对服务重启和原网址资源。
+- [实测资源自动清理](docs/engineering/开发与测试/实测资源清理.md)。按 worktree 登记自建资源，真实 Codex 测试使用 `withLiveTest`。成功或失败均立即停服、归档测试会话、核对工程成员后清理，Environment Cleanup Script 兜底。禁止按名称删除。归属不明或有其他会话时保留并报告。
 
 ## 按任务阅读
 
