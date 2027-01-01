@@ -10,6 +10,7 @@ import {regenerate} from './regenerate.mjs'
 import { reviewContext, taskReview, taskPendingCount, openReviewDocument } from './task-review.mjs'
 import { Workspace } from './workspace.mjs'
 import { missingDocument, openingDocument } from './open-document.mjs'
+import { finishCleanup, sweepWorktrees } from './worktree-cleanup.mjs'
 import { containsDirectory } from './task-directories.mjs'
 import { agentMaterial, imageName, imageReferences, invalidateMaterials, readTaskMaterial, materialDirectory, materialScope } from './materials.mjs'
 import { agentScope, listAgentDocuments, readNamedDocuments, submitDocuments } from './agent-documents.mjs'
@@ -42,6 +43,8 @@ export class Workbench {
     // not supersede a later open, including within the same millisecond.
     this.openOrder=this.library.index.reduce((max,item)=>Math.max(max,item.workspace?.openOrder??0,item.workspace?.recentOrder??0),0)
     this.addresses = new WorkbenchAddresses(this.library)
+    try { finishCleanup(this) }
+    catch { console.warn('上次工作树清理未完成，将在下个周期重试。') }
     this.bridge = bridge
     this.notify = notify
     this.onVisible = onVisible
@@ -56,6 +59,19 @@ export class Workbench {
     this.current = null
     this.timer = setInterval(()=>this.poll(),1200)
     this.timer.unref()
+    const check=async()=>{
+      try { await this.sweepWorktrees() }
+      catch { console.warn('无法完成工作树核对，将在下个周期重试。') }
+      if (!this.closed) this.cleanupTimer=setTimeout(check,15*60_000).unref()
+    }
+    this.cleanupTimer=setTimeout(check,10_000).unref()
+  }
+  sweepWorktrees() {
+    if (this.closed) return
+    return this.sweeping ??= sweepWorktrees(this).catch(error=>{
+      this.missingWorktrees=undefined
+      throw error
+    }).finally(()=>{ this.sweeping=undefined })
   }
   view(doc,selected) {
     if (this.views.has(doc.id)) return this.views.get(doc.id)
@@ -929,6 +945,8 @@ export class Workbench {
     return {...this.list(),url:deep||v.url,browserUrl:v.url,docId:doc.id,warning:!useBrowser && !deep ? v.session.message : undefined}
   }
   async close() {
+    this.closed=true
+    clearTimeout(this.cleanupTimer)
     clearInterval(this.timer)
     for (const job of this.generating.values()) job.abort()
     for (const v of this.views.values()) {

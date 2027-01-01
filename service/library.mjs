@@ -6,6 +6,7 @@ import { randomUUID, createHash } from 'node:crypto'
 import { revision, snapshot, instructions, decode, proposals, reviewItems, reviewSelection,
   merge, ownEdits, continueEdit, queueEdits } from './review.mjs'
 import { containsDirectory } from './task-directories.mjs'
+import { identifyWorktree, observedTree } from './worktree-identity.mjs'
 import {rememberOrigins,indexProgress} from './spec.mjs'
 import {AcceptanceInterrupted,Failure} from './failure.mjs'
 export {Failure}
@@ -33,6 +34,16 @@ function changedMemberRoots(previous,current) {
   const before=previous.members,after=current.members
   if (before===after || before.length===after.length && before.every((id,i)=>id===after[i])) return []
   return [from]
+}
+
+// A folder binding can be hosted by a draft outside the task. Track the
+// folder itself, independently of that first document and its conversation.
+function trackFolder(workspace,previous) {
+  if (!workspace || workspace.closed) return workspace
+  const same=previous?.folder===workspace.folder
+  const worktree=observedTree(same ? previous.worktree : undefined,workspace.folder)
+  if (worktree===undefined && workspace.worktree===undefined) return workspace
+  return {...workspace,worktree,shared:workspace.shared || (same ? previous.shared : undefined)}
 }
 
 // Keep recency independent of creation dates, polling and wall-clock changes.
@@ -129,6 +140,7 @@ export function readFile(file,{rejectLinks=false}={}) {
 function conflict() { throw new Failure('磁盘中的文档已变化，请先核对最新内容。',409) }
 
 export class Library {
+  cleanupBlocked=new Set()
   constructor(home,{initialize=true}={}) {
     this.home = path.resolve(home)
     this.localDraftsPath = path.join(this.home,'Drafts')
@@ -217,6 +229,18 @@ export class Library {
     this.requireCurrentIndex()
     atomicWrite(this.indexPath,JSON.stringify(index))
   }
+  updateWorktreeRecords(patches,removed=new Set()) {
+    const kept=this.index.filter(item=>!removed.has(item.id))
+    this.#writeIndex(kept.map(item=>patches.has(item) ? {...item,...patches.get(item)} : item))
+    this.index=kept
+    for (const [item,patch] of patches) {
+      Object.assign(item,patch)
+      const opened=this.opened.get(item.id)
+      if (opened) Object.assign(opened,patch)
+      this.#summaries.delete(item)
+    }
+    for (const id of removed) this.opened.delete(id)
+  }
 
   // The native Trash cannot be undone here. A reversible move commits
   // the index last. Only this transaction and startup recovery can write
@@ -230,12 +254,25 @@ export class Library {
         this.onFilesChanged?.({paths:[source.file,source.target]})
         return
       }
-      const next=this.index.map(r=>patches.has(r) ? {...r,...patches.get(r)} : r).concat(staged)
-      const updated=JSON.stringify(next)
+      // The destination folder may not exist until after the move. A
+      // recovered move can rediscover it, but must never inherit the source.
+      for (const [item,patch] of patches) {
+        if ('path' in patch) patch.worktree=undefined
+        if (patch.workspace && patch.workspace.folder!==item.workspace?.folder) {
+          patch.workspace={...patch.workspace,worktree:undefined}
+        }
+      }
+      const next=()=>this.index.map(r=>patches.has(r) ? {...r,...patches.get(r)} : r).concat(staged)
       if (undo) {
-        journal=this.#stageFileOperation(source,fs.readFileSync(this.indexPath),next)
+        journal=this.#stageFileOperation(source,fs.readFileSync(this.indexPath),next())
         apply()
-        try { atomicWrite(this.indexPath,updated) }
+        try {
+          for (const [item,patch] of patches) {
+            if (patch.path) patch.worktree=identifyWorktree(path.dirname(patch.path))
+            if (patch.workspace) patch.workspace=trackFolder(patch.workspace,item.workspace)
+          }
+          atomicWrite(this.indexPath,JSON.stringify(next()))
+        }
         catch (error) {
           try {
             if (!matchesOperation(journal)) throw error
@@ -248,8 +285,9 @@ export class Library {
           throw error
         }
       } else {
-        journal=this.#stageFileOperation(source,updated,this.index)
-        atomicWrite(this.indexPath,updated)
+        const body=JSON.stringify(next())
+        journal=this.#stageFileOperation(source,body,this.index)
+        atomicWrite(this.indexPath,body)
         try { apply() }
         catch (error) {
           interrupted=true
@@ -384,6 +422,7 @@ export class Library {
   }
   // Rank other bindings without opening their files or working copies.
   sessionOrder(info) {
+    if (this.cleanupBlocked.has(info.id)) return []
     if (info.threadIds?.length===1) return info.threadIds
     const data=this.opened.get(info.id)?.data ?? readJson(path.join(this.home,'Records',info.id+'.json'),null)
     if (data?.detached) return data.sessions.map(s=>s.id)
@@ -557,9 +596,9 @@ export class Library {
   independentTask(doc,{folderBound=false}={}) {
     const folder=path.dirname(doc.path)
     this.requireCurrentIndex()
-    const task={id:randomUUID(),threadIds:[],workspace:{
+    const task={id:randomUUID(),threadIds:[],workspace:trackFolder({
       folder,activeId:doc.id,members:[doc.id],single:!folderBound && !this.isDraftRoot(folder) && !this.isDraftTask(folder)
-    }}
+    })}
     const updated=[task,...this.index]
     this.#writeIndex(updated)
     this.index=updated
@@ -576,6 +615,7 @@ export class Library {
     return this.record(info)
   }
   record(doc) {
+    if (this.cleanupBlocked.has(doc.id)) throw new Failure('此文档的旧关联尚未清理，请检查 Forma 本地数据权限。',503)
     if (this.opened.has(doc.id)) return this.opened.get(doc.id)
     const opened=new Document(this,doc,session=>{
       // A new ordinary draft has no index entry until open publishes it.
@@ -606,7 +646,7 @@ export class Library {
       }
       const ids=data.sessions.filter(s=>s.kind==='ordinary').map(s=>s.id)
       const bindings={threadIds:data.sessions.map(s=>s.id)}
-      if (workspace) bindings.workspace=workspace
+      if (workspace) bindings.workspace=trackFolder(workspace,info.workspace)
       if (ids.length) {
         bindings.ordinaryThreadId=ids[0]
         // Switching to a managed chat must not add a second routing
@@ -701,6 +741,7 @@ export class Library {
     const next=this.index.concat(additions)
     const info=next.find(d=>d.id===owner.id)
     if (!info) throw new Failure('任务已变化，请重新选择。',409)
+    workspace=trackFolder(workspace,info.workspace)
     if (foregroundId) {
       const index=next.findIndex(d=>d.id===foregroundId)
       if (index>0) next.unshift(...next.splice(index,1))
@@ -753,12 +794,14 @@ export class Library {
     const doc = this.index.find(it=>it.path===file) ?? {id:randomUUID(),name:path.basename(file),path:file,ordinaryThreadId}
     const source = readFile(file)
     const dir=path.dirname(file)
+    if (doc.worktree===undefined) doc.worktree=identifyWorktree(dir)
     if (this.projectPath && (dir===this.draftsPath || path.dirname(dir)===this.draftsPath)) {
       doc.draftRoot=this.draftsPath
       this.draftRoots.add(doc.draftRoot)
     }
     if (staged && !this.index.includes(doc)) staged.push(doc)
     const opened = this.record(doc)
+    opened.worktree=doc.worktree
     opened.sync(source)
     if (ordinaryThreadId) opened.attach(ordinaryThreadId)
     doc.threadIds=opened.data.sessions.map(s=>s.id)
@@ -774,6 +817,7 @@ export class Library {
 
 class Document {
   #library
+  #lastIdentity
   constructor(library, info, onAttach) {
     this.#library=library
     const {home}=library
@@ -810,6 +854,15 @@ class Document {
   sync(source) {
     this.#library.requireCurrentIndex(this.path)
     source ??= readFile(this.path)
+    // An existing tab can observe a different checkout without reopening
+    // the file. Recheck on replacement, even when its bytes are identical.
+    if (this.worktree && this.#lastIdentity!==source.identity &&
+        observedTree(this.worktree,path.dirname(this.path))===null) {
+      const item=this.#library.index.find(item=>item.id===this.id)
+      if (item) this.#library.updateWorktreeRecords(new Map([[item,{worktree:null}]]))
+      else this.worktree=null
+    }
+    this.#lastIdentity=source.identity
     const previous=this.synced, accepting=this.data.accepting
     // Every poll still checks the original bytes. When the normalized text
     // matches, reuse its revision and the same string as the review base.
