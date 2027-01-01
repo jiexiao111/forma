@@ -135,6 +135,10 @@ test('foreign, busy, changed or unverifiable members protect the whole project',
   }
 })
 
+const setup="[setup]\nscript = '''\necho ready\n# example\n[cleanup]\nscript = \"\"\n'''\n"
+const actions="\n[[actions]]\nname = 'Cleanup'\ncommand = '''\necho manual\n[cleanup]\nscript = \"\"\n'''\n\n[[actions]]\nname = 'Build'\ncommand = 'echo build'\n"
+const installed="'''\n"+script+"'''"
+
 test('configure a linked checkout without a prior selection twice, preserving another selection',t=>{
   const root=fs.realpathSync(fs.mkdtempSync(join(tmpdir(),'forma-env-')))
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
@@ -162,7 +166,55 @@ test('configure a linked checkout without a prior selection twice, preserving an
   assert.equal(install().status,0)
   assert.equal(git('config','--file',config,'--get',key),copy)
   assert.equal(fs.readFileSync(copy,'utf8'),configure("[setup]\nscript = 'echo local'"))
+  // An incompatible selected copy must also prevent a partial main-file repair.
+  const blank=setup+'[cleanup]\nscript = ""\n'+actions
+  const custom=setup+"[cleanup]\nscript = 'keep me'\n"+actions
+  fs.writeFileSync(file,blank)
+  fs.writeFileSync(copy,custom)
+  assert.notEqual(install().status,0)
+  assert.equal(fs.readFileSync(file,'utf8'),blank)
+  assert.equal(fs.readFileSync(copy,'utf8'),custom)
+  fs.writeFileSync(copy,blank)
+  const expected=setup+'[cleanup]\nscript = '+installed+'\n'+actions
+  for (let i=0;i<2;i++) {
+    const result=install()
+    assert.equal(result.status,0,result.stderr)
+    for (const path of [file,copy]) assert.equal(fs.readFileSync(path,'utf8'),expected)
+    assert.equal(git('config','--file',config,'--get',key),copy)
+  }
   git('config','--file',config,key,'other')
   assert.notEqual(install().status,0)
   assert.equal(git('config','--file',config,'--get',key),'other')
+})
+
+test('repair only the blank cleanup value before actions, without reading shell text as TOML',()=>{
+  const header=setup+"\n[cleanup] # automatic\n  script  =  "
+  const suffix="  # preserve\n"+actions
+  for (const empty of ['""',"''",'"  \t"','"\\n\\t"',"'''\n  \n'''",'"""\n\t"""','"""\\r\\n"""']) {
+    const result=configure(header+empty+suffix)
+    assert.equal(result,header+installed+suffix)
+    assert.equal(configure(result),result)
+  }
+})
+
+test('a manual Cleanup action cannot replace an absent automatic script',()=>{
+  for (const text of [setup+actions,setup+'[cleanup]\n# empty\n'+actions]) {
+    const result=configure(text)
+    assert(result.includes(actions))
+    assert(result.includes('script = '+installed))
+    assert.equal(configure(result),result)
+  }
+})
+
+test('keep CRLF, reject custom or ambiguous cleanup without changing other blocks',()=>{
+  const header=setup+'[cleanup]\n'
+  const crlf=text=>text.replaceAll('\n','\r\n')
+  const result=configure(crlf(header+'script = ""\n'+actions))
+  assert.equal(result,crlf(header+'script = '+installed+'\n'+actions))
+  assert.equal(configure(result),result)
+  for (const body of ["script = 'echo custom'", "script = '''\n# custom\n'''",
+    'script = ""\nscript = "keep"', 'script = ""\n[cleanup]\nscript = ""',
+    'script = """\nunfinished', 'script = false', "script = '\\n'", 'script = "\\\\n"']) {
+    assert.throws(()=>configure(header+body+'\n'+actions))
+  }
 })
