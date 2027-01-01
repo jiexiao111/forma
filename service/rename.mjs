@@ -70,6 +70,17 @@ function move(from,to,isDirectory) {
   }
 }
 
+// An explicit move can register a document before it is opened. Only the
+// closest bound task receives it, including all bindings of that same root.
+function destinationTaskFolder(library,dir) {
+  let root
+  for (const {workspace:w} of library.index) {
+    if (!w || w.closed || w.single || library.isDraftRoot(w.folder)) continue
+    if (containsDirectory(w.folder,dir) && (!root || w.folder.length>root.length)) root=w.folder
+  }
+  return root
+}
+
 // A document and the chat that first created it can share the same record.
 // Move the document's path and review history, but keep each folder's chat
 // and its selection independent, even across a restart.
@@ -78,6 +89,10 @@ function transferDocument(view,source,target,patches,staged,switches) {
   const record=library.index.find(r=>r.path===source)
   if (!record) return // An unopened sibling has no Forma metadata yet.
   const from=path.dirname(source), to=path.dirname(target), id=record.id
+  const destination=destinationTaskFolder(library,to)
+  // Entering a separately bound child leaves the parent task even though
+  // the new path is still inside its directory tree.
+  const enteringTask=destination && !containsDirectory(destination,from)
   let adjacent
   for (const owner of library.index) {
     // A legacy flat draft may have a chat but no explicit workspace.
@@ -90,7 +105,7 @@ function transferDocument(view,source,target,patches,staged,switches) {
         // A separately opened file follows its own move. This does not
         // authorize listing any other document in the destination.
         binding={...w,folder:to,single:true,members:[id]}
-      } else if (!containsDirectory(w.folder,to)) {
+      } else if (enteringTask || !containsDirectory(w.folder,to)) {
         binding={...w,members:w.members.filter(member=>member!==id)}
         if (w.activeId===id) {
           if (adjacent===undefined) adjacent=workspace.adjacent(source,staged) ?? null
@@ -99,7 +114,7 @@ function transferDocument(view,source,target,patches,staged,switches) {
           switches.set(owner.id,adjacent)
         }
       }
-    } else if (w.folder===to && !w.single && !w.members.includes(id)) {
+    } else if (w.folder===destination && !w.single && !w.members.includes(id)) {
       binding={...w,members:[...w.members,id]}
     }
     if (binding) patches.set(owner,{...patches.get(owner),workspace:binding})
