@@ -15,7 +15,7 @@ private final class FileRow: NSObject {
         name = document ?? group.name
         path = document.map { (group.path as NSString).appendingPathComponent($0) } ?? group.path
         children = document == nil
-            ? (group.directories ?? []).map { FileRow($0) } + group.documents.map { FileRow(group, document: $0) }
+            ? group.directories.map { FileRow($0) } + group.documents.map { FileRow(group, document: $0) }
             : []
         visible = children
     }
@@ -112,7 +112,7 @@ private final class FileCell: NSTableCellView {
     func display(_ row: FileRow) {
         title.stringValue = row.name
         title.font = .systemFont(ofSize: 13, weight: row.folder ? .medium : .regular)
-        detail.stringValue = row.folder && row.group.directories == nil ? (row.group.bound ? row.group.parent ?? "" : "单独打开") : ""
+        detail.stringValue = row.folder ? row.group.parent ?? "" : ""
         amount.stringValue = row.folder ? "\(row.documentCount) 篇" : ""
         symbol.image = NSImage(systemSymbolName: row.folder ? "folder.fill" : "doc.text", accessibilityDescription: nil)
         symbol.contentTintColor = row.folder ? Self.folderColor : .secondaryLabelColor
@@ -236,6 +236,7 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
         outline.addTableColumn(column)
         outline.outlineTableColumn = column
         outline.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        outline.autoresizesOutlineColumn = false
         outline.headerView = nil
         outline.rowHeight = 31
         outline.indentationPerLevel = 14
@@ -541,6 +542,8 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
               path: String? = nil, linked: Bool? = nil) {
         ignoredPaths = ignored
         restore.isHidden = ignored.isEmpty
+        // A second loose document can introduce new parents above the visible selection.
+        if let activePath, selection?.path == activePath, query.isEmpty { revealParents(of: activePath) }
         if let docID, docID == documentID, activePath != path {
             activePath = path
             if let path { revealParents(of: path) }
@@ -551,7 +554,7 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
             refreshTarget()
         }
         updateCodex()
-        if !loaded, let first = groups.first(where: { !$0.documents.isEmpty || $0.directories?.isEmpty == false }) {
+        if !loaded, let first = groups.first(where: { !$0.documents.isEmpty || !$0.directories.isEmpty }) {
             expanded.insert(first.path)
             loaded = true
         }
@@ -785,8 +788,8 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
     private func remove(_ row: FileRow) {
         let panel = NSAlert()
         panel.messageText = "从列表移除「\(row.name)」？"
-        panel.informativeText = row.group.directories == nil
-            ? "任务将从「所有文件」「全部任务」和「最近打开」中隐藏。文件夹和 Codex 会话都会保留。"
+        panel.informativeText = !row.group.inProject
+            ? "任务记录将从「所有文件」「全部任务」和「最近打开」中隐藏。子目录中已打开的文档仍可能显示。文件夹和 Codex 会话都会保留。"
             : "任务将从「全部任务」和「最近打开」中隐藏。项目中的文档仍可在「所有文件」中找到，Codex 会话会保留。"
         panel.addButton(withTitle: "取消")
         panel.addButton(withTitle: "从列表移除")

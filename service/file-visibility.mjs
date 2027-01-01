@@ -41,19 +41,20 @@ export function fileVisibility(app) {
     if (item.name!==undefined) (item.folder ? folderNames : fileNames).add(item.name)
     else (item.folder ? folders : files).add(item.path)
   }
-  // Check ancestors for independently listed projects and known documents.
-  // Don't match a system ancestor above the catalog (e.g. a project in /tmp).
+  // Match names up to a project, enclosing task or loose file location,
+  // even if filtering shortens the displayed path. Skip system ancestors.
+  const localRoots=new Set()
   function hidden(folder) {
     if (!folders.size && !folderNames.size) return false
     let match=false
     for (let dir=folder;;dir=path.dirname(dir)) {
       if (folders.has(dir)) return true
       if (folderNames.has(path.basename(dir))) match=true
-      if (match && (dir===folder || app.fileRoots.has(dir))) return true
+      if (match && (dir===folder || app.fileRoots.has(dir) || localRoots.has(dir))) return true
       if (path.dirname(dir)===dir) return false
     }
   }
-  return {entries,hidden,
+  return {entries,hidden,localRoots,
     folder:(dir,name)=>folders.has(dir) || folderNames.has(name),
     file:(file,name)=>files.has(file) || fileNames.has(name)}
 }

@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { homedir } from 'node:os'
 import path from 'node:path'
 import { codexLink } from './addresses.mjs'
 import { currentFileSession } from './sidebar-session.mjs'
@@ -235,6 +236,13 @@ async function projectFiles(app,ignored) {
     app.fileRoots ??= new Set(library.projectPath ? [library.projectPath] : [])
   }
   const defaults=app.fileRoots, roots=new Set(), files=new Map()
+  const index=library.index, known=groups(library)
+  // A name rule on a visible ancestor must also stop an independently
+  // listed project before it gets scanned. Keep these roots display-only.
+  for (const folder of known.keys()) {
+    const {taskRoot,branch}=localLocation(folder,defaults,known)
+    if (taskRoot || branch) ignored.localRoots.add(taskRoot ?? branch)
+  }
   // A nested project may be a separate root under an ignored directory.
   const pending=[...defaults].filter(folder=>!ignored.hidden(folder))
   // Keep filesystem work bounded. Never read Markdown content or follow
@@ -262,29 +270,52 @@ async function projectFiles(app,ignored) {
       if (names.size) files.set(folder,names)
     }))
   }
-  return {roots,files}
+  return {roots,files,known,index}
 }
 
-function directoryTree(roots,rows) {
+// Project roots stay independent, even inside another project or task.
+// For other known files use the outer task, or group loose paths within
+// one location (e.g. Desktop, Documents or a mounted volume).
+const locations=new Set([homedir(),'/Volumes','/Users','/private','/'])
+function localLocation(folder,projects,known) {
+  let taskRoot,branch
+  for (let dir=folder;;dir=path.dirname(dir)) {
+    if (projects.has(dir)) return {}
+    if (known.get(dir)?.bound) taskRoot=dir
+    if (!branch && locations.has(path.dirname(dir))) branch=dir
+    if (dir===path.dirname(dir)) break
+  }
+  return {taskRoot,branch}
+}
+
+function commonParent(first,folder) {
+  let parent=first ?? folder
+  while (folder!==parent && !folder.startsWith(parent+path.sep) && parent!==path.dirname(parent)) {
+    parent=path.dirname(parent)
+  }
+  return parent
+}
+
+function directoryTree(roots,local,rows) {
   const folders=[], nodes=new Map()
   function node(folder) {
     if (nodes.has(folder)) return nodes.get(folder)
     const row=rows.get(folder) ?? {path:folder,name:path.basename(folder),bound:false,
       manageable:false,removable:false,documents:[]}
     row.directories=[]
-    delete row.parent
     nodes.set(folder,row)
-    if (roots.has(folder)) folders.push(row)
-    else node(path.dirname(folder)).directories.push(row)
+    if (roots.has(folder) || local.has(folder)) {
+      row.inProject=roots.has(folder)
+      folders.push(row)
+    } else {
+      const parent=node(path.dirname(folder))
+      row.inProject=parent.inProject
+      parent.directories.push(row)
+    }
     return row
   }
   for (const root of roots) node(root)
-  for (const [folder,row] of rows) {
-    let dir=folder
-    while (!roots.has(dir) && dir!==path.dirname(dir)) dir=path.dirname(dir)
-    if (roots.has(dir)) node(folder)
-    else folders.push(row)
-  }
+  for (const folder of rows.keys()) node(folder)
   const byName=(a,b)=>order.compare(a.name,b.name) || order.compare(a.path,b.path)
   for (const row of nodes.values()) row.directories.sort(byName)
   return roots.size ? folders.sort((a,b)=>Number(roots.has(b.path))-Number(roots.has(a.path)) || byName(a,b)) : folders
@@ -292,11 +323,12 @@ function directoryTree(roots,rows) {
 
 export async function allFiles(app,docId) {
   const revision=app.visibilityRevision, ignored=fileVisibility(app)
-  const {roots,files}=await projectFiles(app,ignored)
+  const {roots,files,known,index}=await projectFiles(app,ignored)
   // The native window coalesces refreshes. Do not publish a scan that was
   // already in progress when an ignore, restore or file operation completed.
-  if (revision!==app.visibilityRevision) return allFiles(app,docId)
-  const {library}=app, rows=new Map(), known=groups(library)
+  const {library}=app
+  if (revision!==app.visibilityRevision || index!==library.index) return allFiles(app,docId)
+  const rows=new Map(), tasks=new Map(), loose=new Map()
   for (const folder of new Set([...known.keys(),...files.keys()])) {
     if (ignored.hidden(folder)) continue
     const {task,bound=false,names}=known.get(folder) ?? {}
@@ -311,10 +343,23 @@ export async function allFiles(app,docId) {
       }
     } catch { continue }
     if (!bound && !documents.size) continue
-    rows.set(folder,{path:folder,name:path.basename(folder),parent:folderParent(folder,app.recentRoots,library),
+    const {taskRoot,branch}=known.has(folder) ? localLocation(folder,roots,known) : {}
+    if (taskRoot) tasks.set(taskRoot,branch)
+    else if (branch) loose.set(branch,commonParent(loose.get(branch),folder))
+    rows.set(folder,{path:folder,name:path.basename(folder),
       bound,manageable:canRenameFolder(area),removable:!!task,documents:[...documents].sort(order.compare)})
   }
-  const folders=directoryTree(roots,rows)
+  // A loose file can already show the real parent of a task. Keep the
+  // task's actions there, without nesting private drafts under user files.
+  const local=new Set(loose.values())
+  for (const [task,branch] of tasks) {
+    const parent=loose.get(branch)
+    if (!parent || !task.startsWith(parent+path.sep) || library.isDraftTask(task)) local.add(task)
+  }
+  const folders=directoryTree(roots,local,rows)
+  for (const row of folders) {
+    if (!row.inProject) row.parent=folderParent(row.path,app.recentRoots,library)
+  }
   app.catalogFiles=files
   app.fileTree=folders
   app.ignoredPaths=ignored.entries
