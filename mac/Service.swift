@@ -62,9 +62,9 @@ struct RenameConfirmation: Decodable {
 struct FileGroup: Decodable {
     let path, name: String
     let parent: String?
-    let bound, manageable, removable: Bool
+    let bound, manageable, removable, inProject: Bool
     let documents: [String]
-    let directories: [FileGroup]?
+    let directories: [FileGroup]
 }
 
 struct IgnoredPath: Decodable {
