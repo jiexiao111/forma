@@ -77,7 +77,12 @@ function fixture(t,{failure}={}) {
   put('scripts/other.mjs','unrelated')
   git('add','scripts/other.mjs')
   put('other.txt','保留')
-  const api={calls:0,async find(){return this.pr??null},async create({sha,branch,body}){
+  const api={calls:0,gets:0,async find(){return this.pr??null},async get(branch,number){
+    assert.equal(branch,'codex/demo')
+    assert.equal(number,7)
+    this.gets++
+    return this.pr
+  },async create({sha,branch,body}){
     this.calls++
     assert.equal(branch,'codex/demo')
     assert(!body.includes('私密原话'))
@@ -92,8 +97,159 @@ function fixture(t,{failure}={}) {
     accept()
   }
   const head=()=>git('ls-remote','origin','refs/heads/codex/demo').split('\t')[0]
-  return {run,accept,api,base,head,root,remote,put,git,ready,input,specDocs,deps}
+  function mergeRemote() {
+    const sha=head()
+    assert.equal(sha,api.pr.sha)
+    const mergeSha=git('commit-tree',git('rev-parse',sha+'^{tree}'),'-p',base,'-p',sha,'-m','Merge PR #7')
+    // Use the bare repository's path to leave local origin/main stale until sync.
+    git('push',remote,mergeSha+':refs/heads/main',':refs/heads/codex/demo')
+    assert.equal(head(),'')
+    assert.equal(git('rev-parse','origin/main'),base)
+    api.pr={...api.pr,state:'merged',mergeSha}
+    return mergeSha
+  }
+  return {run,accept,api,base,head,root,remote,put,git,ready,input,specDocs,deps,mergeRemote}
 }
+
+async function published(t) {
+  const f=fixture(t)
+  await f.ready()
+  const reply=await f.run()
+  assert.equal(reply.status,'awaiting-approval',JSON.stringify(reply))
+  f.put('scripts/other.mjs','并行改动')
+  const state=join(f.root,'.git/forma-delivery/demo.json.state')
+  assert.equal(JSON.parse(readFileSync(state,'utf8')).number,reply.number)
+  return {...f,state}
+}
+
+function assertSynced({git,head,api,root},mergeSha) {
+  assert.equal(git('symbolic-ref','--short','HEAD'),'main')
+  assert.equal(git('rev-parse','HEAD'),mergeSha)
+  assert.equal(git('rev-parse','origin/main'),mergeSha)
+  assert.equal(git('ls-remote','origin','refs/heads/main').split('\t')[0],mergeSha)
+  assert.equal(head(),'')
+  assert.equal(api.calls,1)
+  assert.equal(git('status','--porcelain','-uall'),'MM scripts/other.mjs\n?? other.txt')
+  assert.equal(git('show',':scripts/other.mjs'),'unrelated')
+  assert.equal(readFileSync(join(root,'scripts/other.mjs'),'utf8'),'并行改动')
+  assert.equal(readFileSync(join(root,'other.txt'),'utf8'),'保留')
+  assert.equal(readFileSync(join(root,'PRODUCT.md'),'utf8'),'\uFEFF乙\r\n丙')
+}
+
+test('sync 只等用户合并，编号和已交付提交匹配才同步，不依赖功能分支仍存在',async t=>{
+  const f=await published(t)
+  const {run,api,git,base,mergeRemote}=f
+  const before=git('status','--porcelain','-uall')
+  const waiting=await run('sync')
+  assert.equal(waiting.status,'awaiting-approval',JSON.stringify(waiting))
+  assert.equal(waiting.url,api.pr.url)
+  assert.equal(git('status','--porcelain','-uall'),before)
+  assert.equal(git('rev-parse','HEAD'),base)
+  assert.equal(git('ls-remote','origin','refs/heads/main').split('\t')[0],base)
+  let mergeSha
+  const reads=api.gets
+  f.deps.sleep=async()=>{
+    assert(!mergeSha,'合并后不应再轮询')
+    assert.equal(git('rev-parse','HEAD'),base)
+    mergeSha=mergeRemote()
+  }
+  const result=await run('sync','demo',new AbortController().signal)
+  assert.equal(result.status,'synced',JSON.stringify(result))
+  assert(api.gets>=reads+2)
+  assertSynced(f,mergeSha)
+})
+
+test('中止前台等待返回 pending，保留 PR 链接并释放锁，合并后可手动重试',async t=>{
+  const f=await published(t)
+  const {git,base,api,run}=f
+  const before=git('status','--porcelain','-uall')
+  const controller=new AbortController()
+  const waiting=run('sync','demo',controller.signal)
+  await new Promise(resolve=>setImmediate(resolve))
+  controller.abort()
+  const result=await waiting
+  assert.equal(result.status,'pending',JSON.stringify(result))
+  assert.equal(result.number,api.pr.number)
+  assert.equal(result.url,api.pr.url)
+  assert.equal(git('rev-parse','HEAD'),base)
+  assert.equal(git('status','--porcelain','-uall'),before)
+  const merged=f.mergeRemote()
+  assert.equal((await run('sync')).status,'synced')
+  assertSynced(f,merged)
+})
+
+test('已发布的 run 识别合并结果，重复运行不重复发布或清理新变更',async t=>{
+  const f=await published(t)
+  const mergeSha=f.mergeRemote()
+  const result=await f.run()
+  assert.equal(result.status,'synced',JSON.stringify(result))
+  assertSynced(f,mergeSha)
+  f.put('scripts/change.mjs','下一轮开发')
+  const replay=await f.run()
+  assert.equal(replay.status,'synced',JSON.stringify(replay))
+  assert.equal(readFileSync(join(f.root,'scripts/change.mjs'),'utf8'),'下一轮开发')
+  assert.equal(f.api.calls,1)
+  assert.equal(f.git('rev-parse','HEAD'),mergeSha)
+})
+
+test('旧版交付记录缺少 PR 编号，按原分支查得唯一已合并 PR 也能同步',async t=>{
+  const f=await published(t)
+  const state=JSON.parse(readFileSync(f.state,'utf8'))
+  delete state.number
+  writeFileSync(f.state,JSON.stringify(state))
+  const mergeSha=f.mergeRemote()
+  let lookups=0
+  f.api.find=async branch=>{
+    assert.equal(branch,'codex/demo')
+    lookups++
+    return f.api.pr
+  }
+  const result=await f.run('sync')
+  assert.equal(result.status,'synced',JSON.stringify(result))
+  assert(lookups>0)
+  assertSynced(f,mergeSha)
+})
+
+test('仅关闭、交付提交不一致或合并提交不在远端 main 时不清理',async t=>{
+  const {run,api,base,mergeRemote,git}=await published(t)
+  mergeRemote()
+  const merged=api.pr
+  const sibling=git('commit-tree',git('rev-parse',merged.sha+'^{tree}'),'-p',base,'-m','other branch')
+  const files=git('status','--porcelain','-uall'),index=git('write-tree')
+  for (const mismatch of [{state:'closed',mergeSha:undefined},{sha:sibling},{mergeSha:sibling}]) {
+    api.pr={...merged,...mismatch}
+    const result=await run('sync')
+    assert.equal(result.status,'needs-ai',JSON.stringify(result))
+    assert.equal(git('rev-parse','HEAD'),base)
+    assert.equal(git('write-tree'),index)
+    assert.equal(git('status','--porcelain','-uall'),files)
+    assert.equal(api.calls,1)
+  }
+})
+
+test('合并后同路径被继续编辑，或已暂存其他版本但工作树碰巧一致，均保留原状',async t=>{
+  const f=await published(t)
+  const {run,git,base,root,put}=f
+  const mergeSha=f.mergeRemote()
+  const file='PRODUCT.md',path=join(root,file),original=readFileSync(path)
+  put(file,'另一会话另有修改')
+  for(const staged of [false,true]){
+    if(staged) {
+      git('add',file)
+      put(file,original)
+    }
+    const bytes=readFileSync(path),index=git('write-tree'),status=git('status','--porcelain','-uall')
+    const result=await run('sync')
+    assert.equal(result.status,'needs-ai',JSON.stringify(result))
+    assert.equal(git('rev-parse','HEAD'),base)
+    assert.equal(git('write-tree'),index)
+    assert.deepEqual(readFileSync(path),bytes)
+    assert.equal(git('status','--porcelain','-uall'),status)
+  }
+  git('restore','--staged','--',file)
+  assert.equal((await run('sync')).status,'synced')
+  assertSynced(f,mergeSha)
+})
 
 test('scripts/deliver.mjs 仅发布明确登记且已全部接受的内容，保留原索引、主分支和并行文件',async t=>{
   const {run,accept,api,base,head,root,git}=fixture(t)

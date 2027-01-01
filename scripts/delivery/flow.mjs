@@ -5,6 +5,7 @@ import {CreationDenied,github,githubRepository} from './github.mjs'
 import {baseline,git,pushNewBranch,remoteHeads,verifyAndCommit} from './git.mjs'
 import {check,digest,indexFiles,readLocal,readPending,sealBatch,validateNames,verifyTables} from './scope.mjs'
 import {verifyReceipts} from './receipts.mjs'
+import {syncMerged} from './sync.mjs'
 
 const same=(a,b)=>a?.hash===b?.hash && a?.mode===b?.mode
 const record=(name,file)=>({name,hash:file?.hash ?? null,mode:file?.mode ?? null})
@@ -70,8 +71,8 @@ export async function deliver(root,{action,slug,input,wait=false,signal},{
   const done=()=>{if (!report.completed.includes(report.stage)) report.completed.push(report.stage)}
   let lock,owned=false
   try {
-    check(['prepare','check','run'].includes(action) && typeof slug==='string' && /^[a-z0-9][a-z0-9-]{0,59}$/.test(slug) &&
-      (!wait || action==='run'),'使用 prepare、check 或 run，功能名只含小写英文、数字和短横线。')
+    check(['prepare','check','run','sync'].includes(action) && typeof slug==='string' && /^[a-z0-9][a-z0-9-]{0,59}$/.test(slug) &&
+      (!wait || action==='run' || action==='sync'),'使用 prepare、check、run 或 sync，功能名只含小写英文、数字和短横线。')
     check(git(root,'rev-parse','--show-toplevel')===root,'请从仓库根目录运行。')
     const repo=repoFor(root),branch='codex/'+slug
     report.branch=branch
@@ -109,8 +110,40 @@ export async function deliver(root,{action,slug,input,wait=false,signal},{
     }
     const api=pulls(repo,{cwd:root})
     const existing=pr=>{
-      check(state.sha && pr?.state==='open' && pr.sha===state.sha,'PR 已关闭、已合并或提交不符。')
+      check(state.sha && pr?.state==='open' && pr.sha===state.sha && (!state.number || state.number===pr.number),
+        'PR 已关闭、已合并或提交不符。')
+      if (!state.number) {
+        state.number=pr.number
+        save(stateFile,state)
+      }
       return {...report,status:'awaiting-approval',url:pr.url,number:pr.number}
+    }
+    // Merging changes the checkout baseline and the branch can be deleted.
+    // Check the published PR before consulting mutable drafts or old refs.
+    if (action==='sync' || action==='run' && state.pushed && (state.number || state.requested)) {
+      stage('核对 PR 合并状态')
+      check(state.pushed && state.sha,'无已推送的交付记录，sync 不会提交或发布。')
+      const cancelled=pr=>({...report,status:'pending',url:pr.url,number:pr.number,reason:'已取消等待，未同步。'})
+      for (;;) {
+        const pr=state.number ? await api.get(branch,state.number) : await api.find(branch)
+        check(pr && pr.sha===state.sha && (!state.number || pr.number===state.number),'无法核实已发布的 PR 或提交已变化。')
+        if (signal?.aborted) return cancelled(pr)
+        if (pr.state==='merged') {
+          stopWaiting()
+          report.url=pr.url
+          report.number=pr.number
+          const result=await syncMerged(root,plan,state,pr,{branch,stage:n=>{done();stage(n)},
+            checkRepo:()=>check(repoFor(root)===repo,'远端仓库已变化。')})
+          done()
+          return {...report,...result}
+        }
+        const open=existing(pr)
+        if (action==='run') break
+        if (!wait) return open
+        try { await sleep(30000,undefined,{signal}) }
+        catch (error) { if (error.name==='AbortError') return cancelled(pr); throw error }
+        if (signal?.aborted) return cancelled(pr)
+      }
     }
     stage('SPEC 回执')
     let retry=false

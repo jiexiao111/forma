@@ -1,4 +1,4 @@
-import {execFileSync,spawnSync} from 'node:child_process'
+import {execFile,execFileSync,spawnSync} from 'node:child_process'
 import {cpSync,existsSync,lstatSync,mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs'
 import {dirname,join} from 'node:path'
 import {inspectContributions} from '../contribution-git.mjs'
@@ -11,10 +11,40 @@ function environment() {
   return env
 }
 export function git(root,...args) {
+  return runGit(root,args)
+}
+
+export function runGit(root,args,{index}={}) {
+  const env=environment()
+  if (index) env.GIT_INDEX_FILE=index
   try {
-    return execFileSync('git',['--literal-pathspecs',...args],{cwd:root,env:environment(),encoding:'utf8',
-      stdio:['ignore','pipe','pipe'],timeout:120000,maxBuffer:32*1024*1024}).trimEnd()
+    return execFileSync('git',['--literal-pathspecs',...args],{cwd:root,env,encoding:'utf8',
+      stdio:'pipe',timeout:120000,maxBuffer:32*1024*1024}).trimEnd()
   } catch { throw Error('Git '+args[0]+' 失败，请核对仓库状态、钩子与访问权限。') }
+}
+
+// Have Git lock both refs and compare their old values before any checkout.
+// Closing the input without commit aborts the prepared transaction.
+export function advanceMain(root,head,target,checkout) {
+  return new Promise((resolve,reject)=>{
+    let failure,prepared=false,output=''
+    const child=execFile('git',['update-ref','--no-deref','-m','Forma: fast-forward after merged PR','--stdin'],
+      {cwd:root,env:environment(),timeout:120000},(error,stdout)=>{
+        if (failure) reject(failure)
+        else if (error || !prepared || !stdout.endsWith('commit: ok\n'))
+          reject(Error('Git 未完成快进，请核对 main、远端跟踪分支及锁。'))
+        else resolve()
+      })
+    child.stdin.on('error',()=>{}) // Failure to prepare can close the pipe first.
+    child.stdout.on('data',chunk=>{
+      output+=chunk
+      if (prepared || !output.includes('prepare: ok\n')) return
+      prepared=true
+      try { checkout() } catch (error) { failure=error }
+      child.stdin.end(failure?'abort\n':'commit\n')
+    })
+    child.stdin.write('start\nverify refs/remotes/origin/main '+target+'\nupdate refs/heads/main '+target+' '+head+'\nprepare\n')
+  })
 }
 
 export function baseline(root,base,name) {
