@@ -24,7 +24,9 @@ async function setup(t,{single=false}={}) {
   }
   t.after(async()=>{ await stop(); rmSync(root,{recursive:true,force:true}) })
   async function start() {
+    const first=!app
     app=new Workbench({home,bridge,notify:event=>events.push(event)})
+    if (first && !single) app.library.newDocument(threadId)
     server=await serve(app)
     // The fixture restarts on the same port within a single event-loop
     // turn. Prevent fetch from reusing a socket from the stopped server.

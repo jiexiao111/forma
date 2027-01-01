@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Workbench } from '../service/workbench.mjs'
 import { codexLink } from '../service/addresses.mjs'
+import { openDraft } from './folder-actions.mjs'
 
 function setup(t) {
   const home=realpathSync(mkdtempSync(join(tmpdir(),'forma-ordinary-')))
@@ -46,14 +47,15 @@ const unbindCurrent=(app,v)=>app.request(v,'unbind',{
   documentId:v.doc.id,currentId:v.task.data.current,threadId:v.task.data.current
 })
 
-test('opening an ordinary chat twice targets one draft and the current sidebar, bypassing project defaults',async t=>{
+test('concurrent first opens share an empty sidebar until the first manual creation',async t=>{
   const {app,a,project,events,created,verified,polled,restart}=setup(t)
   await app.command({action:'setDefaultProject',projectId:project.id})
   const [first,again]=await Promise.all([open(app,a),open(app,a)])
   assert.equal(first.document,again.document)
-  assert.equal(app.list().drafts.length,1)
-  assert.equal(disk(app),'')
-  const id=app.current.doc.id
+  assert.equal(app.state(app.current).empty,true)
+  assert.equal(app.views.size,1)
+  assert.deepEqual(app.list().drafts,[])
+  const emptyId=app.current.doc.id
   const launch=events.find(e=>e.event==='openWorkbench')
   const deep=new URL(launch.url)
   assert.equal(deep.hostname,'threads')
@@ -63,6 +65,11 @@ test('opening an ordinary chat twice targets one draft and the current sidebar, 
   assert.equal((await app.fromThread({threadId:a,action:'status'})).visible,false)
   app.visible(app.current)
   assert.equal((await app.fromThread({threadId:a,action:'status'})).visible,true)
+  const {id}=await app.request(app.current,'create',{documentId:emptyId,name:'手写稿'})
+  assert.equal(app.list().drafts.length,1)
+  assert.equal(disk(app),'')
+  await assert.rejects(app.request(app.current,'create',{documentId:emptyId,name:'重复提交'}),{status:409})
+  assert.equal(app.list().drafts.length,1)
   await save(app,'手写稿')
   const next=await restart()
   await open(next,a)
@@ -79,7 +86,7 @@ test('opening an ordinary chat twice targets one draft and the current sidebar, 
 
 test('archiving history and unarchiving never switch, archiving current resumes a bound ordinary chat',async t=>{
   const {app,a,b,created}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   const view=app.current
   await save(app,'保留原稿')
   await app.request(view,'session',{action:'new'})
@@ -124,7 +131,7 @@ test('archiving history and unarchiving never switch, archiving current resumes 
 
 test('archive uses last use, not creation order, and retains the archived history',async t=>{
   const {app,a,created}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   const v=app.current
   await app.request(v,'session',{action:'new'})
   const older=v.task.data.current
@@ -142,7 +149,7 @@ test('archive uses last use, not creation order, and retains the archived histor
 
 test('archiving the last active chat creates one read-only chat, including simultaneous clicks and stale retries',async t=>{
   const {app,a,created,project}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   await save(app,'继续编辑')
   const v=app.current, documentId=v.doc.id
   const archive=()=>app.request(v,'sessionarchive',{documentId,currentId:a,threadId:a,archived:true})
@@ -169,7 +176,7 @@ test('archiving the last active chat creates one read-only chat, including simul
 
 test('cancelling the replacement picker keeps the last chat archived without opening a new one',async t=>{
   const {app,a,project,created}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   const v=app.current, documentId=v.doc.id
   let archived=false
   app.bridge.setArchived=async(id,value)=>{ assert.equal(id,a); archived=value }
@@ -206,7 +213,7 @@ test('an explicit read-only choice overrides the default once and archiving uses
 
 test('archive succeeds but an unknown history state or failed connection cannot trigger a new chat',async t=>{
   const {app,a,created}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   const v=app.current
   await app.request(v,'session',{action:'new'})
   const currentId=v.task.data.current
@@ -226,7 +233,7 @@ test('archive succeeds but an unknown history state or failed connection cannot 
 
 test('session labels are scoped to live bindings even if a lookup finishes after unbinding',async t=>{
   const {app,a,b,created,verified,polled}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   const v=app.current, documentId=v.doc.id
   const {promise,resolve}=Promise.withResolvers()
   app.bridge.sessionLabels=async sessions=>{
@@ -251,7 +258,7 @@ test('invalid chats, unbound actions and missing drafts never create substitute 
   }
   assert.equal(app.list().drafts.length,0)
   assert.equal(events.length,0)
-  await open(app,a)
+  await openDraft(app,a)
   unlinkSync(app.current.doc.path)
   await assert.rejects(open(app,a))
   assert.equal(app.list().drafts.length,0)
@@ -260,11 +267,11 @@ test('invalid chats, unbound actions and missing drafts never create substitute 
 
 test('same text in two chats cannot transfer revisions, history or pending proposals',async t=>{
   const {app,a,b}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   await save(app,'相同正文')
   const first=app.current
   const {version}=await read(app,a)
-  await open(app,b)
+  await openDraft(app,b)
   await save(app,'相同正文')
   const second=app.current
   assert.notEqual(first.doc.id,second.doc.id)
@@ -281,7 +288,7 @@ test('same text in two chats cannot transfer revisions, history or pending propo
 
 test('a proposal on a blank draft survives restart and only the reviewer can apply it',async t=>{
   const {app,a,restart}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   const {version}=await read(app,a)
   const edit={before:'',after:'# 草稿\n\n第一段'}
   assert.equal((await suggest(app,a,version,edit)).added,1)
@@ -302,7 +309,7 @@ test('a proposal on a blank draft survives restart and only the reviewer can app
 
 test('an older history verification cannot publish a destination or replace the saved binding',async t=>{
   const {app,a,b,events,restart}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   const source=app.current
   const target=(await app.request(source,'session',{action:'new'})).session.currentId
   await open(app,a)
@@ -312,7 +319,7 @@ test('an older history verification cannot publish a destination or replace the 
   const pending=app.pageRequest(source,source.key,'session',{
     action:'restore',threadId:target,documentId:source.doc.id,currentId:a
   })
-  await open(app,b)
+  await openDraft(app,b)
   const latest=app.current.doc.id
   verify.resolve(true)
   const result=await pending
@@ -326,7 +333,7 @@ test('an older history verification cannot publish a destination or replace the 
 for (const stage of ['project lookup','creation']) {
   test('a newer open wins while a previous sidebar waits for '+stage,async t=>{
     const {app,a,b,events,created,restart}=setup(t)
-    await open(app,a)
+    await openDraft(app,a)
     const source=app.current
     const entered=Promise.withResolvers(), release=Promise.withResolvers()
     const method=stage==='creation' ? 'create' : 'ordinaryProject'
@@ -341,7 +348,7 @@ for (const stage of ['project lookup','creation']) {
     })
     await entered.promise
     events.length=0
-    await open(app,b)
+    await openDraft(app,b)
     const latest=app.current.doc.id
     release.resolve()
     assert.deepEqual(await pending,{cancelled:true})
@@ -358,7 +365,7 @@ test('a new read-only chat inherits the ordinary chat project and keeps its own 
   const other={...project,id:randomUUID()}
   app.bridge.projects=async()=>[project,other]
   await app.command({action:'setDefaultProject',projectId:other.id})
-  await open(app,a)
+  await openDraft(app,a)
   const v=app.current
   const lookup=app.bridge.ordinaryProject
   app.bridge.ordinaryProject=async()=>{throw Error('无法确认当前工程。')}
@@ -414,7 +421,7 @@ test('an explicit Codex-default chat is bound as ordinary, survives restart and 
 
 test('failed ordinary creation cannot replace the active chat or reuse an existing binding',async t=>{
   const {app,a}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   const v=app.current
   const before=app.state(v).session
   for (const create of [async()=>{throw Error('工程不可用')},async()=>a]) {
@@ -426,7 +433,7 @@ test('failed ordinary creation cannot replace the active chat or reuse an existi
 
 test('switching to read-only suspends ordinary access and restoring checks the correct session type',async t=>{
   const {app,a,allowed,verified}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   const {version}=await read(app,a)
   const edit={before:'',after:'待审内容'}
   await suggest(app,a,version,edit)
@@ -475,7 +482,7 @@ const transfer=(app,v,threadKey)=>app.request(v,'bindsession',{
 
 test('an explicit rejection by the ordinary verifier denies reads, opens and new bindings',async t=>{
   const {app,a,b,events}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   await save(app,'原稿')
   const v=app.current
   threadList(app,[{id:b,title:'未通过核对'}])
@@ -493,7 +500,7 @@ test('an explicit rejection by the ordinary verifier denies reads, opens and new
 
 test('a pending read from an unbound chat cannot acquire access from a later binding',async t=>{
   const {app,a,b}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   await save(app,'绑定后才能读取')
   const v=app.current
   threadList(app,[{id:b,title:'新会话'}])
@@ -510,7 +517,7 @@ test('a pending read from an unbound chat cannot acquire access from a later bin
 
 test('binding an existing chat keeps both ordinary chats on the same document after restart',async t=>{
   const {app,a,b,created,verified,polled,restart}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   const v=app.current
   await app.request(v,'create',{documentId:v.doc.id,name:'第二篇.md'})
   await save(app,'正文')
@@ -586,7 +593,7 @@ test('rebinding a detached read-only chat verifies its original task and ignores
 
 test('binding search keeps pagination private and invalidates choices when the search changes',async t=>{
   const {app,a,b}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   const v=app.current, documentId=v.doc.id
   const first={id:b,title:'简历',kind:'ordinary'}
   const second={id:randomUUID(),title:'简历润色',kind:'ordinary'}
@@ -607,7 +614,7 @@ test('binding search keeps pagination private and invalidates choices when the s
 
 test('binding rejects forged or stale choices, archived chats and invalid ordinary sessions',async t=>{
   const {app,a,b,allowed,created}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   const v=app.current, records=[{id:b,title:'简历优化'}]
   threadList(app,records)
   const key=async ()=>(await options(app,v,'简历')).items[0].key
@@ -630,11 +637,11 @@ test('binding rejects forged or stale choices, archived chats and invalid ordina
 
 test('a chat claimed by another task after listing cannot be taken over by a stale choice',async t=>{
   const {app,a,b}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   const v=app.current
   threadList(app,[{id:b,title:'求职'}])
   const {items:[free]}=await options(app,v)
-  await open(app,b)
+  await openDraft(app,b)
   const other=app.current
   await assert.rejects(bind(app,v,free.key))
   const {items:[claimed]}=await options(app,v)
@@ -648,7 +655,7 @@ test('a chat claimed by another task after listing cannot be taken over by a sta
 test('confirmed transfer moves one ordinary chat, keeping both tasks and pending reviews separate',async t=>{
   const {app,a,b,created,restart}=setup(t)
   app.addresses.pin(12345)
-  await open(app,a)
+  await openDraft(app,a)
   const source=app.current
   await save(app,'求职原稿')
   const {version}=await read(app,a)
@@ -656,7 +663,7 @@ test('confirmed transfer moves one ordinary chat, keeping both tasks and pending
   await app.request(source,'session',{action:'new'})
   const remaining=source.task.data.current
   await open(app,a)
-  await open(app,b)
+  await openDraft(app,b)
   await save(app,'面试原稿')
   const target=app.current
   threadList(app,[{id:a,title:'简历优化'}])
@@ -701,11 +708,11 @@ test('confirmed transfer moves one ordinary chat, keeping both tasks and pending
 
 test('transferring a historical ordinary chat preserves the original task’s active session',async t=>{
   const {app,a,b,restart}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   const source=app.current
   await app.request(source,'session',{action:'new'})
   const active=source.task.data.current
-  await open(app,b)
+  await openDraft(app,b)
   const next=await restart()
   await open(next,b)
   threadList(next,[{id:a,title:'历史会话'}])
@@ -720,11 +727,11 @@ test('transferring a historical ordinary chat preserves the original task’s ac
 
 test('transferring the current chat from a closed task restores its history without opening a second window',async t=>{
   const {app,a,b,restart,events,created}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   const source=app.current
   const remaining=(await app.request(source,'session',{action:'new'})).session.currentId
   await open(app,a)
-  await open(app,b)
+  await openDraft(app,b)
   const next=await restart()
   await open(next,b)
   const target=next.current, count=events.length
@@ -746,7 +753,7 @@ for (const action of ['transfer','unbind']) {
     const {app,a,b,allowed,restart}=setup(t)
     const c=randomUUID()
     allowed.add(c)
-    await open(app,a)
+    await openDraft(app,a)
     const source=app.current
     await app.request(source,'session',{action:'new'})
     await open(app,a)
@@ -759,13 +766,13 @@ for (const action of ['transfer','unbind']) {
     }
     let pending
     if (action==='transfer') {
-      await open(app,b)
+      await openDraft(app,b)
       threadList(app,[{id:a,title:'原会话'}])
       const {items:[choice]}=await options(app,app.current)
       pending=transfer(app,app.current,choice.key)
     } else pending=unbindCurrent(app,source)
     await entered.promise
-    await open(app,c)
+    await openDraft(app,c)
     const latest=app.current.doc.id
     release.resolve()
     const result=await pending.catch(error=>({status:error.status}))
@@ -784,12 +791,12 @@ test('a transfer confirmation applies only to the owner shown when the chat was 
   const {app,a,b,allowed}=setup(t)
   const c=randomUUID()
   allowed.add(c)
-  await open(app,a)
-  await open(app,b)
+  await openDraft(app,a)
+  await openDraft(app,b)
   const target=app.current
   threadList(app,[{id:a,title:'简历优化'}])
   const {items:[before]}=await options(app,target)
-  await open(app,c)
+  await openDraft(app,c)
   const other=app.current
   const {items:[fresh]}=await options(app,other)
   await transfer(app,other,fresh.key)
@@ -801,7 +808,7 @@ test('a transfer confirmation applies only to the owner shown when the chat was 
 
 test('verified desktop history opens the selected chat once and puts the former chat first in history',async t=>{
   const {app,a,events,created}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   const v=app.current
   const id=(await app.request(v,'session',{action:'new'})).session.currentId
   await restore(app,v,a)
@@ -826,9 +833,9 @@ test('verified desktop history opens the selected chat once and puts the former 
 
 test('failed transfer rolls back both task records and the binding index',async t=>{
   const {app,a,b,restart}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   const source=app.current
-  await open(app,b)
+  await openDraft(app,b)
   const target=app.current
   threadList(app,[{id:a,title:'简历优化'}])
   const {items:[item]}=await options(app,target)
@@ -849,7 +856,7 @@ test('failed transfer rolls back both task records and the binding index',async 
 
 test('unlinking ordinary history from a sibling document preserves the current chat, files and pending edits',async t=>{
   const {app,a,restart,created}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   const v=app.current, first=v.doc
   await save(app,'原稿')
   await app.request(v,'create',{documentId:first.id,name:'正文.md'})
@@ -884,7 +891,7 @@ test('unlinking ordinary history from a sibling document preserves the current c
 
 test('unlinking follows the last successful history selection across restart, not creation or lookup order',async t=>{
   const {app,a,restart,created,events}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   const v=app.current
   await save(app,'保留正文')
   const {version}=await read(app,a)
@@ -925,7 +932,7 @@ test('unlinking follows the last successful history selection across restart, no
 
 test('automatic switching skips archived and unverifiable chats but keeps them in history',async t=>{
   const {app,a,created}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   const v=app.current
   const create=async()=>(await app.request(v,'session',{action:'new'})).session.currentId
   const keep=await create(), unavailable=await create(), archived=await create()
@@ -953,7 +960,7 @@ test('automatic switching skips archived and unverifiable chats but keeps them i
 test('a verified directory change follows only the selected read-only chat across restart',async t=>{
   for (const action of ['restore','unbind']) await t.test(action,async t=>{
     const {app,a,project,restart,created}=setup(t)
-    await open(app,a)
+    await openDraft(app,a)
     const v=app.current
     const older=(await app.request(v,'session',{action:'new'})).session.currentId
     const moved=(await app.request(v,'session',{action:'new'})).session.currentId
@@ -984,7 +991,7 @@ test('a verified directory change follows only the selected read-only chat acros
 
 test('a failed binding write leaves the current chat intact on manual and automatic switch',async t=>{
   const {app,a,restart,project}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   const previous=(await app.request(app.current,'session',{action:'new'})).session.currentId
   const current=(await app.request(app.current,'session',{action:'new'})).session.currentId
   const next=await restart()
@@ -1033,7 +1040,7 @@ test('reopening a busy chat from the menu or history never marks it idle before 
   for (const entry of ['menu','menu during poll','history']) await t.test(entry,async t=>{
     const {app,a,verified}=setup(t)
     clearInterval(app.timer)
-    await open(app,a)
+    await openDraft(app,a)
     const v=app.current, documentId=v.doc.id
     const {currentId}=(await app.request(v,'session',{action:'new'})).session
     const reply=Promise.withResolvers()
@@ -1062,7 +1069,7 @@ test('a failed or superseded switch keeps the latest poll from the original conv
   for (const outcome of ['failed','superseded']) await t.test(outcome,async t=>{
     const {app,a}=setup(t)
     clearInterval(app.timer)
-    await open(app,a)
+    await openDraft(app,a)
     const v=app.current
     const {currentId}=(await app.request(v,'session',{action:'new'})).session
     const reply=Promise.withResolvers(), verification=Promise.withResolvers()
@@ -1089,7 +1096,7 @@ test('a failed or superseded switch keeps the latest poll from the original conv
 test('repeated history switches share a slow read but never collect from the replaced watcher',async t=>{
   const {app,a}=setup(t)
   clearInterval(app.timer)
-  await open(app,a)
+  await openDraft(app,a)
   const v=app.current
   const {currentId}=(await app.request(v,'session',{action:'new'})).session
   await save(app,'原文')
@@ -1128,7 +1135,7 @@ test('repeated history switches share a slow read but never collect from the rep
 test('archiving a background read-only chat releases verification without changing the active chat',async t=>{
   const {app,a}=setup(t)
   clearInterval(app.timer)
-  await open(app,a)
+  await openDraft(app,a)
   const v=app.current
   const {currentId:threadId}=(await app.request(v,'session',{action:'new'})).session
   await restore(app,v,a)
@@ -1143,7 +1150,7 @@ test('archiving a background read-only chat releases verification without changi
 
 test('a pending automatic switch keeps new edits and excludes overlapping session changes',async t=>{
   const {app,a,created}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   const v=app.current
   const current=(await app.request(v,'session',{action:'new'})).session.currentId
   const lookup=Promise.withResolvers()
@@ -1163,7 +1170,7 @@ test('a pending automatic switch keeps new edits and excludes overlapping sessio
 test('automatic switching never guesses an archive state, creates a chat or drops unverified history',async t=>{
   for (const failure of ['unlisted','lookup','verify']) await t.test(failure,async t=>{
     const {app,a,allowed,created}=setup(t)
-    await open(app,a)
+    await openDraft(app,a)
     const v=app.current
     await app.request(v,'session',{action:'new'})
     if (failure==='unlisted') app.bridge.activeThreadIds=async()=>new Set()
@@ -1187,7 +1194,7 @@ test('automatic switching never guesses an archive state, creates a chat or drop
 test('unlinking with only archived history stops watching and refreshing stays independent',async t=>{
   const {app,a,restart,created,polled,events}=setup(t)
   app.addresses.pin(12345)
-  await open(app,a)
+  await openDraft(app,a)
   await save(app,'保留正文')
   const v=app.current, documentId=v.doc.id
   await app.request(v,'session',{action:'new'})
@@ -1221,7 +1228,7 @@ test('unlinking with only archived history stops watching and refreshing stays i
 
 test('a late poll and a pending ordinary open cannot reinstate an unlinked chat',async t=>{
   const {app,a,created}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   await save(app,'原稿')
   const v=app.current, documentId=v.doc.id
   const late={id:'late',text:'```diff\n@@ '+v.doc.synced+' @@\n-原稿\n+迟到的建议\n```'}
@@ -1252,7 +1259,7 @@ test('a late poll and a pending ordinary open cannot reinstate an unlinked chat'
 
 test('a failed index write preserves the binding in memory and on restart',async t=>{
   const {app,a,restart}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   const v=app.current, documentId=v.doc.id
   const path=app.library.indexPath
   app.library.indexPath=join(app.library.home,'Records') // Cannot replace a directory with a file.
@@ -1268,14 +1275,14 @@ test('a failed index write preserves the binding in memory and on restart',async
 
 test('reopening a detached folder reuses remaining history and never transfers another task’s chat',async t=>{
   const {app,a,b,created}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   const v=app.current, documentId=v.doc.id
   await app.request(v,'session',{action:'new'})
   const currentId=v.task.data.current
   app.bridge.activeThreadIds=async()=>new Set()
   await app.request(v,'unbind',{documentId,threadId:currentId,currentId})
   app.bridge.activeThreadIds=async ids=>new Set(ids)
-  await open(app,b)
+  await openDraft(app,b)
   const other=app.current
   const choose={action:'bindFolder',docId:other.task.id,path:v.workspace.folder}
   await app.command(choose)
@@ -1293,9 +1300,9 @@ test('reopening a detached folder reuses remaining history and never transfers a
 
 test('unlinking rejects foreign chats and stale document or session selections',async t=>{
   const {app,a,b}=setup(t)
-  await open(app,b)
+  await openDraft(app,b)
   const other=app.current
-  await open(app,a)
+  await openDraft(app,a)
   const v=app.current, documentId=v.doc.id
   await app.request(v,'session',{action:'new'})
   const currentId=v.task.data.current
@@ -1354,7 +1361,7 @@ test('missing managed files and failed verification never fall through to creati
 
 test('opening a document from either its ordinary or its managed thread preserves both bindings',async t=>{
   const {app,a,restart}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   await save(app,'正文')
   const id=app.current.doc.id
   await app.request(app.current,'session',{action:'new'})
@@ -1372,7 +1379,7 @@ test('opening a document from either its ordinary or its managed thread preserve
 
 test('versioned proposals reject invalid batches and preserve concurrent hand edits during review',async t=>{
   const {app,a}=setup(t)
-  await open(app,a)
+  await openDraft(app,a)
   await save(app,'原首段\n\n原末段')
   const {version}=await read(app,a)
   const first={before:'原首段',after:'新首段'}, last={before:'原末段',after:'新末段'}

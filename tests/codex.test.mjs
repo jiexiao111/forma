@@ -8,7 +8,7 @@ import { CodexBridge } from '../service/codex.mjs'
 import { desktopProjects } from '../service/desktop-projects.mjs'
 import { Workbench } from '../service/workbench.mjs'
 import { DesktopMoves } from '../service/desktop-move.mjs'
-import { bind } from './folder-actions.mjs'
+import { bind, openDraft } from './folder-actions.mjs'
 
 const id = '6634f423-2660-4280-9e4c-189de77680ab'
 
@@ -1070,7 +1070,7 @@ test('native rebind waits for consent, preserves the same ordinary chat, then ob
   const app=new Workbench({home,bridge:client})
   app.origin='http://127.0.0.1:12345'
   t.after(()=>app.close())
-  await app.fromThread({action:'open',threadId:id})
+  await openDraft(app,id)
   const v=app.current, old=v.workspace.folder, original=v.doc.id
   const start=async()=>{
     const shown=new Promise(resolve=>{wake=resolve})

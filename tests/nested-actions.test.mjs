@@ -19,6 +19,7 @@ async function setup(t) {
         assert(file.startsWith(home+'/Drafts/'))
         fs.renameSync(file,join(root,randomUUID()))
       }})
+    if (!current) app.library.newDocument(threadId)
     current=app
     await app.fromThread({action:'open',threadId})
     return app

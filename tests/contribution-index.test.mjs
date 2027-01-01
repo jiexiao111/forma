@@ -37,8 +37,10 @@ async function setup(t,{decisions=true,contributions=true}={}) {
   let app
   const request=(action,body)=>app.fromThread({action,threadId,...body})
   async function restart() {
+    const first=!app
     await app?.close()
     app=new Workbench({home,bridge})
+    if (first) app.library.newDocument(threadId)
     await request('open')
   }
   t.after(async()=>{ await app?.close(); rmSync(home,{recursive:true,force:true}) })

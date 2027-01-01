@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Workbench } from '../service/workbench.mjs'
-import { decideFolder } from './folder-actions.mjs'
+import { decideFolder, openDraft } from './folder-actions.mjs'
 
 function setup(t) {
   const root=realpathSync(mkdtempSync(join(tmpdir(),'forma-projects-')))
@@ -404,7 +404,7 @@ for (const kind of ['ordinary','managed']) {
         const threadId=randomUUID()
         app.bridge.checkOrdinary=async id=>assert.equal(id,threadId)
         app.bridge.ordinaryProject=async id=>{sourceLookups++;assert.equal(id,threadId);return current}
-        await app.fromThread({action:'open',threadId})
+        await openDraft(app,threadId)
       } else {
         if (current) await select(app,current.id)
         await app.command({action:'newDraft'})
@@ -447,7 +447,7 @@ for (const kind of ['ordinary','managed']) {
 test('an unreadable destination project list never substitutes the default or writes a file',async t=>{
   const {app,projects:[fallback],created,root}=setup(t)
   app.bridge.checkOrdinary=async()=>true
-  await app.fromThread({action:'open',threadId:randomUUID()})
+  await openDraft(app)
   await select(app,fallback.id)
   app.bridge.projects=async()=>{throw Error('offline')}
   const source=app.current, original=source.workspace.folder
@@ -467,7 +467,7 @@ test('switching documents during project lookup prevents creating a chat or an e
   const pending=Promise.withResolvers()
   app.bridge.checkOrdinary=async()=>true
   app.bridge.projects=()=>pending.promise
-  await app.fromThread({action:'open',threadId:randomUUID()})
+  await openDraft(app)
   const source=app.current, path=join(root,'新任务')
   mkdirSync(path)
   const {confirmation}=await app.command({action:'bindFolder',docId:source.task.id,path})
@@ -521,6 +521,9 @@ test('legacy project preferences resolve the original ID before the first new dr
   const threadId=randomUUID()
   const open=()=>app.fromThread({action:'open',threadId})
   await open()
+  assert.equal(app.state(app.current).empty,true)
+  assert.deepEqual(app.list().drafts,[])
+  await app.request(app.current,'create',{documentId:app.current.doc.id,name:'未命名'})
   const original=app.current.doc.path
   assert.equal(original,join(b.path,'草稿箱','未命名','未命名.md'))
   assert.equal(JSON.parse(readFileSync(pref)).path,b.path)

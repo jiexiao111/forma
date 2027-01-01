@@ -101,7 +101,9 @@ async function request(route, data, signal) {
   try {
     res = await fetch('./' + route, {
       method: data ? 'POST' : 'GET', cache: 'no-store', body,
-      headers: data ? {'Content-Type': 'application/json'} : {},
+      headers: data ? {'Content-Type': 'application/json'} :
+        route==='state?visible=1' && saved && !onMaterials && !document.querySelector('dialog[open]')
+          ? {'X-Forma-Document':saved.id} : {},
       signal: signal ? AbortSignal.any([signal,timeout]) : timeout,
       keepalive: !signal && !!body && body.length < 15000,
     })
@@ -695,7 +697,7 @@ function receive(state, cause = 'poll', reviewIndex = 0) {
     detectionFailures=0
     nextDetection=0
   }
-  if (fileViewer.open && (changedFile || changedLibrary || state.version !== saved.version && draft !== state.text)) {
+  if (fileViewer.open && (state.showDocument || changedFile || changedLibrary || state.version !== saved.version && draft !== state.text)) {
     fileViewer.close()
   }
   if (changedFile && cause!=='reload' && (dirty() || writing || editor.composing || editor.comments.unsaved)) {
@@ -746,15 +748,17 @@ function receive(state, cause = 'poll', reviewIndex = 0) {
   }
   if (!initial && !changedFile) editor.setImages(state.images)
   workspace.show(state)
+  if (state.showDocument && onMaterials) byId('writeTab').click()
   if (initial || changedFile) {
-    const closed=state.empty && !state.folderBound
-    if (closed && onMaterials) byId('writeTab').click()
+    const noFolder=state.empty && !state.folderBound
+    const closed=noFolder && !state.canCreateDraft
+    if (noFolder && onMaterials) byId('writeTab').click()
     byId('writingPane').hidden = footer.hidden = onMaterials || !!state.empty
     byId('noDocument').hidden = onMaterials || !state.empty
-    byId('assetsTab').disabled = !!closed
+    byId('assetsTab').disabled = !!noFolder
     byId('filesButton').disabled = !!closed || !!state.local
     byId('startDocument').hidden = !!closed
-    byId('startFolder').hidden = !closed
+    byId('startFolder').hidden = !noFolder
     if (state.empty) {
       byId('selectionTools').hidden=true
       updateText(byId('noDocument').querySelector('p'),closed ? '任务已关闭，选择文件夹继续。' : '当前未打开文档')
