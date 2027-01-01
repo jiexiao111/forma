@@ -12,31 +12,14 @@ const outdated=[
   /只读会话(?:可|可以|能)直接改写正文|正文(?:无需审阅直接写入|自动接受)/g,
 ]
 
-// parsePage already blanks out code, comments and link targets. Keep historical
-// instructions out of both the required facts and the search for old claims.
-function current(prose) {
-  let skip=0
-  return prose.split('\n').filter(line=>{
-    const depth=line.match(/^#+(?= )/)?.[0].length
-    if (depth && (!skip || depth<=skip))
-      skip=/^#+\s+(?:历史|早期实验|后续|未来|计划|暂缓|示例)/.test(line) ? depth : 0
-    return !skip
-  }).join('\n')
-}
-
-export function checkReadonlyDelivery(pages,read,report) {
+export function checkReadonlyDelivery(docs,read,report) {
   let count=0
-  const docs=new Map()
   const source=file=>read(file).replace(/<!--[\s\S]*?-->|\/\*[\s\S]*?\*\/|\/\/.*$/gm,'')
   function check(file,ok,message) {
     count++
     if (!ok) report(file,'只读收稿 · '+message)
   }
-  for (const [file,page] of pages) {
-    if (!/^(?:(?:README|PRODUCT|DESIGN|ARCHITECTURE)\.md$|docs\/(?:guide|product|design|design-spec|architecture|engineering)\/)/.test(file)) continue
-    if (/^\*\*历史验收记录 · Forma /m.test(page.prose)) continue
-    const text=current(page.prose)
-    docs.set(file,text)
+  for (const [file,text] of docs) {
     for (const rule of outdated) for (const old of new Set(text.match(rule)))
       report(file,'只读收稿 · 请修正过时或越权描述「'+old+'」')
   }

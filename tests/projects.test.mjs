@@ -97,6 +97,27 @@ test('creating a conversation for a new folder uses the selected automatic mode 
   assert.equal(app.state(app.current).session.kind,'ordinary')
 })
 
+test('cancelling the project picker before creating or moving a chat leaves the destination empty and the source bound',async t=>{
+  const {app,projects,created}=setup(t)
+  await app.command({action:'newDraft'})
+  const source=app.current, folder=source.workspace.folder, thread=source.task.data.current
+  const path=projects[0].path
+  projects.push({...projects[0],id:randomUUID()})
+  let prompts=0
+  app.chooseProject=async()=>{prompts++}
+  app.bridge.rebind=async()=>assert.fail('a cancelled choice must not start a move')
+  for (const choice of ['new','rebind']) {
+    const {confirmation}=await app.command({action:'bindFolder',docId:source.task.id,path})
+    assert.deepEqual(await decideFolder(app,confirmation,choice),{cancelled:true})
+    assert.equal(app.current,source)
+    assert.equal(source.workspace.folder,folder)
+    assert.equal(source.task.data.current,thread)
+    assert.equal(created.length,1)
+    assert.deepEqual(readdirSync(path),[])
+  }
+  assert.equal(prompts,2)
+})
+
 test('menu open uses the nearest containing project and keeps sibling task conversations separate',async t=>{
   const {app,projects,root,created,restart}=setup(t)
   const [parent,other]=projects
@@ -152,18 +173,21 @@ test('the nearest secondary roots use a matching default or a one-time choice wi
   const primary=[a,b,parent]
   app.bridge.projects=async ({allRoots}={})=>allRoots ? [a,{...a,path:folder},b,{...b,path:folder},parent] : primary
   const prompts=[]
-  app.chooseProject=async prompt=>{prompts.push(prompt);return a.id}
-  for (const project of [b,parent]) {
-    await select(app,project.id)
-    const path=join(folder,project.id,'正文.md')
+  app.chooseProject=async prompt=>{prompts.push(prompt);return prompts.length===1 ? a.id : b.id}
+  // A choice for one task must not become a preference for the shared root.
+  for (const [i,project] of [b,parent,parent].entries()) {
+    if (app.library.defaultProject?.id!==project.id) await select(app,project.id)
+    const path=join(folder,'任务'+i,'正文.md')
     mkdirSync(dirname(path))
     writeFileSync(path,'正文')
     await app.command({action:'open',path})
     assert.equal(app.library.defaultProject.id,project.id)
   }
-  assert.deepEqual(created.map(c=>[c.project.id,c.project.path]),[[b.id,folder],[a.id,folder]])
-  assert.equal(prompts.length,1)
-  assert.deepEqual(new Map(prompts[0].projects.map(p=>[p.id,p.path])),new Map([[a.id,a.path],[b.id,b.path]]))
+  assert.deepEqual(created.map(c=>[c.project.id,c.project.path]),[[b.id,folder],[a.id,folder],[b.id,folder]])
+  assert.equal(prompts.length,2)
+  for (const prompt of prompts) {
+    assert.deepEqual(new Map(prompt.projects.map(p=>[p.id,p.path])),new Map([[a.id,a.path],[b.id,b.path]]))
+  }
 })
 
 test('native recent documents show their own project and folder without changing file paths or order',async t=>{

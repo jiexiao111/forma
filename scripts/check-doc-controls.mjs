@@ -16,6 +16,8 @@ export function checkDocumentedControls(pages,read,report,html,buttons) {
   const pending=[...ids('pending','taskPending'),...captures(html,/class="review-label">([^<]+)/g)]
   const saved=captures(app,/\['([^']+)',\s*'file'\]/g)
   const windowName=captures(mac,/add\(window,\s*"([^"]+)",\s*nil,\s*#selector\(showFiles\)/g)
+  const picker=mac.match(/class ProjectPicker\b[\s\S]*?\n}/)?.[0] ?? ''
+  const projectActions=captures(picker,/menu\.addItem\(withTitle:\s*"([^"]+)",\s*action:\s*#selector\(select\(/g)
   const history=captures(html,/id="history"[^>]*>\s*<h2>([^<]+)/g)
   const current=captures(html,/class="session-current"[^>]*>([^<]+)/g)
   const permissions=captures(html,/data-kind="(?:ordinary|readonly)">[\s\S]*?<span>([^<]+)<small>/g)
@@ -43,7 +45,7 @@ export function checkDocumentedControls(pages,read,report,html,buttons) {
     ...captures(app,/total == null \? '(.)' : number\.format\(total\)/g)]
   const controls=[
     ['协作改稿/README',pending],
-    ['开始写作/打开文档',[...windowName,
+    ['开始写作/打开文档',[...windowName,...projectActions,
       ...captures(mac,/add\(menu, "([^"]+)", "[^"]+", #selector\(createDraft\)/g)]],
     ['编辑与排版/README',[...modes,...saved,...windowName]],
     ['协作改稿/逐条审阅',[...pending,...reviewActions]],
