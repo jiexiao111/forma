@@ -1,5 +1,5 @@
 import { WorkbenchAddresses, codexLink } from './addresses.mjs'
-import { pageBinding, pageConnection, readPage, requestFromPage, restoreFailure } from './session-pages.mjs'
+import { pageBinding, readPage, requestFromPage, restoreFailure } from './session-pages.mjs'
 import { allFiles, fileConnection, localFileView, manageFile, restoreFileTask } from './all-files.mjs'
 import { Library, Failure, isOrdinary, sessionKind } from './library.mjs'
 import { savePageProject, activate, bindOptions, bindSession, desktopNote, unbindSession, verifyHistory } from './session-binding.mjs'
@@ -69,6 +69,14 @@ export class Workbench {
       get key(){return this.keyFor(doc.data.current)},
       get url(){return this.urlFor(doc.data.current)},
       connections:new Map(),checking:new Map(),seenPages:new Map(),
+      connectionFor(id){
+        return id===doc.data.current ? this.session : this.connections.get(id) ?? {status:'offline',busy:false}
+      },
+      setConnection(id,status){
+        if (id===doc.data.current) this.session=status
+        else this.connections.set(id,status)
+      },
+      // A pending switch belongs to the task, not to the previous thread.
       get session(){return connection},
       set session(status){
         connection=status
@@ -153,6 +161,7 @@ export class Workbench {
             cwd=path.join(this.library.home,'Workspaces',doc.id)
             await mkdir(cwd,{recursive:true,mode:0o700})
           }
+          this.library.requireCurrentIndex()
           id=await this.bridge.create({kind:'ordinary',cwd,title,project,instructions:ordinaryInstructions})
           if (doc.data.current!==previous || view.doc!==file || view.workspace.folder!==folder) {
             throw new Failure('任务已变化，请重新选择会话。',409)
@@ -164,8 +173,11 @@ export class Workbench {
         }
         const request={cwd:doc.cwd,title,instructions:projectInstructions(doc.cwd)}
         if (project) request.project=project
+        this.library.requireCurrentIndex()
         id = await this.bridge.create(request)
-        doc.attach(id,project)
+        const session={id,createdAt:Date.now(),seen:[]}
+        if (project) session.project={id:project.id,path:project.path}
+        this.library.bindSession(doc,session)
       } else {
         const binding=doc.data.sessions.find(s=>s.id===id)
         if (restoringBinding && last.retrying && (await this.bridge.preferredThread?.([id]))?.allArchived) {
@@ -225,8 +237,7 @@ export class Workbench {
             turn=>collectReadonly(v,id,turn,watch.observing))
           if (busy) watch.until=Date.now()+60000
           const status={status:'connected',busy,message:watch.message,observing:watch.observing}
-          if (doc.data.current===id) v.session=status
-          else v.connections.set(id,status)
+          v.setConnection(id,status)
         }).catch(e=>{
           if (v.watching.get(id)!==watch) return
           let status=unavailable(e)
@@ -236,8 +247,7 @@ export class Workbench {
             this.bridge.forget?.(id)
             status=restoreFailure(status,null,doc.data.sessions.find(s=>s.id===id),e)
           }
-          if (doc.data.current===id) v.session=status
-          else v.connections.set(id,status)
+          v.setConnection(id,status)
           watch.next=Date.now()+10000
           if (e.code==='DELETED') v.watching.delete(id)
         }).finally(()=>{watch.reading=false})
@@ -245,7 +255,7 @@ export class Workbench {
     }
   }
   link(v,id=v.task.data.current) {
-    if (!id || pageConnection(v,id).status!=='connected') return undefined
+    if (!id || v.connectionFor(id).status!=='connected') return undefined
     return codexLink(id,v.urlFor(id))
   }
   sessionState(v,page) {
@@ -255,7 +265,7 @@ export class Workbench {
     const history=d.data.sessions.filter(s=>s.id!==currentId).map(s=>({
       id:s.id,title:sessionTitle(s),kind:sessionKind(s)
     }))
-    return {...pageConnection(v,currentId),kind:binding && sessionKind(binding),currentId,
+    return {...v.connectionFor(currentId),kind:binding && sessionKind(binding),currentId,
       currentTitle:binding && '当前'+sessionTitle(binding),detached:!!d.data.detached,
       history,url:this.link(v,currentId),canReadLabels:!!this.bridge.sessionLabels,
       ...(page?.pinned ? {pageId:currentId} : {}),
@@ -300,7 +310,9 @@ export class Workbench {
   }
   visible(v,id=v.task?.data.current) {
     if (v.local) return
-    this.current=v
+    // A visible poll may seed the menu after restart. Several windows can
+    // be visible at once, so it cannot supersede an explicit selection.
+    this.current ??= v
     const first=!v.lastVisible
     v.lastVisible=Date.now()
     if (id) v.seenPages.set(id,v.lastVisible)
@@ -359,6 +371,7 @@ export class Workbench {
       case 'openincodex':
         if (!body.documentId || !this.link(v)) throw new Failure('请重新确认当前文档和会话。',409)
         v.workspace.recordOpen(++this.openOrder)
+        this.current=v
         return {ok:true}
       case 'renamedocument': case 'renamefolder':
         requestRelocation(this,v,op,body)
@@ -439,8 +452,7 @@ export class Workbench {
           if (archived) {
             v.watching.delete(threadId)
             const status={status:'archived',busy:false}
-            if (threadId===v.task.data.current) v.session=status
-            else v.connections.set(threadId,status)
+            v.setConnection(threadId,status)
           } else v.connections.delete(threadId)
           if (!replace) return {archived}
           this.bridge.forget?.(threadId)
@@ -491,6 +503,7 @@ export class Workbench {
         await this.connect(v,op==='reconnect' ? op : body.action,{chosen:body.threadId,kind:body.kind,
           order:restore ? order : undefined,
           openFolder:op==='reconnect' ? v.workspace.folder : undefined})
+        if (order===this.openOrder && v.session.status==='connected') this.current=v
         // Browser user activation may have expired during verification. Use
         // the menu app's native deep link exactly once, after durable selection.
         if (restore && this.notify) {
@@ -621,7 +634,8 @@ export class Workbench {
     const info={document:v.doc.name,kind:managedId?'readonly':'ordinary'}
     if (v.workspace.directory) info.directory=v.workspace.directory
     if (opening) {
-      if (doc.workspace?.openOrder>order && doc.data.current!==threadId) {
+      if (order!==this.openOrder) {
+        if (doc.data.current===threadId) return {...info,opening:false}
         throw new Failure('工作台已在另一个会话中打开。请重新选择要使用的会话。',409)
       }
       if (!v.doc.empty) v.doc.sync()
@@ -634,13 +648,14 @@ export class Workbench {
         if (doc.data.current!==threadId) doc.attach(threadId)
         v.session={kind:'ordinary',status:'connected',busy:false}
       }
-      v.lastVisible=0
       const launch=this.present(v,false,order)
+      if (launch.cancelled) return {...info,opening:false}
+      v.lastVisible=0
       this.notify?.({event:'openWorkbench',...launch})
       return {...info,opening:true}
     }
     const visible=Date.now()-v.seenPages.get(threadId)<5000
-    if (doc.data.current!==threadId && !(visible && pageConnection(v,threadId).status==='connected')) {
+    if (doc.data.current!==threadId && !(visible && v.connectionFor(threadId).status==='connected')) {
       throw new Failure('文档已切换会话，请在这里重新打开工作台。',409)
     }
     if (action==='status') return {...info,visible,pending:v.doc.data.pending.length}
@@ -853,6 +868,8 @@ export class Workbench {
     return {task:owner===task ? task : this.library.record(owner),id}
   }
   present(v,useBrowser,order) {
+    // Verification may finish after a newer menu, Files or sidebar choice.
+    if (order!==this.openOrder) return {cancelled:true}
     const {doc}=v
     v.workspace.recordOpen(order,v.session.status==='connected')
     this.current=v

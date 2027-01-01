@@ -68,6 +68,10 @@ test('refreshing the same two URLs after restart restores their own documents an
     assert.equal(b.id,second.docId)
     assert.equal(b.text,'')
     assert.equal(b.session.url,second.url)
+    await next.command({action:'browser',docId:second.docId})
+    assert.equal((await refresh(first)).id,sibling.id)
+    assert.equal(next.list().currentId,second.docId)
+    assert.equal((await next.command({action:'browser'})).browserUrl,second.browserUrl)
     assert.equal(next.list().drafts.length,2)
     assert.equal(created.length,1)
   }

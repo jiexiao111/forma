@@ -1,4 +1,4 @@
-import {Failure} from './library.mjs'
+import {Failure} from './failure.mjs'
 import {validIndexEntry} from './decision-index.mjs'
 import {validContribution} from './contribution-index.mjs'
 
@@ -180,4 +180,21 @@ export function rememberOrigins(history=[],accepted) {
     else origins[i]=origin
   }
   return origins.slice(-20)
+}
+
+// Receipts share the document's atomic pending-record write. Never count a
+// rejected, regenerated or externally changed edit as a reviewed decision.
+export function indexProgress(parts=[],pending,accepted,previous,current) {
+  const groups=new Set(accepted.map(s=>s.spec.group))
+  const receipts=parts.map(p=>p.version===previous && groups.has(p.group) ? {...p,version:current} : p)
+  const fresh=s=>s.indexTarget && !s.spec.stale && (s.reviewedVersion ?? s.key)===previous
+  for (const s of accepted) {
+    if (!fresh(s)) continue
+    const {group,decision,count,index}=s.spec
+    receipts.push({group,decision,count,entry:index,contribution:s.spec.contribution,scope:s.specScope,id:s.id,
+      ...s.indexTarget,version:current,at:Date.now()})
+  }
+  // Applying another reviewed edit from the same batch is a known change.
+  const remaining=pending.map(s=>fresh(s) && groups.has(s.spec.group) ? {...s,reviewedVersion:current} : s)
+  return {decisionParts:receipts,pending:remaining}
 }

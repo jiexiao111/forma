@@ -176,6 +176,7 @@ test('the last intentional folder open wins for every file even after passive ac
   await read(app,ordinary)
   assert.equal(await menuThread(app,join(folder,'B.md')),managed)
   await app.request(first,'openincodex',{documentId:first.doc.id})
+  assert.equal(app.current,first)
   assert.equal(await menuThread(app,join(folder,'B.md')),ordinary)
   await open(app,managed)
   await open(app,ordinary)
@@ -378,10 +379,14 @@ test('failed attempts and a slower, earlier open cannot replace a later explicit
   const check=app.bridge.checkOrdinary
   const pending=Promise.withResolvers()
   app.bridge.checkOrdinary=()=>pending.promise
+  const launches=[]
+  app.notify=e=>launches.push(e.event)
   const slow=open(app,ordinary)
   await open(app,second)
   pending.resolve()
-  await slow
+  assert.equal((await slow).opening,false)
+  assert.equal(app.current.task.data.current,second)
+  assert.deepEqual(launches,['openWorkbench'])
   app.bridge.checkOrdinary=async()=>{ throw Error('会话不可用') }
   await assert.rejects(open(app,ordinary),/会话不可用/)
   app.bridge.checkOrdinary=check
@@ -692,4 +697,38 @@ test('task menu hides branches without eligible Markdown while agent listing ret
   assert.deepEqual((await browse(app,parent.key)).directories.map(d=>d.name),['空目录'])
   rmSync(file)
   assert.deepEqual((await documents(app)).directories,[])
+})
+
+test('a menu open that finishes verification late cannot replace the next task',async t=>{
+  const {app,ordinary}=setup(t)
+  await open(app,ordinary)
+  const docId=app.current.doc.id
+  const pending=Promise.withResolvers()
+  app.bridge.checkOrdinary=()=>pending.promise
+  const slow=app.command({action:'open',docId})
+  const latest=await app.command({action:'newDraft'})
+  pending.resolve()
+  assert.deepEqual(await slow,{cancelled:true})
+  assert.equal(app.list().currentId,latest.docId)
+})
+
+test('a document choice invalidates an earlier ordinary chat activation on the same task',async t=>{
+  const {app,ordinary,folder,restart}=setup(t)
+  await open(app,ordinary)
+  await bind(app,folder)
+  app.bridge.ordinaryProject=async()=>undefined
+  await app.request(app.current,'session',{action:'new'})
+  const current=app.current.task.data.current
+  const pending=Promise.withResolvers()
+  app.bridge.checkOrdinary=()=>pending.promise
+  const slow=open(app,ordinary)
+  const selected=await choose(app,'B.md')
+  pending.resolve()
+  await assert.rejects(slow,{status:409})
+  assert.equal(app.current.doc.id,selected.id)
+  assert.equal(app.current.task.data.current,current)
+  const next=await restart()
+  await open(next,current)
+  assert.equal(next.current.doc.id,selected.id)
+  assert.equal(next.current.doc.path,join(folder,'B.md'))
 })

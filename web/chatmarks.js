@@ -11,6 +11,7 @@ export function createChatMarks(parent, api, jump) {
   const restore = byId('commentRestore'), latest = byId('commentLatest'), merge = byId('commentMerge')
   const conflict = byId('commentConflict'), other = byId('commentOther'), source = byId('commentSource')
   const key = 'forma-chat-mark'
+  let panelVersion=0
   let marks = [], active, docId, current, view, revision = 0, pending, busy = false
   let dirty = false, writing, timer, failure = '', feedback = '', blocked = false
   let dismissSaveNotice, interruptedSend
@@ -125,6 +126,7 @@ export function createChatMarks(parent, api, jump) {
       newer?.pending ? '新版正在核对投递。请先复制要保留的草稿，再载入新版。' :
       newer ? '对照新版编辑本页草稿后合并。保留两边新增和本页改过的建议。新版已移除的评论不会恢复，本页删除请合并后重做。' :
       !marks.length ? '在正文中选中文字，点击「添加评论」。' :
+      !sides.hidden ? '选择接收本篇评论的侧聊' :
       !current ? '在绑定的 Codex 会话中打开本文，即可发送。' : '侧聊只讨论。请把选定的方案转交主聊送审。'
     const msg = failure || feedback || hint
     if (message.textContent !== msg) message.textContent = msg
@@ -141,6 +143,7 @@ export function createChatMarks(parent, api, jump) {
     if (focus) requestAnimationFrame(()=>m.pin.focus({preventScroll:true}))
   }
   function showPanel(show) {
+    if (show) panelVersion++
     panel.hidden = !show
     toggle.setAttribute('aria-expanded',String(show))
     if (show) { collapse(); render() }
@@ -388,13 +391,34 @@ export function createChatMarks(parent, api, jump) {
     return writing
   }
 
+  // Keep a keyboard location while the triggering button is disabled.
+  // Moving elsewhere or reopening the panel abandons this focus return.
+  function beginAction(button) {
+    const version=panelVersion
+    if (document.activeElement===button || sides.contains(document.activeElement)) {
+      message.tabIndex=-1
+      message.focus({preventScroll:true})
+    }
+    busy=true
+    sides.hidden=true
+    render()
+    return version
+  }
+  function finishAction(version,button) {
+    busy=false
+    render()
+    if (panel.hidden || version!==panelVersion || document.activeElement!==message) return
+    const next=!sides.hidden ? sides.firstElementChild : !retry.hidden ? retry :
+      !button.disabled && !button.hidden ? button : !check.hidden && !check.disabled ? check : byId('commentsClose')
+    next.focus()
+  }
+
   async function deliver(target,sideId) {
     if (busy || newer || !current || !marks.length || !!pending!==(target==='check')) return
     const id=docId, currentId=current
-    busy=true
     feedback=''
-    sides.hidden=true
-    render()
+    const button=target==='side' ? side : target==='check' ? check : main
+    const version=beginAction(button)
     try {
       const ready=await persist()
       if (id!==docId || currentId!==current) return
@@ -417,7 +441,8 @@ export function createChatMarks(parent, api, jump) {
           return
         }
         if (result.sides.length>1) {
-          feedback='选择接收本篇评论的侧聊'
+          feedback=''
+          if (panel.hidden || version!==panelVersion) return
           sides.replaceChildren()
           for (const choice of result.sides) {
             const button=document.createElement('button')
@@ -438,14 +463,17 @@ export function createChatMarks(parent, api, jump) {
       feedback=result.error || ''
       load(result)
       if (!result.pending && !result.items.length) {
-        showPanel(false)
-        toggle.focus({preventScroll:true})
+        if (version===panelVersion) {
+          const inside=panel.contains(document.activeElement)
+          showPanel(false)
+          if (inside) toggle.focus({preventScroll:true})
+        }
         api.inform('评论已提交到'+oldTarget+'。'+(oldTarget==='侧聊' ? '请把选定的方案转交主聊送审。' : ''))
       }
     } catch (error) {
       if (id===docId) feedback=error.message
     } finally {
-      if (id===docId) { busy=false; render() }
+      if (id===docId) finishAction(version,button)
     }
   }
 
@@ -472,20 +500,18 @@ export function createChatMarks(parent, api, jump) {
   restore.onclick=async()=>{
     if (busy || !pending || !confirm('恢复为草稿不会撤回已投递的评论。'+pending+'可能已经收到，重新发送可能造成重复。确认恢复？')) return
     const id=docId
-    busy=true
     feedback='正在恢复…'
-    render()
+    const version=beginAction(restore)
     try {
       const result=await api.request('commentrestore',{revision,confirm:true},id)
       if (id!==docId) return
       feedback=result.pending ? '仍在核对投递，请稍后重试。' : result.items.length ?
         '已恢复为草稿。再次发送前，请核对原会话是否已收到。' : '已确认原会话收到评论，无需恢复。'
       load(result)
-      byId('commentsClose').focus()
     } catch (error) {
       if (id===docId) feedback=error.message
     } finally {
-      if (id===docId) { busy=false; render() }
+      if (id===docId) finishAction(version,restore)
     }
   }
   retry.onclick=()=>persist()

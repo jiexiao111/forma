@@ -1,5 +1,5 @@
 import path from 'node:path'
-import {Failure} from './library.mjs'
+import {Failure} from './failure.mjs'
 import {agentScope} from './agent-documents.mjs'
 import {containsDirectory} from './task-directories.mjs'
 import {FileArea} from './workspace.mjs'

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
 import { dirname, isAbsolute } from 'node:path'
-import { Failure } from './library.mjs'
+import { Failure } from './failure.mjs'
 
 // Codex lists a project's primary root first, followed by any additional
 // directories. Resolve aliases in parallel, but keep the original ordering.

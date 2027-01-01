@@ -227,8 +227,9 @@ function inform(message, fromSession = false, warning = false) {
 }
 
 function renderStatus() {
-  const [status, icon] = external ? ['冲突', 'alert']
-    : writing ? ['保存中…', 'saveIcon']
+  byId('reload').disabled = byId('overwrite').disabled = !!writing
+  const [status, icon] = writing ? ['保存中…', 'saveIcon']
+    : external ? ['冲突', 'alert']
     : failureKind === 'save' && dirty() ? ['保存失败', 'alert']
     : dirty() ? ['未保存', 'saveIcon'] : ['已保存', 'file']
   updateText(saveButton.querySelector('span'),status)
@@ -760,7 +761,8 @@ function receive(state, cause = 'poll', reviewIndex = 0) {
     notice = state.notice || ''
     inform(notice)
   }
-  if (failureKind === 'poll' || (failureKind === 'save' && !dirty())) error()
+  if (failureKind === 'poll' || (failureKind === 'save' && !dirty()) ||
+      (failureKind === 'overwrite' && !external)) error()
   if (reviewChanged || cause === 'reject' || cause === 'accept') {
     if (changes().length && selected) {
       const index = changes().findIndex(s => s.id === selected)
@@ -913,6 +915,8 @@ async function save(forceVersion = null) {
   }).catch(e => {
     if (e.state) receive(e.state)
     if (!external) error(e.message, 'save')
+    else if (!e.state) error(e.message, 'overwrite')
+    else if (failureKind === 'overwrite') error()
     return false
   }).finally(() => {
     writing = null
@@ -1054,7 +1058,7 @@ function reviewAt(index, reposition=true) {
   byId('clash').hidden = !different
   byId('clash').textContent = item.latestId ?
     (item.olderIds?'这是最新建议。':'这是较早的建议。')+'多条建议修改了同一处。'+(item.textConflict?'正文也已变化。':'') : !found ? '无法确定原文位置。请手动整合，或拒绝这条建议。' :
-    '这部分内容已经变化，请对照后单独决定。'
+    item.textConflict===false ? '这条建议也与其他建议重叠，请单独审阅。' : '这部分内容已经变化，请对照后单独决定。'
   byId('accept').querySelector('span').textContent = different && found && item.textConflict!==false ? '替换我的内容' : '接受'
   byId('accept').disabled = !found || deciding
   byId('reject').disabled = deciding

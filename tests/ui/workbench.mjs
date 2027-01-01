@@ -323,12 +323,12 @@ test('工作台离线交互', async t => {
     const currentId='c962cf39-860f-47c8-859a-8f95619fadaa'
     doc.session={...savedSession,currentId,pageId:currentId,busy:true,kind:'ordinary'}
     const pending=Promise.withResolvers()
-    let sides=[]
+    let sides=[], lookup
     doc.comments={revision:0,items:[]}
     doc.comment=async(route,data)=>{
       assert.equal(data.documentId,'A')
       assert.equal(data.revision,doc.comments.revision)
-      if (route==='./commenttargets') return {sides}
+      if (route==='./commenttargets') { await lookup?.promise; return {sides} }
       if (route==='./commentsend') await pending.promise
       return doc.comments={revision:data.revision+1,items:data.items ?? []}
     }
@@ -363,21 +363,51 @@ test('工作台离线交互', async t => {
     assert(requests.slice(at).every(r=>r.route==='./commentsave'))
     await click('#commentsToggle')
     assert.match(q('#commentMessage').textContent,/侧聊只讨论.*主聊送审/)
+    q('#commentSide').focus()
     await click('#commentSide')
     assert.match(q('#commentMessage').textContent,/打开侧聊/)
+    assert(document.activeElement===q('#commentSide'))
     assert.equal(requests.at(-1).route,'./commenttargets')
     sides=[{id:'x',title:'第一条'},{id:'y',title:'第二条'}]
     await click('#commentSide')
+    const firstFocused=document.activeElement===q('#commentSides button')
     assert.equal(q('#commentSides').childElementCount,2)
+    assert.match(q('#commentMessage').textContent,/选择接收/)
+    q('#commentSides button').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))
+    assert(document.activeElement===q('#commentsToggle'))
+    await click('#commentsToggle')
+    lookup=Promise.withResolvers()
+    q('#commentSide').focus()
+    await click('#commentSide')
+    assert(document.activeElement===q('#commentMessage'))
+    assert(q('#commentMain').disabled && q('#commentSide').disabled)
+    await click('#commentsClose')
+    await click('#commentsToggle')
+    lookup.resolve()
+    await wait(5)
+    const staleChoice=!q('#commentSides').hidden
+    assert(document.activeElement===q('#commentsClose'))
+    await click('#commentsClose')
+    await click('#commentsToggle')
+    assert(q('#commentSides').hidden)
+    assert.match(q('#commentMessage').textContent,/侧聊只讨论/)
+    assert.equal(q('#commentList textarea').value,'保留细节')
+    assert(!requests.slice(at).some(r=>r.route==='./commentsend'))
+    sides=[{id:'x',title:'第一条'},{id:'z',title:'新讨论'}]
+    await click('#commentSide')
+    assert.equal(q('#commentSides button:last-child').textContent,'新讨论')
     await click('#commentSides button:last-child')
-    assert.equal(requests.at(-1).sideId,'y')
+    assert.equal(requests.at(-1).sideId,'z')
     assert.equal(requests.at(-1).currentId,currentId)
     assert(q('#commentMain').disabled)
     await poll()
     assert(q('[data-comment]').disabled)
     assert.equal(q('#commentCount').textContent,'1')
+    await click('#commentsClose')
+    view.focus()
     pending.resolve()
     await wait(10)
+    const keptEditor=view.hasFocus
     assert.equal(q('#commentCount').textContent,'0')
     assert.equal(q('#draftPins').childElementCount,0)
     assert(!q('#draftTools').hidden && !q('[data-comment]').disabled)
@@ -389,6 +419,7 @@ test('工作台离线交互', async t => {
     delete doc.comments
     doc.session=savedSession
     await poll()
+    assert.deepEqual({firstFocused,staleChoice,keptEditor},{firstFocused:true,staleChoice:false,keptEditor:true})
   })
 
   for (const [target,button] of [['main','#commentMain'],['side','#commentSide']]) {
@@ -424,7 +455,9 @@ test('工作台离线交互', async t => {
       const field=q('#commentList textarea')
       field.value='新建议'
       field.dispatchEvent(new Event('input'))
+      q(button).focus()
       await click(button)
+      assert(document.activeElement===q('#commentRetry'))
       assert.match(q('#notice span').textContent,/评论未保存/)
       assert(!q('#commentRetry').hidden && q(button).disabled)
       await click('#commentRetry')
@@ -2521,6 +2554,46 @@ test('工作台离线交互', async t => {
     assert.equal(doc.text, text())
     assert(!text().includes('选择放弃'))
   })
+  await t.test('覆盖等待期间不能载入旧版本或再次覆盖，续写仍可正常保存', async () => {
+    append('确认覆盖')
+    service.external()
+    await poll()
+    const release = service.holdSave()
+    const count = requests.length
+    const intended = text()
+    q('#overwrite').click()
+    assert.equal(q('#save span').textContent,'保存中…')
+    assert(q('#reload').disabled && q('#overwrite').disabled)
+    append('等待中续写')
+    q('#reload').click()
+    q('#overwrite').click()
+    release()
+    await wait(30)
+    assert.equal(text(), intended + '等待中续写')
+    assert.equal(doc.text, intended)
+    assert.equal(requests.length - count, 1)
+    await click('#save')
+    assert.equal(doc.text, text())
+  })
+  await t.test('覆盖失败保留冲突，说明原因并允许重新确认', async t => {
+    append('稍后再试')
+    service.external()
+    await poll()
+    const disk = doc.text
+    const original = fetch
+    let fail = true
+    t.mock.method(globalThis,'fetch',(route,options) => route==='./save' && fail
+      ? Response.json({error:'只读文档'},{status:403}) : original(route,options))
+    await click('#overwrite')
+    const reason = q('#failure').textContent
+    assert.equal(doc.text,disk)
+    assert(!q('#changed').hidden && q('#retry').hidden)
+    fail = false
+    await click('#overwrite')
+    assert.equal(doc.text,text())
+    assert(q('#changed').hidden && q('#failure').hidden)
+    assert.match(reason,/只读文档/)
+  })
   await t.test('紧凑审阅只收起对照区旁的空行，保留建议、正文和源码中的换行', async () => {
     const original = text()
     const before = '## 次级标题'
@@ -2539,6 +2612,21 @@ test('工作台离线交互', async t => {
     assert.equal(doc.text,original)
     assert.equal(requests.length,count)
     await click('button[data-mode=edit]')
+  })
+  await t.test('链式重叠的独立端点不误报正文变更，不随全部接受写入', async () => {
+    const original = text()
+    doc.suggestions = [
+      {...edit('一级','首级'),conflict:true,textConflict:false},
+      {...edit('级标','旧稿'),conflict:true,textConflict:false,latestId:'标题'},
+      {...edit('标题','新版'),conflict:true,textConflict:false,latestId:'标题',olderIds:['级标']},
+    ]
+    await poll()
+    await click('#pending')
+    assert.match(q('#clash').textContent,/重叠/)
+    assert(q('#keepLatest').hidden && q('#localBlock').hidden)
+    assert(q('#acceptAll').disabled)
+    await click('#done')
+    assert.equal(doc.text,original)
   })
   await t.test('建议返回不打断写作，逐条拒绝，全部接受跳过冲突', async () => {
     doc.suggestions = []
@@ -4383,4 +4471,41 @@ test('按决策复核提示过期意见，跳转后分别恢复同篇不同决�
   await open()
   assert.equal(mode.value,'path')
   assert.ok(q('#trAll').checked)
+})
+
+function styledWorkbench(t) {
+  const window=workbenchWindow()
+  t.after(()=>window.close())
+  const style=document.createElement('style')
+  style.textContent=readFileSync(new URL('../../web/styles.css',import.meta.url),'utf8')
+  document.head.append(style)
+}
+
+test('评论面板按正文区定位和限高，给页签和换行的底栏留出空间', t => {
+  styledWorkbench(t)
+  const panel=document.getElementById('commentsPanel')
+  const workbench=document.getElementById('workbench')
+  assert.equal(panel.closest('#workbench'),workbench)
+  assert.equal(getComputedStyle(workbench).position,'relative')
+  const style=getComputedStyle(panel)
+  assert.equal(style.position,'absolute')
+  assert.match(style.maxHeight,/100%/)
+  assert.equal(style.overflow,'auto')
+})
+
+test('任务和文档菜单允许长路径换行，顶栏保持单行', t => {
+  styledWorkbench(t)
+  document.getElementById('folderList').innerHTML=
+    '<button><span class="folder-path"><span class="folder-parent">资料/第一组</span>/<span class="file-name">春季面试</span></span></button>'
+  document.getElementById('fileList').innerHTML='<button><span class="file-name">会议纪要第一期.md</span></button>'
+  const path=document.querySelector('#folderList .folder-path')
+  assert.equal(getComputedStyle(path).display,'block')
+  for (const element of [path,path.querySelector('.file-name'),document.querySelector('#fileList .file-name')]) {
+    const label=getComputedStyle(element)
+    assert.equal(label.whiteSpace,'normal')
+    assert.equal(label.overflowWrap,'anywhere')
+  }
+  for (const id of ['folderName','filename']) {
+    assert.equal(getComputedStyle(document.getElementById(id)).whiteSpace,'nowrap')
+  }
 })

@@ -116,13 +116,12 @@ export async function detectSidebar(app,view,key,page,body) {
     if (!fresh()) return missed('stale')
     if (!last?.threadId) return missed(last?.reason)
     if (last.threadId!==id) return missed('stale')
-    const connection=task.data.current===id ? view.session : view.connections.get(id)
-    if (connection?.status==='archived') return missed('unverified')
+    const connection=view.connectionFor(id)
+    if (connection.status==='archived') return missed('unverified')
     savePageProject(app.bridge,view,binding,verified.project)
     const message=verified.desktopReadOnly ? desktopNote : undefined
-    const status={status:'connected',busy:!!connection?.busy,message}
-    if (task.data.current===id) view.session=status
-    else view.connections.set(id,status)
+    const status={status:'connected',busy:!!connection.busy,message}
+    view.setConnection(id,status)
     if (binding.kind!=='ordinary') {
       const watch=view.watching.get(id) ?? {next:0,reading:false}
       Object.assign(watch,{until:Date.now()+90000,message,observing:false})

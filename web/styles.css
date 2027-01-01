@@ -162,6 +162,12 @@ button,header,footer,#reviewTop {user-select:none;-webkit-user-select:none}
 #folderList .item-open svg {color:var(--muted)}
 #fileList button[aria-current=true] svg,#folderList button[aria-current=true] svg {color:var(--accent)}
 .file-name {flex:1;text-align:left}
+/* Keep distinguishing suffixes and parent paths visible before a file action. */
+#folderList .folder-path {display:block;text-align:left}
+#folderList .folder-path .file-name {display:inline-block;max-width:100%;vertical-align:top}
+#folderList .folder-path,#folderList .file-name,#fileList .file-name {
+  white-space:normal;overflow-wrap:anywhere
+}
 .item-row {display:flex;align-items:center;flex-wrap:wrap;border-radius:6px}
 .item-row:has([aria-current=true]),.item-row:has(.item-action[aria-expanded=true]) {background:var(--track)}
 #fileList .item-open,#folderList .item-open {flex:1;min-width:0}
@@ -821,8 +827,8 @@ body.keyboard #comparison:focus {outline:2px solid var(--ring)}
 #draftDelete {margin-right:auto}
 #draftDelete,.comment-remove {color:var(--removed)}
 #commentsPanel {
-  position:fixed;right:var(--bar-edge);bottom:48px;z-index:6;
-  width:min(370px,calc(100vw - 2 * var(--bar-edge)));max-height:min(540px,calc(100dvh - 96px));
+  position:absolute;right:var(--bar-edge);bottom:6px;z-index:6;
+  width:min(370px,calc(100% - 2 * var(--bar-edge)));max-height:min(540px,calc(100% - 12px));
   display:flex;flex-direction:column;overflow:auto;overscroll-behavior:contain;
   border-radius:13px;border:1px solid var(--hair);background:var(--paper);color:var(--ink);
   box-shadow:var(--float);font-size:var(--detail-size);line-height:var(--detail-leading)

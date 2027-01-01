@@ -197,3 +197,25 @@ test('stale confirmations, links, collisions and unavailable Trash are non-destr
   assert.equal(fs.readFileSync(outside,'utf8'),'其他')
   assert.deepEqual(fs.readdirSync(bin),[])
 })
+
+test('restart restores the original task if trash stopped after committing the removal index',async t=>{
+  const {app,first,ask,decide,restart,open}=await setup(t)
+  const doc=first.doc
+  doc.suggest(doc.synced,[{before:'',after:'未删除'}])
+  const index=app.library.indexPath
+  app.trash=()=>{
+    // Simulate an unavailable index during rollback. No native move took place.
+    app.library.indexPath=join(app.library.home,'missing','library.json')
+    throw new Error('interrupted')
+  }
+  await assert.rejects(decide(await ask(first,'trashdocument',{name:doc.name})))
+  app.library.indexPath=index
+  for (let attempt=0;attempt<2;attempt++) {
+    const next=await restart()
+    assert.equal(next.library.index.find(r=>r.id===doc.id).path,doc.path)
+    const restored=await open()
+    assert.equal(restored.doc.id,doc.id)
+    assert.deepEqual(restored.doc.data.pending.map(s=>s.after),['未删除'])
+    assert.equal(fs.readFileSync(doc.path,'utf8'),'')
+  }
+})

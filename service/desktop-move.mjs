@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { Failure } from './library.mjs'
+import { Failure } from './failure.mjs'
 
 // This exchange runs only on the menu app's private stdio connection.
 // No browser request can provide a project name, reply token or outcome.

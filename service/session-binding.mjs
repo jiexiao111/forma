@@ -87,8 +87,7 @@ export function savePageProject(bridge,view,binding,project) {
     view.watching.delete(id)
     bridge.forget?.(id)
     const status={status:'offline',busy:false,message:'无法保存会话目录，请重新连接。'}
-    if (view.task.data.current===id) view.session=status
-    else view.connections.set(id,status)
+    view.setConnection(id,status)
     throw error
   }
 }

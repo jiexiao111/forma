@@ -335,7 +335,8 @@ export function setupTaskReview(request,ready,submit,openDocument,restore) {
         pick.append(box)
         change.append(pick)
         if (s.conflict) {
-          const hint=s.latestId ? '建议重叠 · '+(s.olderIds?'最新':'较早')+(s.textConflict?' · 正文已变':'') : '正文已变'
+          const hint=s.latestId ? '建议重叠 · '+(s.olderIds?'最新':'较早')+(s.textConflict?' · 正文已变':'') :
+            s.textConflict===false ? '建议重叠' : '正文已变'
           const actions=node('div',undefined,'tr-options')
           change.append(node('strong',hint),actions)
           function action(label,fn) {
