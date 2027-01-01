@@ -373,7 +373,7 @@ test('工作台离线交互', async t => {
   assert.equal(q('#modes [aria-pressed=true]').dataset.mode,'edit')
   assert(!view.state.readOnly)
 
-  await t.test('选文只暂存，气泡与列表同步，忙碌时明确发送，侧聊缺失不代发', async () => {
+  await t.test('选文只暂存，打开侧聊失败保留备注，多个侧聊选定后再发送', async () => {
     const savedSession=doc.session, url=location.href
     const currentId='c962cf39-860f-47c8-859a-8f95619fadaa'
     doc.session={...savedSession,currentId,pageId:currentId,busy:true,kind:'ordinary'}
@@ -384,6 +384,7 @@ test('工作台离线交互', async t => {
       assert.equal(data.documentId,'A')
       assert.equal(data.revision,doc.comments.revision)
       if (route==='./commenttargets') { await lookup?.promise; return {sides} }
+      if (route==='./commentsend' && data.createSide) return {...doc.comments,error:'侧聊未就绪，评论已保留。'}
       if (route==='./commentsend') await pending.promise
       return doc.comments={revision:data.revision+1,items:data.items ?? []}
     }
@@ -422,9 +423,12 @@ test('工作台离线交互', async t => {
     assert.match(q('#commentMessage').textContent,/侧聊只讨论.*主聊送审/)
     q('#commentSide').focus()
     await click('#commentSide')
-    assert.match(q('#commentMessage').textContent,/打开侧聊/)
+    assert.equal(q('#commentMessage').textContent,'侧聊未就绪，评论已保留。')
     assert(document.activeElement===q('#commentSide'))
-    assert.equal(requests.at(-1).route,'./commenttargets')
+    assert.equal(q('#commentList textarea').value,'保留细节')
+    assert.equal(requests.at(-1).target,'side')
+    assert.equal(requests.at(-1).createSide,true)
+    const afterFailure=requests.length
     sides=[{id:'x',title:'第一条'},{id:'y',title:'第二条'}]
     await click('#commentSide')
     const firstFocused=document.activeElement===q('#commentSides button')
@@ -449,12 +453,15 @@ test('工作台离线交互', async t => {
     assert(q('#commentSides').hidden)
     assert.match(q('#commentMessage').textContent,/侧聊只讨论/)
     assert.equal(q('#commentList textarea').value,'保留细节')
-    assert(!requests.slice(at).some(r=>r.route==='./commentsend'))
+    assert(!requests.slice(afterFailure).some(r=>r.route==='./commentsend'))
     sides=[{id:'x',title:'第一条'},{id:'z',title:'新讨论'}]
     await click('#commentSide')
     assert.equal(q('#commentSides button:last-child').textContent,'新讨论')
     await click('#commentSides button:last-child')
     assert.equal(requests.at(-1).sideId,'z')
+    assert(!('createSide' in requests.at(-1)))
+    assert.equal(requests.slice(afterFailure).filter(r=>r.route==='./commentsend').length,1)
+    assert.equal(q('#commentMessage').textContent,'正在打开侧聊，就绪后自动发送…')
     assert.equal(requests.at(-1).currentId,currentId)
     assert(q('#commentMain').disabled)
     await poll()
@@ -545,7 +552,7 @@ test('工作台离线交互', async t => {
       assert.deepEqual(sent,[])
       assert(!requests.slice(at).some(r=>r.route==='./commenttargets'))
       await click(button)
-      assert.equal(q('#commentMessage').textContent,'正在发送…')
+      assert.equal(q('#commentMessage').textContent,target==='side' ? '正在打开侧聊，就绪后自动发送…' : '正在发送…')
       assert(q(button).disabled)
       assert.deepEqual(sent,[[target,'新建议']])
       receipt.resolve()
@@ -3817,6 +3824,144 @@ function checkWorkbenchMode(view, doc, mode) {
 }
 
 for (const [surface,label] of [['browser','独立浏览器'],['','Codex 侧边栏'],['files','所有文件']]) {
+  test(label+'发送评论只请求一次，仅可见且就绪的专属侧栏回复探测',async t=>{
+    const window=workbenchWindow(surface ? '?surface='+surface : '')
+    const {doc,requests}=mockService(t)
+    t.mock.method(globalThis,'setInterval',()=>0)
+    const q=s=>document.querySelector(s)
+    const poll=async()=>{ document.dispatchEvent(new Event('visibilitychange')); await wait(0) }
+    const pending=Promise.withResolvers()
+    const item={id:'a',from:2,to:6,source:'一级标题',text:'一级标题',note:'换个标题'}
+    doc.comments={revision:1,items:[item]}
+    doc.commentProbe='first'
+    doc.comment=async route=>{
+      if (route==='./commentready') return {ok:true}
+      await pending.promise
+      return doc.comments={revision:2,items:[]}
+    }
+    if (surface==='files') {
+      doc.local=true
+      doc.session={status:'connected',bound:true,history:[]}
+    } else {
+      Object.assign(doc.session,{currentId:'main',pageId:'main',status:surface ? 'connected' : 'connecting'})
+    }
+    const {EditorView}=await import('../../web/vendor.js')
+    await import('../../web/app.js?commentSurface='+surface)
+    await wait(0)
+    const view=EditorView.findFromDOM(q('.cm-content'))
+    t.after(()=>{view.destroy();window.close()})
+    q('#commentsToggle').click()
+    const send=q('#commentMain')
+    assert.deepEqual(requests,[])
+    if (surface==='files') {
+      assert(send.disabled)
+      send.click()
+      doc.session.commentToken='opaque'
+    } else if (!surface) {
+      doc.session.status='connected'
+      doc.session.pageId='other'
+      await poll()
+      assert(send.disabled)
+      assert.deepEqual(requests,[])
+      doc.session.pageId=doc.session.currentId
+      const delayed=Promise.withResolvers()
+      doc.waitForState=delayed.promise
+      await poll()
+      Object.defineProperty(document,'hidden',{configurable:true,value:true})
+      delayed.resolve()
+      await wait(0)
+      delete document.hidden
+      delete doc.waitForState
+      assert.deepEqual(requests,[])
+    }
+    doc.commentProbe='second'
+    await poll()
+    assert.deepEqual(requests,surface ? [] :
+      [{route:'./commentready',documentId:doc.id,currentId:'main',probe:'second'}])
+    delete doc.commentProbe
+    assert(!send.hidden && !send.disabled)
+    // macOS WebKit focuses the nearest focusable ancestor on mouse down.
+    // Focusing #workbench instead would dismiss the panel before click.
+    const ancestor=send.closest('[tabindex]')
+    assert.equal(ancestor,q('#commentsPanel'))
+    assert.equal(ancestor.tabIndex,-1)
+    ancestor.focus()
+    assert(!q('#commentsPanel').hidden)
+    send.click()
+    await wait(0)
+    assert(send.disabled && q('#commentSide').disabled)
+    if (surface) assert.match(q('#commentMessage').textContent,/侧栏就绪后自动发送/)
+    assert.equal(requests.at(-1).route,'./commentsend')
+    assert.equal(q('#commentList textarea').value,item.note)
+    send.click()
+    await poll()
+    assert.equal(q('#commentCount').textContent,'1')
+    pending.resolve()
+    await wait(0)
+    const sent=requests.filter(r=>r.route==='./commentsend')
+    assert.equal(sent.length,1)
+    assert.equal(sent[0].currentId,surface==='files'?'opaque':'main')
+    assert.equal(sent[0].waitForSidebar,surface ? true : undefined)
+    assert.equal(sent[0].target,'main')
+    assert(!('createSide' in sent[0]) && !('sideId' in sent[0]))
+    assert.equal(sent[0].documentId,doc.id)
+    assert.equal(sent[0].revision,1)
+    assert.equal(q('#commentCount').textContent,'0')
+    assert.equal(view.state.doc.toString(),initial)
+  })
+
+  test(label+'一键发送到侧聊，首次请求创建，已有一个时直接复用',async t=>{
+    const window=workbenchWindow(surface ? '?surface='+surface : '')
+    const {doc,requests}=mockService(t)
+    t.mock.method(globalThis,'setInterval',()=>0)
+    const q=s=>document.querySelector(s)
+    const item={id:'a',from:2,to:6,source:'一级标题',text:'一级标题',note:'换个标题'}
+    const currentId=surface==='files' ? 'opaque' : 'main'
+    if (surface==='files') {
+      doc.local=true
+      doc.session={status:'connected',bound:true,commentToken:currentId,history:[]}
+    } else Object.assign(doc.session,{currentId,pageId:currentId})
+    const {EditorView}=await import('../../web/vendor.js')
+    await import('../../web/app.js?sideComment='+surface)
+    await wait(0)
+    const view=EditorView.findFromDOM(q('.cm-content'))
+    t.after(()=>{view.destroy();window.close()})
+    for (const sides of [[],[{id:'existing',title:'讨论'}]]) {
+      const pending=Promise.withResolvers()
+      const revision=sides.length ? 3 : 1
+      doc.comments={revision,items:[item]}
+      doc.comment=async route=>{
+        if (route==='./commenttargets') return {sides}
+        await pending.promise
+        return doc.comments={revision:revision+1,items:[]}
+      }
+      document.dispatchEvent(new Event('visibilitychange'))
+      await wait(0)
+      const at=requests.length
+      q('#commentsToggle').click()
+      const side=q('#commentSide')
+      side.focus()
+      side.click()
+      await wait(0)
+      assert(side.disabled && q('#commentMain').disabled)
+      assert.equal(document.activeElement,q('#commentMessage'))
+      assert.equal(q('#commentMessage').textContent,'正在打开侧聊，就绪后自动发送…')
+      assert.equal(q('#commentList textarea').value,item.note)
+      side.click()
+      q('#commentMain').click()
+      pending.resolve()
+      await wait(0)
+      assert.deepEqual(requests.slice(at),[
+        {route:'./commenttargets',documentId:doc.id,currentId,revision},
+        {route:'./commentsend',documentId:doc.id,currentId,revision,target:'side',
+          ...(sides.length ? {sideId:'existing'} : {createSide:true}),...(surface && {waitForSidebar:true})}
+      ])
+      assert.equal(q('#commentCount').textContent,'0')
+      assert.match(q('#notice span').textContent,/已提交到侧聊.*转交主聊/)
+      assert.equal(view.state.doc.toString(),initial)
+    }
+  })
+
   test(surface === 'files' ? '所有文件默认阅读，切换模式后保留选择与正文' : label+'默认编辑，不读写所有文件的模式和位置', async t => {
     const window = workbenchWindow(surface ? '?surface='+surface : '')
     const postMessage = t.mock.fn(async ()=>'source')

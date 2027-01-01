@@ -1,8 +1,8 @@
 import AppKit
 import ApplicationServices
 
-/// A passive check of the Codex window. Never brings Codex forward, opens
-/// menus, or attempts to select a chat. Only a preapproved ID can be returned.
+/// Session detection is passive. Only an explicit side-chat request may
+/// select a native tab. Both paths accept only service-approved choices.
 struct SidebarCheck: Decodable {
     struct Choice: Decodable {
         let id, title: String
@@ -12,6 +12,30 @@ struct SidebarCheck: Decodable {
     let url: URL?
     let fileLaunch: Bool?
     let choices: [Choice]
+    struct SideChat: Decodable {
+        let parent, parentTitle: String
+        let create: Bool?
+    }
+    let sideChat: SideChat?
+
+    func check() -> (result: String, threadId: String) {
+        guard let sideChat else { return identify() }
+        guard AXIsProcessTrusted() else { return ("permission", "") }
+        guard fileLaunch == true, let url, url.scheme == "http", url.host == "127.0.0.1", url.port != nil,
+              choices.count == 1, let side = choices.first, !side.title.isEmpty, !sideChat.parentTitle.isEmpty,
+              UUID(uuidString: sideChat.parent) != nil, UUID(uuidString: side.id) != nil, (side.id == sideChat.parent) == (sideChat.create == true)
+        else { return ("unavailable", "") }
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex")
+        guard apps.count == 1, let process = apps.first else { return ("unavailable", "") }
+        let app = AXUIElementCreateApplication(process.processIdentifier)
+        AXUIElementSetMessagingTimeout(app, 0.4)
+        guard let value = attribute(app,"AXMainWindow"), CFGetTypeID(value) == AXUIElementGetTypeID() else { return ("panel", "") }
+        let window = value as! AXUIElement
+        let chat = AttachedChat(process: process, app: app, window: window, url: url,
+                                parent: sideChat.parentTitle, title: side.title)
+        let result = sideChat.create == true ? chat.create() : chat.open()
+        return (result, result == "matched" ? side.id : "")
+    }
 
     private func matchesProject(_ group: String, _ choice: Choice) -> Bool {
         // A pinned or unassigned chat may only have an ungrouped row.
@@ -27,7 +51,7 @@ struct SidebarCheck: Decodable {
         let process: NSRunningApplication
         if files {
             let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex")
-            guard url == nil, apps.count == 1, let codex = apps.first else { return ("unavailable", "") }
+            guard apps.count == 1, let codex = apps.first else { return ("unavailable", "") }
             process = codex
         } else {
             guard let url, url.scheme == "http", url.host == "127.0.0.1", url.port != nil else {
@@ -45,6 +69,22 @@ struct SidebarCheck: Decodable {
         }
         let window = value as! AXUIElement
         guard attribute(window,"AXMain") as? Bool == true else { return ("window", "") }
+        // A comment already has a binding. Only check whether its private
+        // panel is on screen, even when the Files window owns keyboard focus.
+        // Empty chats need not have a row in the conversation list yet.
+        if files, let url {
+            guard choices.count == 1, url.scheme == "http", url.host == "127.0.0.1", url.port != nil,
+                  !process.isHidden, attribute(window, "AXMinimized") as? Bool != true else { return ("window", "") }
+            var found = false
+            let deadline = ProcessInfo.processInfo.systemUptime + 1.5
+            visit(window, until: deadline, done: { found }) { element, role, _ in
+                guard role == "AXWebArea", let address = attribute(element, "AXURL") as? URL else { return true }
+                found = address == url && height(element) > 0
+                return address.scheme == "app"
+            }
+            guard found, attribute(window, "AXMain") as? Bool == true else { return ("panel", "") }
+            return ("matched", choices[0].id)
+        }
         var host, panel: AXUIElement?
         var rows: [(AXUIElement, String)] = []
         let deadline = ProcessInfo.processInfo.systemUptime + 1.5
@@ -91,6 +131,184 @@ struct SidebarCheck: Decodable {
         }
         guard matches.count == 1, let choice = matches.first else { return ("ambiguous", "") }
         return ("matched", choice.id)
+    }
+}
+
+// Opening codex://threads/<child> would replace the parent conversation.
+// Use the parent's existing tabs or its own Side chats summary. Never click
+// a transcript link, a search result or a control inside a browser page.
+private struct AttachedChat {
+    let process: NSRunningApplication
+    let app, window: Element
+    let url: URL
+    let parent, title: String
+    private let deadline = ProcessInfo.processInfo.systemUptime + 4.5
+
+    private struct State {
+        var parent = false, workbench = false, ready = false, summary = false
+        var tabs: [Element] = [], rows: [Element] = []
+    }
+
+    private var current: Bool {
+        !process.isHidden && attribute(window,"AXMain") as? Bool == true &&
+            attribute(window,"AXMinimized") as? Bool != true &&
+            attribute(app,"AXMainWindow").map { CFEqual(window, $0) } == true
+    }
+
+    // The desktop initially labels the tab “Side chat”, while thread/list
+    // reports the inherited parent title until the chat is renamed.
+    private let sideNames = ["Side chat", "侧聊", "侧边聊天", "側邊聊天", "侧边对话"]
+    private let newNames = ["New tab", "新建标签页", "新标签页", "新增分頁"]
+
+    private func defaultTitle(_ name: String) -> Bool {
+        sideNames.contains { base in
+            name == base || (name.hasPrefix(base + " ") && Int(name.dropFirst(base.count + 1)) != nil)
+        }
+    }
+
+    private func matches(_ name: String) -> Bool {
+        name == title || (title == parent && sideNames.contains(name))
+    }
+
+    private func scan() -> State {
+        var state = State()
+        visit(window, until: deadline) { element, role, _ in
+            if role == "AXWebArea" {
+                guard let address = attribute(element,"AXURL") as? URL else { return false }
+                if address.scheme == "app" {
+                    state.parent = !parent.isEmpty && label(element) == parent
+                    return true
+                }
+                if address == url && height(element) > 0 { state.workbench = true }
+                return false
+            }
+            if role == "AXRadioButton", string(element,"AXSubrole") == "AXTabButton",
+               string(element,"AXDOMIdentifier").hasPrefix("app-shell-tab-"), matches(label(element)),
+               height(element) > 0 { state.tabs.append(element) }
+            if role == "AXButton", height(element) > 0 {
+                if summaryItem(element) { state.summary = true }
+                if matches(label(element)), let row = attribute(element,"AXParent"),
+                   summaryItem(row as! Element) { state.rows.append(element) }
+            }
+            if role == "AXGroup", string(element,"AXSubrole") == "AXTabPanel" {
+                if matches(label(element)), height(element) > 0, hasComposer(element) { state.ready = true }
+                // The Forma web area may be a descendant of the selected tab.
+                return !matches(label(element))
+            }
+            return true
+        }
+        return state
+    }
+
+    private func summaryItem(_ e: Element) -> Bool {
+        (attribute(e,"AXDOMClassList") as? [String])?.contains("group/summary-panel-item") == true
+    }
+
+    private func hasComposer(_ panel: Element) -> Bool {
+        var ready = false
+        visit(panel, until: deadline, done: { ready }, includeInputs: true) { e, role, _ in
+            if role == "AXTextArea", attribute(e,"AXEnabled") as? Bool == true, height(e) > 0,
+               (attribute(e,"AXDOMClassList") as? [String])?.contains("ProseMirror") == true { ready = true }
+            return role != "AXWebArea" && role != "AXTextArea"
+        }
+        return ready
+    }
+
+    private func toggleSummary() -> Bool {
+        guard current, process.isActive, let bar = attribute(app,"AXMenuBar") else { return false }
+        let names = ["Toggle Pinned Summary", "切换固定摘要", "切换置顶摘要", "切換釘選摘要"]
+        let commands = children(bar as! Element).flatMap(children).flatMap(children).filter {
+            names.contains(label($0)) && attribute($0,"AXEnabled") as? Bool == true
+        }
+        guard commands.count == 1 else { return false }
+        return (try? action(commands[0],"AXPress")) != nil
+    }
+
+    // A loaded parent already has an active writer. Let that same desktop
+    // create its persistent child. A panel miss is safe to retry only before
+    // pressing New tab. Never retry a creation after either button is pressed.
+    func create() -> String {
+        guard current else { return "panel" }
+        let initial = scan()
+        guard initial.workbench && initial.parent else { return "panel" }
+        if !process.isActive { DispatchQueue.main.sync { _ = process.activate(options: []) } }
+        enum Step { case newTab, sideChat, composer }
+        var step = Step.newTab
+        repeat {
+            guard current, process.isActive else { return "inactive" }
+            var buttons: [Element] = []
+            var ready = false, selected = false, sameParent = false
+            visit(window, until: deadline) { e,role,_ in
+                if role == "AXWebArea" {
+                    guard (attribute(e,"AXURL") as? URL)?.scheme == "app" else { return false }
+                    sameParent = label(e) == parent
+                    return true
+                }
+                if role == "AXGroup", string(e,"AXSubrole") == "AXTabPanel" {
+                    if step == .sideChat && newNames.contains(label(e)) {
+                        visit(e, until: deadline) { item,kind,_ in
+                            if kind == "AXButton", sideNames.contains(label(item)), height(item) > 0 {
+                                buttons.append(item)
+                            }
+                            return kind != "AXWebArea"
+                        }
+                    } else if step == .composer && defaultTitle(label(e)) && height(e) > 0 {
+                        ready = hasComposer(e)
+                    }
+                    return false
+                }
+                if role == "AXRadioButton", string(e,"AXSubrole") == "AXTabButton",
+                   attribute(e,"AXSelected") as? Bool == true, defaultTitle(label(e)) {
+                    selected = true
+                }
+                if step == .newTab, role == "AXButton", newNames.contains(label(e)), height(e) > 0 {
+                    buttons.append(e)
+                }
+                return true
+            }
+            guard sameParent && current && process.isActive else { return "inactive" }
+            if ready && selected { return "matched" }
+            if buttons.count == 1 {
+                guard (try? action(buttons[0],"AXPress")) != nil else { return "unavailable" }
+                step = step == .newTab ? .sideChat : .composer
+            }
+            Thread.sleep(forTimeInterval: 0.15)
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        return "timeout"
+    }
+
+    func open() -> String {
+        var openedSummary = false, pressed = false
+        repeat {
+            guard current else { return pressed || openedSummary ? "inactive" : "panel" }
+            let state = scan()
+            guard current, ProcessInfo.processInfo.systemUptime < deadline else { return "timeout" }
+            let tab = state.tabs.first
+            let selected = tab.map { attribute($0,"AXSelected") as? Bool == true } == true
+            // Require the private address on the first check, even if a
+            // different parent and its selected tab have identical names.
+            guard state.parent && (state.workbench || pressed) else {
+                return pressed || openedSummary ? "inactive" : "panel"
+            }
+            guard state.tabs.count <= 1 && state.rows.count <= 1 else { return "ambiguous" }
+            if selected && state.ready {
+                if openedSummary && state.summary { _ = toggleSummary() }
+                return "matched"
+            }
+            if !pressed && !selected {
+                if !process.isActive {
+                    DispatchQueue.main.sync { _ = process.activate(options: []) }
+                } else if let target = tab ?? state.rows.first {
+                    guard matches(label(target)), (try? action(target,"AXPress")) != nil else { return "unavailable" }
+                    pressed = true
+                } else if !state.summary && !openedSummary {
+                    guard toggleSummary() else { return "unavailable" }
+                    openedSummary = true
+                }
+            }
+            Thread.sleep(forTimeInterval: 0.12)
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        return "timeout"
     }
 }
 
@@ -311,7 +529,7 @@ private func action(_ e: Element, _ name: String) throws {
 private func dismiss(_ menu: Element) { try? action(menu, "AXCancel") }
 
 private func visit(_ root: Element, limit: Int = 2500, until deadline: TimeInterval? = nil, done: () -> Bool = { false },
-                   _ inspect: (Element,String,String) -> Bool) {
+                   includeInputs: Bool = false, _ inspect: (Element,String,String) -> Bool) {
     var queue: [(Element,String)] = [(root,"")]
     var i = 0
     while i < queue.count && i < limit && !done() {
@@ -319,7 +537,7 @@ private func visit(_ root: Element, limit: Int = 2500, until deadline: TimeInter
         let (e, group) = queue[i]
         i += 1
         let role = string(e,"AXRole")
-        if ["AXMenuBar","AXTextArea","AXTextField","AXStaticText","AXImage"].contains(role) { continue }
+        if ["AXMenuBar","AXTextField","AXStaticText","AXImage"].contains(role) || (!includeInputs && role == "AXTextArea") { continue }
         guard inspect(e,role,group) else { continue }
         let next = role == "AXList" ? label(e) : group
         for child in children(e) { queue.append((child,next)) }

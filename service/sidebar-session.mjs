@@ -10,13 +10,13 @@ export class SidebarChecks {
     this.notify=notify
     this.timeout=timeout
   }
-  request({url,choices,fileLaunch}) {
+  request({url,choices,fileLaunch,sideChat}) {
     if (this.#pending.size>=6) return Promise.resolve({reason:'unavailable'})
     const token=randomUUID()
     return new Promise(resolve=>{
-      const timer=setTimeout(()=>this.finish({token,result:'timeout'}),this.timeout)
+      const timer=setTimeout(()=>this.finish({token,result:'timeout'}),sideChat ? this.timeout*2 : this.timeout)
       this.#pending.set(token,{resolve,timer,choices})
-      try { this.notify({event:'checkSidebar',sidebar:{token,url,choices,fileLaunch}}) }
+      try { this.notify({event:'checkSidebar',sidebar:{token,url,choices,fileLaunch,...(sideChat && {sideChat})}}) }
       catch { this.finish({token}) }
     })
   }

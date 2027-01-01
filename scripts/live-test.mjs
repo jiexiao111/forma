@@ -9,7 +9,7 @@ import {atomicWrite} from '../service/library.mjs'
 import {Workbench} from '../service/workbench.mjs'
 import {CodexBridge} from '../service/codex.mjs'
 import {serve} from '../service/http.mjs'
-import {removeProject,withClient} from './live-project.mjs'
+import {removeProject,sideRegistration,withClient} from './live-project.mjs'
 
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 function scope() {
@@ -47,7 +47,8 @@ async function cleanup({base,owner},id,own=false) {
     catch (error) { if (error.code!=='ESRCH') throw error }
   }
   if (!Array.isArray(record.threads) || !record.threads.every(t=>uuid.test(t.id) &&
-      t.source?.startsWith('forma-doc:') && uuid.test(t.source.slice(10))) ||
+      (t.parent!==undefined && uuid.test(t.parent) && t.source==='user' ||
+       t.source?.startsWith('forma-doc:') && uuid.test(t.source.slice(10)))) ||
       (record.project!==null && !uuid.test(record.project)) ||
       (!record.project && record.threads.length)) throw Error('测试资源登记不完整。')
   if (record.creating) throw Error('创建结果未确认，请核对临时工程。')
@@ -130,10 +131,20 @@ export async function withLiveTest(run,{codex=false}={}) {
       save()
       return threadId
     }
+    // Only the ID explicitly observed from this test's native Side chat action.
+    async function registerSide(parent,id) {
+      if (!project || ![parent,id].every(s=>typeof s==='string' && uuid.test(s))) throw Error('测试侧聊编号异常。')
+      const client=await bridge.commentClient()
+      const entry=await sideRegistration(client,record.project,roots,record.threads,parent,id)
+      if (record.threads.some(t=>t.id===id)) throw Error('测试侧聊已登记。')
+      record.threads.push(entry)
+      save()
+      return id
+    }
     const events=[]
     app=new Workbench({home,bridge,notify:event=>events.push(event)})
     server=await serve(app)
-    return await run({root,home,roots,app,events,project})
+    return await run({root,home,roots,app,events,project,registerSide})
   } finally {
     if (server) await new Promise(done=>{server.close(done);server.closeAllConnections()})
     await app?.close()
