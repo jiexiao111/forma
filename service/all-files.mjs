@@ -201,7 +201,10 @@ async function fileSession(app,{operation,docId,choice},target) {
   }
   const current=library.open({docId})
   const task=selected ? library.record(owners.get(selected.id)) : app.taskFor(current).task
-  const v=await app.openSelection(current,task,{id:selected?.id,allArchived:!!choices.length && !selected,
+  const fileLaunch={docId,validate() {
+    if (order!==app.openOrder || selection!==app.fileSelection || doc.path!==target()) throw stale()
+  }}
+  const v=await app.openSelection(current,task,{id:selected?.id,allArchived:!!choices.length && !selected,fileLaunch,
     kind:choice==='new-ordinary' ? 'ordinary' : choice==='new' ? 'readonly' : undefined})
   if (v.doc.id!==docId || order!==app.openOrder || selection!==app.fileSelection || doc.path!==file) throw stale()
   if (!app.link(v)) throw new Failure(v.session.message || '暂时无法打开 Codex，请稍后再试。',503)

@@ -277,6 +277,86 @@ test('the file window can create the first chat using Codex defaults without gra
   assert.equal((await session(app,doc)).fileSessions[0].kind,'ordinary')
 })
 
+async function sharedProjectFile(t) {
+  const {app,root}=setup(t)
+  app.origin='http://127.0.0.1:12345'
+  const [extra,primary]=['01_forma','00_temp'].map(name=>({id:randomUUID(),name,path:join(root,name)}))
+  const projects=[extra,primary], created=[]
+  for (const p of projects) mkdirSync(p.path)
+  app.bridge.projects=async ({allRoots}={})=>allRoots ? [extra,{...extra,path:primary.path},...projects.slice(1)] : projects
+  app.bridge.create=async data=>{created.push(data);return randomUUID()}
+  await app.command({action:'setDefaultProject',projectId:extra.id})
+  const path=join(primary.path,'提纲.md')
+  writeFileSync(path,'原稿')
+  await list(app)
+  const {docId}=await manage(app,path,'open')
+  return {app,doc:{path,id:docId},projects,created}
+}
+
+test('Files prefers the primary root over a secondary default and reuses the binding after a tie appears',async t=>{
+  const {app,doc,projects,created}=await sharedProjectFile(t)
+  const [extra,primary]=projects
+  let prompts=0
+  app.chooseProject=async()=>{prompts++}
+  const first=await session(app,doc,'new-ordinary')
+  assert.equal(created[0].project.id,primary.id)
+  assert.equal(created[0].cwd,primary.path)
+  assert.equal(app.state(app.current).session.kind,'ordinary')
+  projects.push({...primary,id:randomUUID()})
+  assert.equal((await session(app,doc,'recent')).url,first.url)
+  assert.equal(created.length,1)
+  assert.equal(prompts,0)
+  assert.equal(app.library.defaultProject.id,extra.id)
+})
+
+test('Files allows cancelling and retrying a primary tie without changing the default or permission mode',async t=>{
+  const {app,doc,projects,created}=await sharedProjectFile(t)
+  const [extra,primary]=projects, other={...primary,id:randomUUID()}
+  projects.push(other)
+  const prompts=[]
+  app.chooseProject=async prompt=>{prompts.push(prompt);return prompts.length===1 ? undefined : other.id}
+  assert.deepEqual(await session(app,doc,'new'),{cancelled:true})
+  assert.equal(created.length,0)
+  assert.deepEqual((await session(app,doc)).fileSessions,[])
+  assert.equal(app.fileSelection.doc.id,doc.id)
+  assert.equal(readFileSync(doc.path,'utf8'),'原稿')
+  await session(app,doc,'new')
+  assert.equal(prompts.length,2)
+  for (const prompt of prompts) {
+    assert.equal(prompt.docId,doc.id)
+    assert.equal(prompt.folder,primary.path)
+    assert.deepEqual(new Set(prompt.projects.map(p=>p.id)),new Set([primary.id,other.id]))
+  }
+  assert.equal(created.length,1)
+  assert.equal(created[0].project.id,other.id)
+  assert.equal(app.state(app.current).session.kind,'readonly')
+  assert.equal(app.library.defaultProject.id,extra.id)
+})
+
+test('Files refuses a project removed while the picker is open without silently choosing the remaining project',async t=>{
+  const {app,doc,projects,created}=await sharedProjectFile(t)
+  const [extra,primary]=projects
+  projects.push({...primary,id:randomUUID()})
+  app.chooseProject=async()=>projects.pop().id
+  await assert.rejects(session(app,doc,'new-ordinary'),/工程.*变化/)
+  assert.equal(projects.length,2)
+  assert.equal(created.length,0)
+  assert.equal(app.library.defaultProject.id,extra.id)
+})
+
+test('Files discards a delayed project choice before creating a chat if the active file changed',async t=>{
+  const {app,doc,projects,created}=await sharedProjectFile(t)
+  const other=app.library.newDocument(), primary=projects[1]
+  projects.push({...primary,id:randomUUID()})
+  app.chooseProject=async()=>{
+    await manage(app,other.path,'open')
+    return primary.id
+  }
+  await assert.rejects(session(app,doc,'new'),/已变化/)
+  assert.equal(app.fileSelection.doc.id,other.id)
+  assert.equal(created.length,0)
+})
+
 test('only the explicit new action creates the first Codex session and archived chats stay in history',async t=>{
   const {app,calls}=setup(t)
   app.origin='http://127.0.0.1:12345'

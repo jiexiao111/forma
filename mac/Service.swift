@@ -13,6 +13,13 @@ struct CodexProject: Decodable, Equatable {
     let path: String?
 }
 
+struct ProjectChoice: Decodable {
+    let token, folder: String
+    let expiresAt: Double
+    let docId: String?
+    let projects: [CodexProject]
+}
+
 enum SessionMode: String, Codable, CaseIterable {
     case readonly, ordinary
 
@@ -92,6 +99,7 @@ struct Response: Decodable {
     let fromSidebar: Bool?
     let id: Int?
     let ok: Bool?
+    let cancelled: Bool?
     let draftsPath, currentId, docId, path, url, browserUrl: String?
     let drafts, recent: [Document]?
     let folders: [FileGroup]?
@@ -101,6 +109,7 @@ struct Response: Decodable {
     let fileTarget: FileSession?
     let reviewID, reviewState: String?
     let projects: [CodexProject]?
+    let projectChoice: ProjectChoice?
     let defaultProject: CodexProject?
     let defaultSessionMode: SessionMode?
     let confirmation: FolderConfirmation?
@@ -297,6 +306,18 @@ final class LocalService {
         guard child?.isRunning == true, let input else { return }
         // A wake-up hint only. Never transmit window, app or session details.
         try? input.write(contentsOf: Data("{\"action\":\"codexActivated\"}\n".utf8))
+    }
+
+    func chooseProject(_ prompt: ProjectChoice, pick: () -> String?) {
+        guard let process = child, let pipe = input, process.isRunning else { return }
+        let projectID = pick() ?? ""
+        // Menu tracking runs a nested event loop. Never send its result to a new service.
+        guard child === process, input === pipe, process.isRunning else { return }
+        do {
+            var bytes = try JSONEncoder().encode(["action": "projectResult", "token": prompt.token, "projectId": projectID])
+            bytes.append(10)
+            try pipe.write(contentsOf: bytes)
+        } catch { onStop?(ServiceError.stopped) }
     }
 
     func checkSidebar(_ check: SidebarCheck) {

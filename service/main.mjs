@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import { createInterface } from 'node:readline'
 import { home, defaultPort, enableAgent, options } from './profile.mjs'
 import { DesktopMoves } from './desktop-move.mjs'
+import { ProjectChoices } from './project-choice.mjs'
 import { SidebarChecks } from './sidebar-session.mjs'
 import { Workbench } from './workbench.mjs'
 import { atomicWrite } from './library.mjs'
@@ -13,9 +14,10 @@ process.umask(0o077)
 const notify=event=>process.stdout.write(JSON.stringify(event)+'\n')
 const moves=new DesktopMoves(notify)
 const sidebar=new SidebarChecks(notify)
+const choices=new ProjectChoices(notify)
 let app,server
 try {
-  app=new Workbench({home,notify,onVisible,...options(moves,sidebar)})
+  app=new Workbench({home,notify,onVisible,chooseProject:choice=>choices.request(choice),...options(moves,sidebar)})
   server=await serve(app,defaultPort)
 } catch (error) {
   const message=error.code==='EADDRINUSE'
@@ -60,12 +62,16 @@ async function reply(cmd) {
     notify({id:cmd.id,ok:true,...result})
   } catch(e) { notify({id:cmd?.id,ok:false,error:describe(e)}) }
 }
+// Keep mutating commands serialized while allowing the native picker to
+// reply on this same pipe, even with other requests queued ahead of it.
+let queue=Promise.resolve(), quit
 for await (const line of input) {
   let cmd
   try { cmd=JSON.parse(line) }
   catch { notify({ok:false,error:'菜单请求无效。'}); continue }
-  if (cmd?.action==='quit') { notify({id:cmd.id,ok:true});break }
+  if (cmd?.action==='quit') { quit=cmd; break }
   // Keep reading the private pipe while Codex is waiting for user consent.
+  if (cmd?.action==='projectResult') { choices.finish(cmd); continue }
   if (cmd?.action==='conversationResult') { moves.finish(cmd); continue }
   if (cmd?.action==='sidebarResult') { sidebar.finish(cmd); continue }
   if (cmd?.action==='codexActivated') { app.foregroundEpoch++; continue }
@@ -74,6 +80,9 @@ for await (const line of input) {
     cmd.file?.operation==='launch' && cmd.file.choice==='recent')
   if (cmd?.action==='projects' || cmd?.action==='allFiles' || filesCheck ||
       cmd?.action==='resolveFolder' && cmd.decision?.choice==='rebind') void reply(cmd)
-  else await reply(cmd)
+  else queue=queue.then(()=>reply(cmd))
 }
+choices.close()
+await queue
+if (quit) notify({id:quit.id,ok:true})
 await stop()
