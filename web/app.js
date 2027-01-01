@@ -292,7 +292,7 @@ function showSessionLabel(link, id, fallback, kind, current = false) {
   const {title,project,archive,description} = sessionName(id,fallback)
   let details = description
   if (labelsKey || kind) {
-    if (!link.firstElementChild) link.replaceChildren(byId('sessionLabel').content.cloneNode(true))
+    if (!link.querySelector('.session-heading')) link.replaceChildren(byId('sessionLabel').content.cloneNode(true))
     updateText(link.querySelector('.session-name'),title)
     link.querySelector('.session-current').hidden = !current
     const marker = link.querySelector('.session-archive')
@@ -304,7 +304,12 @@ function showSessionLabel(link, id, fallback, kind, current = false) {
     if (permission) details += ' · ' + permission
     link.setAttribute('aria-label',(current ? '当前会话，' : '') + details)
   } else {
-    if (link.firstElementChild || link.textContent !== title) link.textContent = title
+    if (!link.firstElementChild?.classList.contains('session-name')) {
+      const label = document.createElement('span')
+      label.className = 'session-name scroll-name'
+      link.replaceChildren(label)
+    }
+    updateText(link.firstElementChild,title)
     link.removeAttribute('aria-label')
   }
   link.title = details + (title === fallback ? '' : '\n' + fallback)

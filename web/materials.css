@@ -43,10 +43,9 @@
 .mat-icon svg {width:20px;height:20px;stroke-width:1.4}
 .mat-icon img {object-fit:cover}
 .mat-info {display:grid;gap:1px;min-width:0;flex:1}
-.mat-name {text-overflow:ellipsis;overflow:hidden;white-space:nowrap;font-weight:500}
-.mat-row[aria-expanded=true] .mat-name {white-space:normal;overflow-wrap:anywhere}
+.mat-name {font-weight:500}
 .mat-size,.mat-used {font-size:.75rem;color:var(--muted);font-variant-numeric:tabular-nums}
-.mat-size,.mat-reference code {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mat-size {display:flex;min-width:0;white-space:pre;overflow:hidden}
 .mat-used {flex:none}
 .mat-row[data-used=true] .mat-used {color:var(--accent)}
 .mat-preview,.mat-manual {grid-column:1/-1;min-width:0}

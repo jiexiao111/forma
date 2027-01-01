@@ -13,15 +13,15 @@ const icon = id => {
 function showFolderPath(label,name,parent) {
   label.translate=false
   if (!parent) {
-    label.className='file-name'
+    label.className='file-name scroll-name'
     label.textContent=name
     return
   }
   const prefix=document.createElement('span'), leaf=document.createElement('span')
   label.className='folder-path'
-  prefix.className='folder-parent'
+  prefix.className='folder-parent scroll-name'
   prefix.textContent=parent
-  leaf.className='file-name'
+  leaf.className='file-name scroll-name'
   leaf.textContent=name
   label.replaceChildren(prefix,'/',leaf)
 }

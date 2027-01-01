@@ -24,7 +24,7 @@ export COPYFILE_DISABLE=1
 arch=$(uname -m)
 swift=(/usr/bin/xcrun --sdk macosx swiftc -swift-version 5 -target "$arch-apple-macosx13.0" -module-cache-path "$out/ModuleCache")
 if [[ "$name" == "Forma Test" ]]; then swift+=(-D FORMA_TEST); fi
-"${swift[@]}" -O mac/Icon.swift mac/Service.swift mac/CodexMove.swift mac/PreviewWindow.swift mac/FileEditor.swift mac/FilesWindow.swift mac/Forma.swift -o "$contents/MacOS/$name"
+"${swift[@]}" -O mac/Icon.swift mac/Service.swift mac/CodexMove.swift mac/PreviewWindow.swift mac/FileEditor.swift mac/HoverName.swift mac/FilesWindow.swift mac/Forma.swift -o "$contents/MacOS/$name"
 "${swift[@]}" mac/Icon.swift mac/MakeIcon.swift -o "$stage/MakeIcon"
 "$stage/MakeIcon" "$stage/Forma.iconset"
 /usr/bin/iconutil -c icns "$stage/Forma.iconset" -o "$contents/Resources/Forma.icns"
@@ -53,7 +53,7 @@ if [[ "$name" == "Forma Test" ]]; then
 else
   chmod 755 "$contents/Resources/bin/forma" "$contents/Resources/skills/forma/scripts/forma"
 fi
-for path in "${required[@]}" service/main.mjs service/comments.mjs service/desktop-move.mjs service/addresses.mjs service/agent-documents.mjs service/workspace.mjs service/rename.mjs service/materials.mjs web/index.html web/editor.js web/chatmarks.js web/images.js web/zoom.html web/zoom.js web/reader.html web/reader.js web/tables.js web/tablemenu.js web/tablewidths.js web/tableorder.js web/vendor.js web/app.js web/styles.css web/workspace.js web/materials.js web/materials.css web/fonts/font.css web/fonts/public-sans.woff2 web/fonts/OFL.txt; do
+for path in "${required[@]}" service/main.mjs service/comments.mjs service/desktop-move.mjs service/addresses.mjs service/agent-documents.mjs service/workspace.mjs service/rename.mjs service/materials.mjs web/index.html web/names.js web/editor.js web/chatmarks.js web/images.js web/zoom.html web/zoom.js web/reader.html web/reader.js web/tables.js web/tablemenu.js web/tablewidths.js web/tableorder.js web/vendor.js web/app.js web/styles.css web/workspace.js web/materials.js web/materials.css web/fonts/font.css web/fonts/public-sans.woff2 web/fonts/OFL.txt; do
   if [[ ! -s "$contents/Resources/$path" ]]; then echo "Missing required resource $path" >&2; exit 1; fi
 done
 if [[ "$name" == "Forma Test" ]]; then
