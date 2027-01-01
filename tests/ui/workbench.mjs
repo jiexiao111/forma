@@ -51,6 +51,7 @@ function mockService(t) {
     if (route === './material?scope=travel&id=note') return new Response('旅行记录的内容')
     const body = JSON.parse(options.body)
     requests.push({ route, ...body })
+    if (route.startsWith('./comment')) return Response.json(await doc.comment(route,body))
     if (route === './taskreview' && doc.review) return Response.json(doc.review)
     if (route === './taskopen' && doc.openReview) return doc.openReview(body)
     if (route === './previewlink' && doc.preview) return doc.preview(body)
@@ -316,6 +317,271 @@ test('工作台离线交互', async t => {
   assert.equal(q('#editor').dataset.mode,'edit')
   assert.equal(q('#modes [aria-pressed=true]').dataset.mode,'edit')
   assert(!view.state.readOnly)
+
+  await t.test('选文只暂存，气泡与列表同步，忙碌时明确发送，侧聊缺失不代发', async () => {
+    const savedSession=doc.session, url=location.href
+    const currentId='c962cf39-860f-47c8-859a-8f95619fadaa'
+    doc.session={...savedSession,currentId,pageId:currentId,busy:true,kind:'ordinary'}
+    const pending=Promise.withResolvers()
+    let sides=[]
+    doc.comments={revision:0,items:[]}
+    doc.comment=async(route,data)=>{
+      assert.equal(data.documentId,'A')
+      assert.equal(data.revision,doc.comments.revision)
+      if (route==='./commenttargets') return {sides}
+      if (route==='./commentsend') await pending.promise
+      return doc.comments={revision:data.revision+1,items:data.items ?? []}
+    }
+    await poll()
+    const from=initial.indexOf('**'),to=initial.indexOf('##')
+    const select=()=>view.dispatch({selection:{anchor:from,head:to}})
+    select()
+    const at=requests.length
+    await click('[data-comment]')
+    assert.equal(requests.at(-1).route,'./commentsave')
+    assert.equal(doc.comments.items[0].text,initial.slice(from,to))
+    const edit=(selector,value)=>{
+      const note=q(selector)
+      note.value=value
+      note.dispatchEvent(new window.Event('input'))
+    }
+    edit('#draftNote','压缩成一句话')
+    await click('#draftDone')
+    await click('#commentsToggle')
+    assert.equal(q('#commentList textarea').value,'压缩成一句话')
+    edit('#commentList textarea','保留细节')
+    await click('.comment-quote')
+    assert.equal(q('#draftNote').value,'保留细节')
+    await click('#draftDone')
+    await poll()
+    assert.equal(doc.comments.items[0].note,'保留细节')
+    select()
+    await click('[data-comment]')
+    assert.equal(q('#commentCount').textContent,'2')
+    await click('#draftDelete')
+    assert.equal(q('#commentCount').textContent,'1')
+    assert(requests.slice(at).every(r=>r.route==='./commentsave'))
+    await click('#commentsToggle')
+    assert.match(q('#commentMessage').textContent,/侧聊只讨论.*主聊送审/)
+    await click('#commentSide')
+    assert.match(q('#commentMessage').textContent,/打开侧聊/)
+    assert.equal(requests.at(-1).route,'./commenttargets')
+    sides=[{id:'x',title:'第一条'},{id:'y',title:'第二条'}]
+    await click('#commentSide')
+    assert.equal(q('#commentSides').childElementCount,2)
+    await click('#commentSides button:last-child')
+    assert.equal(requests.at(-1).sideId,'y')
+    assert.equal(requests.at(-1).currentId,currentId)
+    assert(q('#commentMain').disabled)
+    await poll()
+    assert(q('[data-comment]').disabled)
+    assert.equal(q('#commentCount').textContent,'1')
+    pending.resolve()
+    await wait(10)
+    assert.equal(q('#commentCount').textContent,'0')
+    assert.equal(q('#draftPins').childElementCount,0)
+    assert(!q('#draftTools').hidden && !q('[data-comment]').disabled)
+    assert.equal(location.href,url)
+    assert.equal(text(),initial)
+    view.dispatch({selection:{anchor:0}})
+    requests.splice(at)
+    delete doc.comment
+    delete doc.comments
+    doc.session=savedSession
+    await poll()
+  })
+
+  await t.test('主聊投递失联后只核对。取消恢复、解绑后恢复、迟到的回执均不重发',async t=>{
+    const prior=doc.session, at=requests.length, currentId='main'
+    const item={id:'a',from:2,to:6,source:'一级标题',text:'一级标题',note:'换个标题'}
+    doc.directory='计划/本月'
+    doc.session={...prior,currentId,pageId:currentId,kind:'ordinary'}
+    doc.comments={revision:50,items:[item]}
+    let delivered=false
+    doc.comment=(route,data)=>{
+      assert.equal(data.revision,doc.comments.revision)
+      if (route==='./commentsend') {
+        assert.equal(data.currentId,currentId)
+        assert.equal(data.target,'main')
+        return doc.comments={revision:data.revision+1,items:[item],pending:'主聊'}
+      }
+      if (route==='./commentstatus') return doc.comments
+      assert.equal(route,'./commentrestore')
+      assert.equal(data.confirm,true)
+      return doc.comments={revision:data.revision+1,items:delivered?[]:[item]}
+    }
+    await poll()
+    await click('#commentsToggle')
+    assert.equal(q('#commentSource').textContent,'计划/本月/草稿.md')
+    await click('#commentMain')
+    assert(q('#commentMain').hidden && q('#commentList textarea').readOnly)
+    await click('#commentCheck')
+    assert.equal(requests.at(-1).route,'./commentstatus')
+    assert.match(q('#commentMessage').textContent,/不会自动重发/)
+    const answer=t.mock.method(globalThis,'confirm',()=>false)
+    await click('#commentRestore')
+    assert.match(answer.mock.calls[0].arguments[0],/不会撤回.*重复/)
+    assert.equal(requests.at(-1).route,'./commentstatus')
+    doc.session=prior
+    await poll()
+    assert(q('#commentCheck').disabled)
+    answer.mock.mockImplementation(()=>true)
+    await click('#commentRestore')
+    assert.equal(requests.at(-1).route,'./commentrestore')
+    assert.equal(q('#commentList textarea').value,item.note)
+    assert(!q('#commentList textarea').readOnly)
+    assert(q('#commentMain').disabled)
+    doc.session={...prior,currentId,pageId:currentId,kind:'ordinary'}
+    await poll()
+    await click('#commentMain')
+    delivered=true
+    await click('#commentRestore')
+    assert.match(q('#commentMessage').textContent,/已确认/)
+    assert.equal(q('#commentCount').textContent,'0')
+    assert.equal(requests.slice(at).filter(r=>r.route==='./commentsend').length,2)
+    assert.equal(text(),initial)
+    await click('#commentsClose')
+    requests.splice(at)
+    delete doc.directory
+    delete doc.comments
+    delete doc.comment
+    doc.session=prior
+    await poll()
+  })
+
+  await t.test('保存冲突可核对两版，保留并发新增，不复活已送出评论，载入新版先确认',async t=>{
+    const prior=doc.session, at=requests.length
+    const item={id:'a',from:2,to:6,source:'一级标题',text:'一级标题',note:'原建议'}
+    const edit=value=>{
+      const field=q('#commentList textarea')
+      field.value=value
+      field.dispatchEvent(new Event('input'))
+    }
+    doc.session={...prior,currentId:'main',pageId:'main',kind:'ordinary'}
+    doc.comments={revision:80,items:[item,{...item,id:'sent'}]}
+    const fetch=globalThis.fetch
+    const saves=[]
+    t.mock.method(globalThis,'fetch',async(route,options)=>{
+      if (route!=='./commentsave') return fetch(route,options)
+      const {revision,items}=JSON.parse(options.body)
+      saves.push(revision)
+      if (revision!==doc.comments.revision) return Response.json({error:'评论已变化'},{status:409})
+      return Response.json(doc.comments={revision:revision+1,items})
+    })
+    doc.comment=route=>{
+      assert.equal(route,'./commentread')
+      return doc.comments
+    }
+    await poll()
+    await click('#commentsToggle')
+    edit('本页建议')
+    doc.comments={revision:81,items:[{...item,note:'另一窗口'},{...item,id:'new',note:'另一页新增'}]}
+    await click('#commentMain')
+    assert.equal(requests.at(-1).route,'./commentread')
+    assert.match(q('#commentOther').textContent,/另一窗口/)
+    assert.equal(q('#commentList textarea').value,'本页建议')
+    assert(q('#commentMain').hidden && q('#commentRetry').hidden)
+    const name=doc.name, draft=doc.id
+    let merged
+    service.setPicker((route,{name:chosen})=>{
+      if (route==='./documents') return Response.json({bound:true,documents:[
+        {name:doc.name,current:true},{name:doc.id===draft?'另一篇.md':name,current:false}]})
+      assert.equal(route,'./select')
+      const back=chosen===name
+      if (!back) merged=doc.comments
+      return Response.json(Object.assign(doc,{id:back?draft:'other',name:chosen,
+        comments:back?merged:{revision:0,items:[]}}))
+    })
+    t.after(()=>service.setPicker())
+    const choose=async name=>{
+      if (q('#fileList').closest('[hidden]') || !q('#fileList button[title="'+name+'"]')) await click('#filesButton')
+      await click('#fileList button[title="'+name+'"]')
+    }
+    await choose('另一篇.md')
+    assert.equal(doc.id,draft)
+    assert(!requests.slice(at).some(r=>r.route==='./select'))
+    if (q('#commentsPanel').hidden) await click('#commentsToggle')
+    edit('手动合并了两版')
+    await click('#commentMerge')
+    assert.deepEqual(saves,[80,81])
+    assert.deepEqual(doc.comments.items.map(x=>[x.id,x.note]),[['a','手动合并了两版'],['new','另一页新增']])
+    assert(q('#commentConflict').hidden && !q('#commentMain').hidden)
+    await choose('另一篇.md')
+    assert.equal(doc.id,'other')
+    assert.equal(q('#commentCount').textContent,'0')
+    await choose(name)
+    assert.equal(doc.id,draft)
+    await click('#commentsToggle')
+    assert.equal(q('#commentList textarea').value,'手动合并了两版')
+    assert.equal(q('#commentCount').textContent,'2')
+    assert.equal(text(),initial)
+    edit('尚未确认')
+    doc.comments={revision:83,items:[item],pending:'主聊'}
+    await poll()
+    assert(!q('#commentConflict').hidden && q('#commentMerge').hidden)
+    const answer=t.mock.method(globalThis,'confirm',()=>false)
+    await click('#commentLatest')
+    assert.equal(q('#commentList textarea').value,'尚未确认')
+    answer.mock.mockImplementation(()=>true)
+    await click('#commentLatest')
+    assert.equal(q('#commentList textarea').value,'原建议')
+    assert(q('#commentList textarea').readOnly && !q('#commentRestore').hidden)
+    doc.comments={revision:84,items:[]}
+    await poll()
+    assert.equal(q('#commentCount').textContent,'0')
+    assert.deepEqual(saves,[80,81])
+    assert(!requests.slice(at).some(r=>r.route==='./commentsend'))
+    await click('#commentsClose')
+    requests.splice(at)
+    delete doc.comments
+    delete doc.comment
+    doc.session=prior
+    await poll()
+  })
+
+  for (const concurrent of [false,true]) await t.test(
+    '删掉重复选文的第二处不把评论移到第一处，'+(concurrent?'合并另一窗口的备注后':'')+'换篇重开仍保留原摘录',async t=>{
+    const original={...doc}, at=requests.length
+    t.after(async()=>{
+      delete doc.comments
+      delete doc.comment
+      Object.assign(doc,original)
+      await poll()
+      requests.splice(at)
+    })
+    const item={id:'wed',from:3,to:5,text:'周三',source:'周三',note:'确认日期'}
+    Object.assign(doc,{id:'wed',text:'周三和周三',version:'wed',comments:{revision:1,items:[item]}})
+    doc.comment=async(route,{revision,items})=>{
+      assert.equal(route,'./commentsave')
+      assert.equal(revision,doc.comments.revision)
+      return doc.comments={revision:revision+1,items}
+    }
+    await poll()
+    view.dispatch({changes:{from:2,to:5}})
+    if (concurrent) {
+      doc.comments={revision:2,items:[{...item,note:'另一窗已改'}]}
+      await poll()
+      await click('#commentsToggle')
+      assert(!q('#commentConflict').hidden)
+      await click('#commentMerge')
+      assert(q('.comment-quote').disabled)
+      await click('#commentsClose')
+    }
+    window.dispatchEvent(new Event('pagehide'))
+    await wait(0)
+    await poll()
+    assert.equal(doc.comments.items[0].detached,true)
+    const saved={...doc}
+    Object.assign(doc,{id:'other',comments:{revision:0,items:[]}})
+    await poll()
+    Object.assign(doc,saved)
+    await poll()
+    await click('#commentsToggle')
+    assert(q('.comment-quote').disabled)
+    assert.equal(q('#commentList textarea').value,concurrent?'另一窗已改':'确认日期')
+    assert.equal(text(),'周三')
+    await click('#commentsClose')
+  })
 
   await t.test('顶栏显示当前权限模式，保留断连和权限无法确认的提示', async () => {
     const original = doc.session
@@ -1451,6 +1717,74 @@ test('工作台离线交互', async t => {
     assert.equal([...view.contentDOM.querySelectorAll('.cm-line')].map(line=>line.textContent).join('\n'),body)
     assert.equal(text(), body)
     assert.equal(requests.length, count)
+  })
+  await t.test('阅读表格按单元格定位选文，重开保留原位置，跨格提示改用源码', async t => {
+    const original = {...doc}, start = requests.length
+    const body = '周三\n\n| [**任务**](任务.md) | 时间 |\n| --- | --- |\n| A\\|B | 周三和周三 |\n| `A\\|B` | 周三 |'
+    t.after(async () => {
+      window.getSelection().removeAllRanges()
+      if (q('#editor').dataset.mode !== 'edit') await click('button[data-mode=edit]')
+      requests.splice(start)
+      delete doc.comment
+      delete doc.comments
+      Object.assign(doc,original)
+      await poll()
+    })
+    Object.assign(doc,{id:'table-comment',text:body,version:'table-comment',comments:{revision:0,items:[]}})
+    doc.comment = async (route,{revision,items}) => {
+      assert.equal(route,'./commentsave')
+      assert.equal(revision,doc.comments.revision)
+      return doc.comments = {revision:revision+1,items}
+    }
+    await poll()
+    await click('[data-mode=read]')
+    const cell = (r,c) => q('#editor table').rows[r].cells[c]
+    async function select(node,from,end,to) {
+      const s = window.getSelection()
+      s.removeAllRanges()
+      s.setBaseAndExtent(node,from,end,to)
+      await click('[data-comment]')
+    }
+    const time = cell(1,1).firstChild
+    await select(time,5,time,3)
+    assert.equal(doc.comments.items[0].from,body.indexOf('和周三')+1)
+    await click('#draftDone')
+    await select(cell(0,0),0,cell(0,0),1)
+    await click('#draftDone')
+    await select(cell(1,0),0,cell(1,0),cell(1,0).childNodes.length)
+    await click('#draftDone')
+    await select(cell(2,0),0,cell(2,0),1)
+    await click('#draftDone')
+    const {items} = doc.comments
+    assert.deepEqual(items.map(i=>i.text),['周三','任务','A|B','A|B'])
+    assert.deepEqual(items.map(i=>i.source),['周三','任务','A\\|B','A\\|B'])
+    for (const item of items) assert.equal(item.source,body.slice(item.from,item.to))
+    await select(cell(1,0),0,time,2)
+    assert.match(q('#notice span').textContent,/同一个单元格.*源码/)
+    assert.equal(requests.length,start+4)
+    assert.equal(text(),body)
+
+    // Rebuild the table widget and check the actual ranges used by the highlighter.
+    const saved = doc.comments
+    window.getSelection().removeAllRanges()
+    Object.assign(doc,{id:'table-empty',text:'另一篇',comments:{revision:0,items:[]}})
+    await poll()
+    const seen = []
+    t.mock.method(window.Range.prototype,'getClientRects',function () {
+      if (this.startContainer.parentElement?.closest('td,th')) seen.push(this.cloneRange())
+      return []
+    })
+    Object.assign(doc,{id:'table-comment',text:body,comments:saved})
+    await poll()
+    await new Promise(resolve=>requestAnimationFrame(resolve))
+    assert(seen.some(r=>r.startContainer===cell(1,1).firstChild && r.startOffset===3 && r.toString()==='周三'))
+    assert(seen.some(r=>cell(0,0).contains(r.startContainer) && r.toString()==='任务'))
+    assert(seen.some(r=>cell(2,0).contains(r.startContainer) && r.toString()==='A|B'))
+    seen.length = 0
+    await click('button[data-mode=edit]')
+    await new Promise(resolve=>requestAnimationFrame(resolve))
+    assert(seen.some(r=>r.startContainer===cell(1,1).firstChild && r.startOffset===3 && r.toString()==='周三'))
+    assert.equal(requests.length,start+4)
   })
   await t.test('直接编辑表头和空单元格，Tab 双向切换，保存时保留原有排版并转义竖线', async t => {
     const original = {...doc}, start = requests.length

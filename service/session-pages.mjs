@@ -1,5 +1,6 @@
 import { Failure } from './library.mjs'
 import { desktopNote, isTransientConnectionError, verifyHistory } from './session-binding.mjs'
+import { commentRequest } from './comments.mjs'
 import { detectSidebar } from './sidebar-session.mjs'
 
 const obsolete=()=>new Failure('此页面对应的会话已解绑，请从 Forma 菜单重新打开文档。',410)
@@ -128,6 +129,10 @@ function checkTarget(view,page,op,body) {
 }
 
 export async function requestFromPage(app,view,key,op,body) {
+  if (op.startsWith('comment')) {
+    const page=view.local ? {} : pageBinding(app,view,key)
+    return commentRequest(app,view,key,page,op,body)
+  }
   if (view.local) return app.request(view,op,body)
   const page=pageBinding(app,view,key)
   if (op==='sessiondetect') return detectSidebar(app,view,key,page,body)

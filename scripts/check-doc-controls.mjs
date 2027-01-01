@@ -11,6 +11,8 @@ export function checkDocumentedControls(pages,read,report,html,buttons) {
   const assets=source('web/materials.js'),workspace=source('web/workspace.js')
   const ids=(...keys)=>keys.map(key=>buttons.get(key))
   const modes=ids('mode:edit','mode:source','mode:read')
+  const comments=ids('addComment','commentsToggle','draftDone','draftDelete','draftCollapse','commentsClose','commentMain','commentSide',
+    'commentCheck','commentRestore','commentLatest','commentMerge','commentRetry')
   const pending=[...ids('pending','taskPending'),...captures(html,/class="review-label">([^<]+)/g)]
   const saved=captures(app,/\['([^']+)',\s*'file'\]/g)
   const windowName=captures(mac,/add\(window,\s*"([^"]+)",\s*nil,\s*#selector\(showFiles\)/g)
@@ -45,9 +47,11 @@ export function checkDocumentedControls(pages,read,report,html,buttons) {
       ...captures(mac,/add\(menu, "([^"]+)", "[^"]+", #selector\(createDraft\)/g)]],
     ['编辑与排版/README',[...modes,...saved,...windowName]],
     ['协作改稿/逐条审阅',[...pending,...reviewActions]],
+    ['协作改稿/发送选文评论',[...comments,...modes,...windowName]],
+    ['协作改稿/指定改稿范围',[...comments,...pending]],
     ['协作改稿/批量审阅',[...pending,...batch,...windowName]],
     ['协作改稿/处理冲突',conflict],
-    ['编辑与排版/切换模式与快捷键',[...modes,...saved,...windowName,...ids('reload','overwrite'),
+    ['编辑与排版/切换模式与快捷键',[...modes,...saved,...comments,...windowName,...ids('reload','overwrite'),
       ...captures(app,/byId\('reload'\),\s*switched\s*\?\s*'([^']+)'/g)]],
     ['编辑与排版/引用素材',materialActions],
     ['管理任务与文件/切换任务与文档',[...ids('newFile','allTasks','pickFolder'),
@@ -74,13 +78,16 @@ export function checkDocumentedControls(pages,read,report,html,buttons) {
     ['编辑与排版/编辑表格',[...modes,...captures(source('web/tablemenu.js'),/^\s*\['([^']+)',\s*'(?:row|column|left|center|right)'/gm)]],
   ]
   const related=[
-    ['product/文档创作/编辑与阅读',[...modes,...windowName,...materialActions]],
+    ['product/文档创作/编辑与阅读',[...modes,...comments,...windowName,...materialActions]],
+    ['product/AI 协作/协作改稿/提出修改',[...comments,...windowName,...saved]],
     ['product/组织作品/移除与删除',[...fileActions,...menus,...ids('pickFolder','allTasks')]],
     ['product/组织作品/文件管理',[...windowName,...captures(files,/add\("([^"]+)", "/g)]],
     ['product/AI 协作/协作改稿/审阅建议',single],
     ['product/AI 协作/协作改稿/批量审阅',bulk],
     ['product/AI 协作/协作改稿/修改冲突',conflicts],
-    ['design/写作与阅读/编辑模式',modes],
+    ['design/写作与阅读/编辑模式',[...modes,...comments]],
+    ['design-spec/写作与阅读/编辑模式',[...modes,...comments,...saved,
+      ...captures(source('web/editor.js'),/:\s*'(开始写作…)'/g)]],
     ['design/组织文档/任务与素材',materialActions],
     ['design-spec/组织文档/任务与素材',[...materialActions,...fileActions,...ids('allTasks','newFile'),
       ...captures(mac,/MenuPath\(directory: nil, name: "([^"]+)"\)/g)]],
@@ -103,6 +110,7 @@ export function checkDocumentedControls(pages,read,report,html,buttons) {
       for (const match of line.matchAll(/「([^「」\n]+)」/g)) {
         const label=match[1],prefix=line.slice(0,match.index)
         if (label==='…' || /(?:说|例如|示例)[：:]?$/.test(prefix)) continue
+        if (scenario==='guide/协作改稿/指定改稿范围' && /^- 「.+[。！？]」$/.test(line)) continue
         if (scenario==='guide/开始写作/设置草稿箱' && prefix.endsWith('工程是')) continue
         if (scenario==='guide/管理任务与文件/切换任务与文档' && label==='移动到工程') continue // Codex menu
         if (checked.has(label)) continue

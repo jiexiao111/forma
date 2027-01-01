@@ -1,6 +1,7 @@
 import { createServer } from 'node:http'
 import { createHash, randomBytes } from 'node:crypto'
 import { readFileSync, readdirSync } from 'node:fs'
+import { pageComments } from './comments.mjs'
 import { Failure, MAX_BYTES } from './library.mjs'
 import { addMaterial, listMaterials, materialScope, previewImage, previewLink, previewMaterial } from './materials.mjs'
 
@@ -8,7 +9,7 @@ const assets = new Map([['','text/html'],['styles.css','text/css'],['fonts/font.
   ['reviewdiff.js','text/javascript'],
   ['fonts/public-sans.woff2','font/woff2'],['taskreview.js','text/javascript'],['app.js','text/javascript'],['bind.js','text/javascript'],
   ['materials.js','text/javascript'],['materials.css','text/css'],['workspace.js','text/javascript'],
-  ['editor.js','text/javascript'],['images.js','text/javascript'],['tables.js','text/javascript'],
+  ['editor.js','text/javascript'],['chatmarks.js','text/javascript'],['images.js','text/javascript'],['tables.js','text/javascript'],
   ['tablemenu.js','text/javascript'],['tablewidths.js','text/javascript'],
   ['tableorder.js','text/javascript'],
   ['reader.html','text/html'],['reader.js','text/javascript'],
@@ -91,9 +92,13 @@ export async function serve(app,preferredPort=0) {
       if (route.startsWith('fonts/')) return send(res,404,{error:'未找到字体资源。'})
       if (req.method!=='GET' && req.headers.origin!==app.origin) return send(res,403,{error:'仅允许从当前工作台操作。'})
       view=app.resolveView(match[1])
+      // Attach private drafts only to a full workbench document response,
+      // including a file switch before the next poll. Never expose via CLI.
+      const withComments=state=>state?.session && state.id && state.id===view.doc.id
+        ? {...state,comments:pageComments(view.doc)} : state
       if (req.method==='GET'&&route==='state') {
         const visible=new URL(req.url,app.origin).searchParams.get('visible')==='1'
-        return send(res,200,{...await app.pageState(view,match[1],visible),buildId})
+        return send(res,200,{...withComments(await app.pageState(view,match[1],visible)),buildId})
       }
       if (req.method==='GET'&&route==='image') {
         const dest=req.headers['sec-fetch-dest']
@@ -168,7 +173,7 @@ export async function serve(app,preferredPort=0) {
         setTimeout(()=>frames.delete(url),15000).unref()
         return send(res,200,{kind:file.kind,name:file.name,url,...context})
       }
-      return send(res,200,await app.pageRequest(view,match[1],route,body))
+      return send(res,200,withComments(await app.pageRequest(view,match[1],route,body)))
     } catch(error) {
       const out={error:describe(error)}
       if (error.status===409 && view && !material) try { out.state=await app.pageState(view,match[1],false) } catch {}

@@ -39,7 +39,7 @@ if [[ "$name" == "Forma Test" ]]; then
 else
   "${swift[@]}" -O mac/Trash.swift -o "$contents/Helpers/FormaTrash"
   dirs+=(bin skills)
-  required+=(service/cli.mjs service/codex.mjs bin/forma skills/forma/SKILL.md)
+  required+=(service/cli.mjs service/codex.mjs service/comment-wake.mjs bin/forma skills/forma/SKILL.md)
 fi
 /usr/bin/plutil -lint "$contents/Info.plist"
 for dir in "${dirs[@]}"; do
@@ -49,11 +49,11 @@ if [[ "$name" == "Forma Test" ]]; then
   # Test builds contain neither a production launcher nor a live Codex bridge.
   cp scripts/test-profile.mjs "$contents/Resources/service/profile.mjs"
   cp scripts/test-file-sync.mjs "$contents/Resources/service/file-sync.mjs"
-  rm "$contents/Resources/service/cli.mjs" "$contents/Resources/service/codex.mjs"
+  rm "$contents/Resources/service/cli.mjs" "$contents/Resources/service/codex.mjs" "$contents/Resources/service/comment-wake.mjs"
 else
   chmod 755 "$contents/Resources/bin/forma" "$contents/Resources/skills/forma/scripts/forma"
 fi
-for path in "${required[@]}" service/main.mjs service/desktop-move.mjs service/addresses.mjs service/agent-documents.mjs service/workspace.mjs service/rename.mjs service/materials.mjs web/index.html web/editor.js web/images.js web/zoom.html web/zoom.js web/reader.html web/reader.js web/tables.js web/tablemenu.js web/tablewidths.js web/tableorder.js web/vendor.js web/app.js web/styles.css web/workspace.js web/materials.js web/materials.css web/fonts/font.css web/fonts/public-sans.woff2 web/fonts/OFL.txt; do
+for path in "${required[@]}" service/main.mjs service/comments.mjs service/desktop-move.mjs service/addresses.mjs service/agent-documents.mjs service/workspace.mjs service/rename.mjs service/materials.mjs web/index.html web/editor.js web/chatmarks.js web/images.js web/zoom.html web/zoom.js web/reader.html web/reader.js web/tables.js web/tablemenu.js web/tablewidths.js web/tableorder.js web/vendor.js web/app.js web/styles.css web/workspace.js web/materials.js web/materials.css web/fonts/font.css web/fonts/public-sans.woff2 web/fonts/OFL.txt; do
   if [[ ! -s "$contents/Resources/$path" ]]; then echo "Missing required resource $path" >&2; exit 1; fi
 done
 if [[ "$name" == "Forma Test" ]]; then

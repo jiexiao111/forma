@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
@@ -102,7 +102,7 @@ async function setup(t,{busyPage,detectSession}={}) {
   assert.equal(new Set(pages.map(p=>p.url)).size,3)
   // Mirror the private codexActivated notification from service/main.mjs.
   const codexActivated=()=>{ app.foregroundEpoch++ }
-  return {pages,docId,archiveCalls,events,post,restart,legacy,bridge,recent,codexActivated,poll:()=>app.poll()}
+  return {pages,docId,archiveCalls,events,post,restart,legacy,bridge,recent,codexActivated,poll:()=>app.poll(),workbench:()=>app}
 }
 
 async function read(page,visible=true) {
@@ -720,4 +720,277 @@ test('current-row archive and unlink target page 2 even when page 3 was last ope
   await checkRevoked()
   await restart()
   await checkRevoked()
+})
+
+function sample(note='') {
+  return {id:randomUUID(),from:0,to:2,source:'原文',text:'原文',note}
+}
+
+test('评论按文档独立保存，重启恢复，旧页面和错误文档不能覆盖，正文不变',async t=>{
+  const {pages,post,restart}=await setup(t)
+  const [a,b]=pages
+  const before=await read(a)
+  const items=[sample('缩短'),sample()]
+  const result=await post(a,'commentsave',{revision:0,items})
+  assert.deepEqual(result,{revision:1,items})
+  await post(b,'commentsave',{revision:0,items:[]},409)
+  await post(a,'commentsave',{revision:1,items:[],documentId:'other'},409)
+  for (const invalid of [[items[0],items[0]],[sample('x'.repeat(2001))],[{...sample(),to:0}]]) {
+    await post(a,'commentsave',{revision:1,items:invalid},400)
+  }
+  await restart()
+  const restored=await read(b)
+  assert.deepEqual(restored.comments,result)
+  assert.equal(restored.text,before.text)
+  assert.equal(restored.version,before.version)
+})
+
+test('批量投递使用页面绑定的主聊或它的侧聊，忙碌不打断，不切换，不向陌生目标发送',async t=>{
+  const {pages,post,bridge,legacy,recent}=await setup(t,{busyPage:1})
+  const [a,b]=pages
+  await read(a)
+  const before=recent(), sideId=randomUUID(), wrong=randomUUID(), sent=[], wakes=[]
+  bridge.wakeComment=async batch=>{
+    wakes.push({...batch,bound:batch.stillBound()})
+    throw Error('control unavailable')
+  }
+  bridge.commentClient=async()=>({async call(method,params) {
+    if (method==='thread/list') {
+      assert.equal(params.attachedToThreadId,a.id)
+      assert.equal(params.currentAccountOnly,true)
+      assert.equal(params.archived,false)
+      return {data:[{id:wrong,attachedToThreadId:b.id},{id:sideId,name:'试写',attachedToThreadId:a.id}]}
+    }
+    assert.equal(method,'thread/queue/add')
+    const id=randomUUID()
+    sent.push({...params,id})
+    return {queuedSubmission:{id,clientUserMessageId:params.clientUserMessageId}}
+  }})
+  const items=[sample('压缩成一句话'),sample()]
+  let result=await post(a,'commentsave',{revision:0,items})
+  const options=await post(a,'commenttargets',{revision:result.revision})
+  assert.deepEqual(options.sides.map(t=>t.id),[sideId])
+  for (const [page,data] of [[a,{currentId:b.id}],[legacy,{}],[a,{target:'side',sideId:wrong}],[a,{target:'side'}]]) {
+    await post(page,'commentsend',{revision:1,target:'main',...data},409)
+  }
+  assert.equal(sent.length,0)
+  for (const target of ['main','side']) {
+    const data={revision:result.revision,target,sideId:target==='side' ? sideId : undefined}
+    const receipt=await post(a,'commentsend',data)
+    assert.deepEqual(receipt.items,[])
+    await post(a,'commentsend',data,409)
+    assert.equal(sent.at(-1).threadId,target==='side' ? sideId : a.id)
+    const wake=wakes.at(-1)
+    assert.equal(wake.threadId,sent.at(-1).threadId)
+    assert.equal(wake.parent,a.id)
+    assert.equal(wake.bound,true)
+    assert.equal(wake.id,sent.at(-1).id)
+    assert.equal(wake.text,sent.at(-1).input[0].text)
+    assert.equal(wake.clientId,sent.at(-1).clientUserMessageId)
+    assert.match(wake.text,/1\. .*\n原文：原文\n建议：压缩成一句话\n\n2\. .*\n原文：原文$/)
+    assert.match(wake.text,target==='main' ? /通过 Forma 提交修改建议/ : /本侧聊回复.*不直接送审/)
+    if (target==='side') assert.doesNotMatch(wake.text,/通过 Forma 提交修改建议/)
+    result=await post(a,'commentsave',{revision:receipt.revision,items})
+  }
+  assert.equal(sent.length,2)
+  assert.equal(wakes.length,2)
+  assert.deepEqual(recent(),before)
+})
+
+test('断连或回执编号不符时保留原批次并防重，允许从队列和已开始轮次核对',async t=>{
+  const {pages,post,bridge}=await setup(t)
+  const [a]=pages
+  await read(a)
+  let id,attempts=0,confirmation,revision=0,wakes=0
+  bridge.wakeComment=()=>wakes++
+  bridge.commentClient=async()=>({async call(method,params) {
+    if (method==='thread/queue/add') {
+      attempts++
+      id=params.clientUserMessageId
+      if (attempts===1) throw Error('disconnect')
+      return {queuedSubmission:{id:randomUUID(),clientUserMessageId:randomUUID()}}
+    }
+    if (method==='thread/queue/list') return {data:[{clientUserMessageId:confirmation==='queue'?id:'other'}]}
+    assert.equal(method,'thread/turns/list')
+    return {data:[{items:[{type:'userMessage',clientId:confirmation==='turn'?id:'other'}]}]}
+  }})
+  for (const channel of ['queue','turn']) {
+    confirmation=null
+    const items=[sample()]
+    const saved=await post(a,'commentsave',{revision,items})
+    const request={revision:saved.revision,target:'main'}
+    const uncertain=await post(a,'commentsend',request)
+    assert.equal(uncertain.pending,'主聊')
+    assert.deepEqual((await read(a)).comments.items,items)
+    await post(a,'commentsend',request,409)
+    await post(a,'commentsave',{revision:uncertain.revision,items:[]},409)
+    const lookup={revision:uncertain.revision}
+    assert.equal((await post(a,'commentstatus',lookup)).pending,'主聊')
+    confirmation=channel
+    const result=await post(a,'commentstatus',lookup)
+    assert.deepEqual(result.items,[])
+    revision=result.revision
+  }
+  assert.equal(attempts,2)
+  assert.equal(wakes,0)
+})
+
+test('核对侧聊期间新评论抢先保存，旧批次不入队。接口明确拒绝后可继续编辑',async t=>{
+  const {pages,post,bridge}=await setup(t)
+  const [page]=pages
+  await read(page)
+  const sideId=randomUUID(), started=Promise.withResolvers(), release=Promise.withResolvers()
+  let calls=0
+  bridge.commentClient=async()=>({async call(method) {
+    if (method==='thread/list') {
+      started.resolve()
+      await release.promise
+      return {data:[{id:sideId,attachedToThreadId:page.id}]}
+    }
+    calls++
+    throw Object.assign(Error('unsupported'),{rpcCode:-32601})
+  }})
+  await post(page,'commentsave',{items:[sample('原建议')],revision:0})
+  const sending=post(page,'commentsend',{revision:1,target:'side',sideId},409)
+  await started.promise
+  const items=[sample('更新后的建议')]
+  await post(page,'commentsave',{items,revision:1})
+  release.resolve()
+  await sending
+  assert.equal(calls,0)
+  const refused=await post(page,'commentsend',{revision:2,target:'main'})
+  assert.match(refused.error,/未接受/)
+  assert.deepEqual(refused.items,items)
+  assert(!refused.pending)
+  await post(page,'commentsave',{revision:refused.revision,items:[]})
+  assert.equal(calls,1)
+})
+
+test('评论恢复须明确确认，进行中不能解锁，断连重启后可在其他页面恢复且不会重发',async t=>{
+  const {pages,post,restart,bridge}=await setup(t)
+  const [a,b]=pages, items=[sample('保留')]
+  await read(a)
+  const started=Promise.withResolvers(), release=Promise.withResolvers()
+  let sends=0
+  bridge.commentClient=async()=>({async call(method){
+    assert.equal(method,'thread/queue/add')
+    sends++
+    started.resolve()
+    await release.promise
+    throw Error('lost before enqueue')
+  }})
+  await post(a,'commentsave',{revision:0,items})
+  const sending=post(a,'commentsend',{revision:1,target:'main'})
+  await started.promise
+  const restore={revision:2,confirm:true}
+  try { await post(b,'commentrestore',restore,409) }
+  finally { release.resolve() }
+  assert.equal((await sending).pending,'主聊')
+  await restart()
+  await read(b)
+  assert.deepEqual(await post(b,'commentread',{}),{revision:2,items,pending:'主聊'})
+  await post(b,'commentrestore',{revision:2},409)
+  await post(b,'commentrestore',{...restore,documentId:'other'},409)
+  const restored=await post(b,'commentrestore',restore)
+  assert.deepEqual(restored,{revision:3,items})
+  await post(a,'commentrestore',restore,409)
+  await post(a,'commentstatus',{revision:2},409)
+  await post(b,'commentsave',{revision:3,items:[]})
+  assert.equal(sends,1)
+})
+
+test('恢复前核对迟到回执，旧核对结果不能清空后来恢复和修改的草稿',async t=>{
+  const {pages,post,bridge}=await setup(t)
+  const [page,b]=pages
+  await read(page)
+  let clientId,sends=0,wait
+  bridge.commentClient=async()=>({async call(method,params){
+    if (method==='thread/queue/add') {
+      clientId=params.clientUserMessageId
+      sends++
+      throw Error('lost response')
+    }
+    assert.equal(method,'thread/queue/list')
+    if (wait) { wait.started.resolve(); await wait.release.promise }
+    return {data:[{clientUserMessageId:clientId}]}
+  }})
+  const items=[sample('待核对')]
+  const send=async revision=>{
+    const saved=await post(page,'commentsave',{revision,items})
+    const held=await post(page,'commentsend',{revision:saved.revision,target:'main'})
+    return {revision:held.revision,confirm:true}
+  }
+  const confirmed=await post(page,'commentrestore',await send(0))
+  assert.deepEqual(confirmed,{revision:3,items:[]})
+  const held=await send(confirmed.revision)
+  wait={started:Promise.withResolvers(),release:Promise.withResolvers()}
+  const checking=post(page,'commentstatus',held,409)
+  await wait.started.promise
+  const restored=await post(b,'commentrestore',held)
+  const edited=await post(b,'commentsave',{revision:restored.revision,items:[sample('另一版')]})
+  wait.release.resolve()
+  await checking
+  assert.deepEqual(await post(page,'commentread',{}),edited)
+  assert.equal(sends,2)
+})
+
+test('失去侧聊或核对服务后仍能明确恢复，新建主聊未被索引时不投递',async t=>{
+  const {pages,post,bridge}=await setup(t)
+  const [page]=pages, sideId=randomUUID(),items=[sample()]
+  await read(page)
+  let active=false,listed=true,sends=0
+  bridge.activeThreadIds=async()=>new Set(active?[page.id]:[])
+  bridge.commentClient=async()=>({async call(method){
+    if(method==='thread/list')return {data:listed?[{id:sideId,attachedToThreadId:page.id}]:[]}
+    assert.equal(method,'thread/queue/add')
+    sends++
+    throw Error('no response')
+  }})
+  await post(page,'commentsave',{revision:0,items})
+  const first=await post(page,'commentsend',{revision:1,target:'main'},409)
+  assert.match(first.error,/主聊发一条消息/)
+  active=true
+  for(const [i,target] of ['side','main'].entries()){
+    const held=await post(page,'commentsend',{revision:1+2*i,target,sideId:i?undefined:sideId})
+    if(!i) listed=false
+    else bridge.commentClient=async()=>{throw Error('offline')}
+    await post(page,'commentstatus',{revision:held.revision},409)
+    const restored=await post(page,'commentrestore',{revision:held.revision,confirm:true})
+    assert.deepEqual(restored.items,items)
+    assert(!restored.pending)
+  }
+  assert.equal(sends,2)
+})
+
+test('同名同选文按任务相对路径和文档版本区分，不泄露目录；原文变化不沿用旧位置',async t=>{
+  const {post,workbench,bridge,pages}=await setup(t)
+  const app=workbench(), folder=realpathSync(mkdtempSync(join(tmpdir(),'forma-comment-task-')))
+  t.after(()=>rmSync(folder,{recursive:true,force:true}))
+  const sent=[]
+  bridge.commentClient=async()=>({async call(method,params){
+    assert.equal(method,'thread/queue/add')
+    sent.push(params.input[0].text)
+    return {queuedSubmission:{id:randomUUID(),clientUserMessageId:params.clientUserMessageId}}
+  }})
+  for(const sub of ['甲','乙']){
+    const path=join(folder,sub,'纪要.md')
+    mkdirSync(join(folder,sub));writeFileSync(path,'原文和原文')
+    const doc=app.library.open({path})
+    app.library.select(doc,{folder,activeId:doc.id,members:[doc.id]})
+    const view=app.view(doc)
+    await app.connect(view,'new',{kind:'readonly',project:undefined})
+    const page=pages.at(-1)
+    page.url=view.urlFor(page.id)
+    const state=await read(page)
+    const items=[{...sample(),from:3,to:5},{...sample(),from:1,to:3},{...sample(),from:0,to:2,detached:true}]
+    const {revision}=await post(page,'commentsave',{documentId:state.id,revision:0,items})
+    await post(page,'commentsend',{documentId:state.id,revision,target:'main'})
+    const msg=sent.at(-1)
+    assert(msg.includes(sub+'/纪要.md') && msg.includes(doc.synced))
+    assert(!msg.includes(folder))
+    assert.match(msg,/UTF-16 范围 \[3, 5\)/)
+    assert.match(msg,/2\. 原文已变化，需重新定位/)
+    assert.match(msg,/3\. 原文已变化，需重新定位/)
+  }
+  assert.notEqual(sent[0],sent[1])
 })

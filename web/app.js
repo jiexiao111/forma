@@ -113,7 +113,7 @@ async function request(route, data, signal) {
     expirePage()
     throw new Error(expiredMessage)
   }
-  if (!res.ok) throw Object.assign(new Error(state.error || '未能完成操作。'), {state: state.state})
+  if (!res.ok) throw Object.assign(new Error(state.error || '未能完成操作。'), {status:res.status,state:state.state})
   return state
 }
 
@@ -130,7 +130,7 @@ function updateMessages() {
 }
 
 function setPage(assets) {
-  if (assets) capturePosition()
+  if (assets) { capturePosition(); editor.comments.hide() }
   onMaterials = assets
   byId('writingPane').hidden = footer.hidden = assets || !!saved?.empty
   byId('noDocument').hidden = assets || !saved?.empty
@@ -152,6 +152,7 @@ async function changeDocument(action,name,context) {
   if (switching || deciding || sessionPending) throw new Error('请等当前操作完成后再切换文档。')
   switching = true
   try {
+    if (!await editor.comments.flush()) throw new Error('请先完成评论保存或投递。')
     if (!await save() || dirty() || external) throw new Error('请先完成保存或处理文件冲突。')
     revision++
     byId('workbench').inert = true
@@ -518,6 +519,8 @@ function detectionHint(reason) {
 
 function renderSession(labelsChanged = false) {
   const s = saved.session || {}
+  const sourceName=[saved.folderBound && saved.directory,saved.name].filter(Boolean).join('/')
+  editor?.setComments(saved.empty ? null : saved.id,saved.comments,commentTarget(),sourceName)
   const bound = s.bound || s.currentId || s.history?.length
   const recovering = s.status === 'offline' && s.retrying && s.currentId
   const status = offline ? 'failed' : sessionPending === true || recovering ? 'connecting'
@@ -683,7 +686,7 @@ function receive(state, cause = 'poll', reviewIndex = 0) {
   if (fileViewer.open && (changedFile || changedLibrary || state.version !== saved.version && draft !== state.text)) {
     fileViewer.close()
   }
-  if (changedFile && cause!=='reload' && (dirty() || writing || editor.composing)) {
+  if (changedFile && cause!=='reload' && (dirty() || writing || editor.composing || editor.comments.unsaved)) {
     clearTimeout(timer)
     external = state
     byId('diskText').textContent = state.text
@@ -712,7 +715,7 @@ function receive(state, cause = 'poll', reviewIndex = 0) {
       byId('starting').hidden = true
       byId('connection').disabled = !!state.local
       document.body.classList.toggle('local-file',!!state.local)
-      editor = createEditor(byId('editor'), draft, edited, state.images, state.id, initialMode, filePosition)
+      editor = createEditor(byId('editor'), draft, edited, state.images, state.id, initialMode, filePosition, {request:commentRequest,inform,save})
       renderModeButtons()
       if (surface !== 'files' && !state.empty && !window.matchMedia?.('(pointer: coarse)').matches) editor.focus()
     } else if (changedFile) {
@@ -765,6 +768,20 @@ function receive(state, cause = 'poll', reviewIndex = 0) {
     enterReview(incomingReview)
     incomingReview=undefined
   }
+}
+
+function commentTarget() {
+  const s=saved?.session
+  return !saved?.local && !saved?.empty && !pageExpired && !offline && !external &&
+    !s?.needsSelection && !s?.detached && s?.status==='connected' && s.pageId===s.currentId ? s.pageId : null
+}
+
+async function commentRequest(route,data,id) {
+  if (id!==saved.id || (!['commentsave','commentread','commentrestore'].includes(route) && (data.currentId!==commentTarget() ||
+      document.hidden || sessionPending || switching || deciding || selected || onMaterials))) {
+    throw new Error('请回到原文档和会话，再发送评论。')
+  }
+  return request(route,data)
 }
 
 // A shared URL cannot identify its host. Only the active Codex window can
@@ -927,7 +944,7 @@ function openSession({openUrl,browserUrl}) {
     return inform('无法确认工作台地址，请从 Forma 菜单重新打开文档。',true,true)
   }
   if (url.pathname===location.pathname) return
-  if (dirty() || writing || editor?.composing || external) {
+  if (dirty() || writing || editor?.composing || editor?.comments.unsaved || external) {
     return inform('当前页面有未保存的修改。请先保存，再打开目标会话。',true,true)
   }
   url.searchParams.set('surface','browser')
@@ -1176,12 +1193,12 @@ refreshApp.onclick = async () => {
   refreshingApp = true
   updateMessages()
   try {
-    if (!await save() || dirty() || external) return
+    if (!await editor.comments.flush() || !await save() || dirty() || external) return
     // The service may have stopped again since the last poll. Never navigate
     // away from an active editor if this check fails or new input arrives.
     const remote = await request('state')
     if (filePreferences) await saveFilePosition()
-    if (remote.buildId && remote.buildId !== pageBuild && !busy() && !dirty() && !writing && !external) {
+    if (remote.buildId && remote.buildId !== pageBuild && !busy() && !dirty() && !writing && !external && !editor.comments.unsaved) {
       location.reload()
     }
   } catch (e) {
@@ -1249,6 +1266,7 @@ document.addEventListener('keydown', e => {
     void save()
   }
   if (e.key === 'Escape' && !e.isComposing) {
+    if (e.target.closest?.('#draftBubble,#commentsPanel,#commentsToggle')) return
     if (byId('taskReview').open || fileViewer.open || byId('imageViewer').open) return
     if (creatingThread && !sessionPending) {
       e.preventDefault()
@@ -1280,14 +1298,16 @@ if (surface === 'files') window.formaSaveFile = async () => {
   const busy = () => editor?.composing || deciding || materials.uploading || refreshingApp
   if (!saved) return ''
   if (busy()) return '当前操作尚未完成，请稍后重试。'
+  if (!await editor.comments.flush()) return '评论尚未保存，请检查评论列表后再切换。'
   const ok = await save()
   if (ok && !external && !dirty() && !writing && !busy()) await saveFilePosition()
   if (external) return '文档在其他地方发生了变化，请先处理右侧的冲突。'
-  if (!ok || dirty() || writing || busy()) return '当前文档尚未保存，请检查右侧提示后重试。'
+  if (!ok || dirty() || writing || busy() || editor.comments.unsaved) return '当前文档尚未保存，请检查右侧提示后重试。'
   return ''
 }
 window.addEventListener('beforeunload', e => {
-  if (dirty() || writing) {
+  if (dirty() || writing || editor?.comments.unsaved) {
+    void editor?.comments.flush()
     void save()
     e.preventDefault()
     e.returnValue = true
@@ -1298,6 +1318,7 @@ document.addEventListener('visibilitychange', () => {
     cancelDetection()
     detectionFailures=0
     if (nextDetection!==Infinity) nextDetection=0
+    void editor?.comments.flush()
     void save()
   } else {
     nextLabelCheck = 0
@@ -1311,6 +1332,7 @@ window.addEventListener('focus', () => {
 })
 window.addEventListener('pagehide', () => {
   cancelDetection()
+  void editor?.comments.flush()
   if (dirty()) void save()
 })
 setInterval(() => { if (!document.hidden) void poll() }, 1500)

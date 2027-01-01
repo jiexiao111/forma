@@ -4,6 +4,7 @@ import { basename, isAbsolute, join } from 'node:path'
 import { homedir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { CodexRPC, codexPath } from './codex-rpc.mjs'
+import { wakeComment } from './comment-wake.mjs'
 import { desktopProjects } from './desktop-projects.mjs'
 import { checkDesktopReadOnly } from './desktop-readonly.mjs'
 import { moveThread } from './move-thread.mjs'
@@ -131,6 +132,12 @@ export class CodexBridge {
       await client.close()
       throw error
     }
+  }
+
+  async commentClient() { return this.#readClient(true) }
+
+  async wakeComment(batch) {
+    if (!this.#closed) await wakeComment(this.#codexHome,batch)
   }
 
   async projects({allRoots=false}={}) {

@@ -111,7 +111,9 @@ function graph(files) {
     }
     if (path.startsWith('web/')) {
       for (const [,attrs,body] of text.replace(/<!--[\s\S]*?-->/g,'').matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g))
-        control(attrs.match(/aria-label="([^"]+)"/)?.[1]||body.replace(/<[^>]+>/g,'').trim())
+        control(attrs.match(/aria-label="([^"]+)"/)?.[1]||body
+          .replace(/<span\b[^>]*class="review-count"[^>]*>[\s\S]*?<\/span>/g,'')
+          .replace(/<[^>]+>/g,'').trim())
     } else if (path.endsWith('.swift')) {
       for (const [,name] of text.matchAll(/^\s*(?:add\((?:\w+,\s*)?|\w+\.addButton\(withTitle:\s*)"([^"\\]+)"/gm))
         control(name)

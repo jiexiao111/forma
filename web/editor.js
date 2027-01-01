@@ -7,9 +7,10 @@ import {
   markdownKeymap, syntaxTree,
 } from './vendor.js'
 import {inlineTarget, fileLink} from './images.js'
-import {tableLayout} from './tables.js'
+import {tableCommentSelection, tableLayout} from './tables.js'
 import {documentWidths, widthHistory} from './tablewidths.js'
 import {enlargeImage} from './zoom.js'
+import {createChatMarks} from './chatmarks.js'
 
 const markClass = {
   StrongEmphasis: 'strong', Emphasis: 'italic', Strikethrough: 'strike',
@@ -640,7 +641,7 @@ function alignFilePosition(view, initial, reading) {
   }
 }
 
-export function createEditor(parent, initial, onEdit, references, documentId, mode = 'edit', position) {
+export function createEditor(parent, initial, onEdit, references, documentId, mode = 'edit', position, comments) {
   let widths = documentWidths(documentId)
   const modes = new Compartment()
   const images = new Map(references)
@@ -651,6 +652,13 @@ export function createEditor(parent, initial, onEdit, references, documentId, mo
     return true
   }
   const tools = document.getElementById('selectionTools')
+  const chats = document.getElementById('draftTools')
+  const marks = createChatMarks(parent,comments,at => view.dispatch({effects:EditorView.scrollIntoView(at,{y:'center'})}))
+  function readingRange(view) {
+    const s = window.getSelection()
+    if (mode === 'read' && !chats.hidden && s?.rangeCount === 1 && !s.isCollapsed &&
+        view.contentDOM.contains(s.anchorNode) && view.contentDOM.contains(s.focusNode)) return s.getRangeAt(0)
+  }
   let dismissed = false
   // Fixed positioning uses viewport coordinates, including in a centered column.
   // Measure after CodeMirror lays out wrapped lines and before writing styles.
@@ -658,14 +666,16 @@ export function createEditor(parent, initial, onEdit, references, documentId, mo
     read(view) {
       const {from, to, empty} = view.state.selection.main
       const inTools = tools.contains(document.activeElement)
-      if (dismissed || empty || mode === 'read' || view.composing || parent.hidden ||
-          (!inTools && !view.hasFocus)) return null
+      const range = readingRange(view)
+      if (dismissed || marks.open || view.composing || parent.hidden ||
+          (mode === 'read' ? !range : empty || (!inTools && !view.hasFocus))) return null
       const bounds = parent.getBoundingClientRect()
-      const start = view.coordsAtPos(from, 1)
-      const end = view.coordsAtPos(to, -1)
+      const rects = range?.getClientRects()
+      const start = range ? rects[0] : view.coordsAtPos(from, 1)
+      const end = range ? rects[rects.length - 1] : view.coordsAtPos(to, -1)
       const visible = p => p && p.bottom >= bounds.top && p.top <= bounds.bottom
       const first = visible(start) ? start : visible(end) ? end : null
-      if (!first && !inTools && (to < view.viewport.from || from > view.viewport.to ||
+      if (!first && !inTools && (!range && (to < view.viewport.from || from > view.viewport.to) ||
           start?.top > bounds.bottom || end?.bottom < bounds.top)) return null
       if (tools.hidden) return 'measure'
       const width = tools.offsetWidth, height = tools.offsetHeight
@@ -694,6 +704,7 @@ export function createEditor(parent, initial, onEdit, references, documentId, mo
   }
   function scheduleTools() {
     view.requestMeasure(measureTools)
+    marks.schedule(view)
   }
   function modeExtensions() {
     return [
@@ -718,11 +729,12 @@ export function createEditor(parent, initial, onEdit, references, documentId, mo
         ...defaultKeymap, ...historyKeymap,
       ]),
       EditorView.updateListener.of(update => {
+        if (update.docChanged) marks.map(update)
         if (update.docChanged && !update.transactions.some(tr => tr.annotation(setByService))) {
           onEdit(update.state.doc.toString())
         }
         if (update.selectionSet || update.docChanged) dismissed = false
-        if (update.focusChanged || update.selectionSet || update.docChanged || update.geometryChanged) scheduleTools()
+        if (update.focusChanged || update.selectionSet || update.docChanged || update.geometryChanged || update.viewportChanged) scheduleTools()
       }),
     ]})
   }
@@ -747,6 +759,7 @@ export function createEditor(parent, initial, onEdit, references, documentId, mo
   if (position?.top && !scrollTo) view.scrollDOM.scrollTop = position.top
   function syncModeAttributes() {
     parent.dataset.mode = mode
+    for (const button of tools.querySelectorAll('[data-wrap]')) button.hidden = mode === 'read'
     // In read mode let the browser scroll the viewport with Page Up/Down,
     // Home and End instead of moving CodeMirror's saved insertion point.
     view.scrollDOM.tabIndex = mode === 'read' ? 0 : -1
@@ -761,6 +774,11 @@ export function createEditor(parent, initial, onEdit, references, documentId, mo
   syncModeAttributes()
   view.scrollDOM.addEventListener('scroll', scheduleTools, {passive: true})
   window.addEventListener('resize', scheduleTools)
+  document.addEventListener('selectionchange', () => {
+    if (mode !== 'read') return
+    dismissed = false
+    scheduleTools()
+  })
   tools.addEventListener('focusout', scheduleTools)
   tools.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return
@@ -772,9 +790,38 @@ export function createEditor(parent, initial, onEdit, references, documentId, mo
   tools.addEventListener('mousedown', event => event.preventDefault())
   tools.addEventListener('click', event => {
     const btn = event.target.closest('button')
-    if (btn) wrapWith(view, btn.dataset.wrap)
+    if (!btn || parent.hidden || view.composing) return
+    if (btn.dataset.wrap && mode !== 'read') return wrapWith(view, btn.dataset.wrap)
+    if (chats.hidden || !btn.hasAttribute('data-comment')) return
+    let {from,to} = view.state.selection.main
+    const range = readingRange(view)
+    if (mode === 'read' && !range) return
+    if (range) {
+      const cell = tableCommentSelection(view,range)
+      if (cell === null) {
+        comments.inform('请在同一个单元格内选中文字，跨格评论请切换到源码模式。')
+        return
+      }
+      from = cell?.from ?? view.posAtDOM(range.startContainer,range.startOffset)
+      to = cell?.to ?? view.posAtDOM(range.endContainer,range.endOffset)
+    }
+    const text = range ? window.getSelection().toString() : view.state.sliceDoc(from,to)
+    if (text?.trim() && !marks.pending) {
+      dismissed = true
+      tools.hidden = true
+      marks.add(view,text,from,to,range)
+    }
   })
   return {
+    comments:marks,
+    setComments(id,data,currentId,sourceName) {
+      marks.sync(view,id,data,currentId,sourceName)
+      const enabled=!!id
+      if (chats.hidden === enabled) {
+        chats.hidden = !enabled
+        scheduleTools()
+      }
+    },
     get mode() { return mode },
     position() {
       // A second file switch can happen while WebKit is still loading images.
@@ -789,12 +836,13 @@ export function createEditor(parent, initial, onEdit, references, documentId, mo
       else view.focus()
       view.requestMeasure()
     },
-    show(visible) { parent.hidden = !visible; tools.hidden = true },
+    show(visible) { marks.hide(); parent.hidden = !visible; tools.hidden = true; marks.schedule(view) },
     measure() { view.requestMeasure() },
     setImages(entries) {
       if (syncImages(entries)) view.dispatch({annotations: imagesChanged.of(true)})
     },
     replaceDocument(text, entries, id) {
+      marks.clear()
       alignment?.abort()
       // Identical documents still require separate selections and undo history.
       const viewer = document.getElementById('imageViewer')
@@ -832,6 +880,7 @@ export function createEditor(parent, initial, onEdit, references, documentId, mo
       } else {
         view.setState(stateFor(text, Math.min(text.length, view.state.selection.main.head)))
       }
+      marks.relocate(view)
       view.scrollDOM.scrollTop = scroll
       alignment = trackPosition()
     },
