@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { atomicWrite, Failure } from './library.mjs'
+import { atomicWrite, Failure, isOrdinary } from './library.mjs'
 
 // Sibling documents share one live workbench. Scope its tab to the chat
 // and the issued URL so a revoked address is never focused after rebinding.
@@ -17,6 +17,15 @@ function sessionId(owner,thread) {
   if (!owner || typeof owner!=='string' || owner.includes(':') ||
       !thread || typeof thread!=='string' || thread.includes(':')) throw new Failure('无法核对会话地址。',409)
   return 'session:'+owner+':'+thread
+}
+
+// An update may probe only an already-issued address. Never allocate a new one.
+export function existingAddress(library,thread) {
+  const {keys,port=43821}=new WorkbenchAddresses(library)
+  const task=thread && library.index.find(d=>isOrdinary(d,thread) || d.threadIds?.includes(thread))
+  const pinned=task ? keys.get(sessionId(task.id,thread)) : undefined
+  const key=pinned ?? keys.get(task?.id) ?? keys.get(library.index.find(d=>keys.has(d.id))?.id)
+  return {origin:'http://127.0.0.1:'+port,key}
 }
 
 // Private to the local library. Keep browser capabilities out of the menu's

@@ -3,7 +3,7 @@ import {lstatSync,readFileSync,realpathSync} from 'node:fs'
 import {homedir} from 'node:os'
 import {join,relative} from 'node:path'
 import {agentScope} from '../../service/agent-documents.mjs'
-import {isOrdinary,Library,readFile} from '../../service/library.mjs'
+import {documentBody,isOrdinary,Library,readFile} from '../../service/library.mjs'
 import {locate,merge,revision} from '../../service/review.mjs'
 import {documentFolderName} from '../../service/task-directories.mjs'
 import {FileArea} from '../../service/workspace.mjs'
@@ -86,7 +86,8 @@ function verify(root,{scope,group,authorHash,documents},home) {
     requireThat(members.has(info.id) && !seen.has(info.id))
     seen.add(info.id)
     const doc=db.record(info.id)
-    const {text,bom,crlf}=readFile(db.track(file),{rejectLinks:true})
+    const source=readFile(db.track(file),{rejectLinks:true})
+    const {text}=source
     const sources=new Map(doc.sources)
     requireThat(sources.get(revision(info.id,text))===text,'文档内容已变化，请重新核对。')
     const expected=new Map(edits.map(e=>[e.id,e.decision]))
@@ -115,7 +116,7 @@ function verify(root,{scope,group,authorHash,documents},home) {
     // remainder over the current text to catch edits outside those ranges.
     if (hash && remaining.length) {
       const draft=merge(text,remaining)
-      const bytes=(bom?'\uFEFF':'')+(crlf?draft.replaceAll('\n','\r\n'):draft)
+      const bytes=documentBody(draft,source)
       requireThat(createHash('sha256').update(bytes).digest('hex')===hash,'待审内容与登记稿不符。')
     }
   }

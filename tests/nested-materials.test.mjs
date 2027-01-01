@@ -4,6 +4,7 @@ import * as fs from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {Workbench} from '../service/workbench.mjs'
+import {readNamedDocuments} from '../service/agent-documents.mjs'
 import {agentMaterial,listMaterials,previewImage,previewLink,previewMaterial} from '../service/materials.mjs'
 
 const png=Buffer.from('89504e470d0a1a0a','hex')
@@ -36,8 +37,87 @@ async function setup(t,text) {
   assert.equal(state.materialScope,before.materialScope)
   assert.notEqual(state.id,before.id)
   const link=(at,source)=>previewLink(view,{documentId:state.id,version:state.version,at,source})
-  return {view,root,folder,nested,select,list,state,link}
+  return {app,view,root,folder,nested,select,list,state,link}
 }
+
+test('Files resolves a selected member against its task and revokes nested access on another selection',async t=>{
+  const text='[记录](../../assets/记录%201.md) ![图](../../assets/封面.png)'
+  const {app,view,state,nested}=await setup(t,text)
+  app.origin='http://127.0.0.1:12345'
+  const open=async path=>{
+    const {url}=await app.command({action:'manageFile',file:{operation:'open',path,folder:false}})
+    return new URL(url).pathname.split('/')[2]
+  }
+  const key=await open(view.doc.path), local=app.resolveView(key)
+  const here=app.state(local)
+  assert.equal(here.directory,'章节/配图')
+  assert.equal(here.materialScope,state.materialScope)
+  const {items}=await listMaterials(local.doc,local.workspace)
+  const note=items.find(i=>i.name==='记录 1.md')
+  assert.equal(note.referenceCount,2)
+  const image=new Map(here.images).get('../../assets/封面.png')
+  assert.deepEqual(previewImage(local,image).data,png)
+  const preview=()=>previewMaterial(local.doc,note.id,app.resolveView(key).workspace)
+  assert.equal(preview().data.toString(),'[返回](../A.md)')
+  const loose=join(nested,'未登记.md')
+  fs.writeFileSync(loose,text)
+  const other=app.library.open({path:loose})
+  const neighbor=app.resolveView(await open(other.path))
+  assert(!app.state(neighbor).folderBound)
+  assert.notEqual(app.state(neighbor).materialScope,state.materialScope)
+  assert.throws(preview,{status:404})
+  assert.throws(()=>previewImage(local,image),{status:404})
+  assert(!view.task.workspace.members.includes(other.id))
+})
+
+test('registered nested links count once across bindings of the same root, without opening other files',async t=>{
+  const {app,view,folder,nested}=await setup(t,'[记录](../../assets/记录%201.md)')
+  const peer=app.view(app.library.newDocument())
+  peer.workspace.bind(folder)
+  fs.writeFileSync(join(nested,'未打开.md'),'[记录](../../assets/记录%201.md)')
+  const members=peer.task.workspace.members.slice()
+  assert(!members.includes(view.doc.id))
+  const {items}=await listMaterials(peer.doc,peer.workspace)
+  assert.equal(items.find(i=>i.name==='记录 1.md').referenceCount,2)
+  assert.deepEqual(peer.task.workspace.members,members)
+  assert(!app.library.index.some(d=>d.name==='未打开.md'))
+})
+
+test('joining a nested document refreshes reference counts in other views without a text write',async t=>{
+  const {app,view,folder,nested}=await setup(t,'正文')
+  const peer=app.view(app.library.newDocument()), other=app.view(app.library.newDocument())
+  peer.workspace.bind(folder)
+  const revision=target=>app.state(target).materialRevision
+  const count=async()=>(await listMaterials(peer.doc,peer.workspace)).items.find(i=>i.name==='记录 1.md').referenceCount
+  const name='章节/配图/补充.md'
+  fs.writeFileSync(join(folder,name),'[记录](../../assets/记录%201.md)')
+  const initial=revision(peer), untouched=revision(other)
+  assert.equal(await count(),1)
+  const read=()=>readNamedDocuments(view.workspace,[name])
+  read()
+  const joined=revision(peer)
+  assert.notEqual(joined,initial)
+  assert.equal(joined,revision(view))
+  assert.equal(await count(),2)
+  assert.equal(view.doc.path,join(nested,'A.md'))
+  read()
+  await app.request(view,'select',{documentId:view.doc.id,name:'补充.md'})
+  assert.equal(revision(peer),joined)
+  assert.equal(revision(other),untouched)
+})
+
+test('Files never guesses a parent material library from competing registered roots',async t=>{
+  const {app,view,folder}=await setup(t,'[记录](../../assets/记录%201.md)')
+  const inner=app.view(app.library.newDocument())
+  inner.workspace.bind(join(folder,'章节'))
+  const {key}=inner.workspace.list().directories[0]
+  inner.workspace.select('A.md',false,key)
+  assert.equal(inner.doc.id,view.doc.id)
+  const {url}=await app.command({action:'manageFile',file:{operation:'open',path:view.doc.path,folder:false}})
+  const local=app.resolveView(url.split('/').at(-2))
+  assert(!app.state(local).folderBound)
+  assert.deepEqual((await listMaterials(local.doc,local.workspace)).items,[])
+})
 
 test('nested documents share the root library and count saved references by file, including namesakes',async t=>{
   const text='[记录](../../assets/记录%201.md#附录) [重复][记录]\n\n[记录]: <../../assets/记录 1.md>\n\n'+

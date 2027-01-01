@@ -26,8 +26,10 @@ function showFolderPath(label,name,parent) {
   label.replaceChildren(prefix,'/',leaf)
 }
 
+const composing=e=>e.isComposing || e.keyCode===229
+
 function moveFocus(e,rows) {
-  if (e.isComposing || !['ArrowDown','ArrowUp','Home','End'].includes(e.key)) return
+  if (composing(e) || !['ArrowDown','ArrowUp','Home','End'].includes(e.key)) return
   e.preventDefault()
   const backwards=e.key==='ArrowUp' || e.key==='End'
   const active=document.activeElement
@@ -159,13 +161,14 @@ function setupRename(changeDocument,report) {
     const draft=editing
     if (name+get('renameSuffix').textContent===draft.previous) return close(true)
     submitting=field.readOnly=confirm.disabled=cancel.disabled=true
+    const inForm=()=>form.contains(document.activeElement) || document.activeElement===document.body
     try {
       await changeDocument(draft.folder ? 'renamefolder' : 'renamedocument',name,draft)
-      close(form.contains(document.activeElement) || document.activeElement===document.body)
+      close(inForm())
     } catch(err) {
       if (editing!==draft) return report(err.message)
       feedback(err.message)
-      field.focus()
+      if (inForm()) field.focus()
     } finally {
       submitting=field.readOnly=confirm.disabled=cancel.disabled=false
     }
@@ -339,7 +342,7 @@ function setupFolders(request,changeDocument,report,rename) {
   trigger.onclick=e=>panel.hidden ? open(e.detail===0 ? 1 : 0) : close()
   picker.onclick=()=>choose()
   function navigate(e) {
-    if (e.isComposing || e.target.closest('.item-actions')) return
+    if (composing(e) || e.target.closest('.item-actions')) return
     if (e.target===search) {
       if (e.key==='Enter') {
         e.preventDefault()
@@ -497,7 +500,7 @@ export function setupWorkspace({request, changeDocument, setPage, report}) {
   }
   button.onclick = e => panel.hidden ? open(undefined,e.detail===0 ? 1 : 0) : close()
   button.onkeydown=panel.onkeydown=e=>{
-    if (e.isComposing || e.target.closest('.item-actions,form')) return
+    if (composing(e) || e.target.closest('.item-actions,form')) return
     if (e.key==='ArrowRight' && e.target.matches('.directory-open')) {
       e.preventDefault()
       return e.target.click()
@@ -554,7 +557,7 @@ export function setupWorkspace({request, changeDocument, setPage, report}) {
     tab.onkeydown = e => {
       const target = {ArrowLeft:tabs[1-tabs.indexOf(tab)],ArrowRight:tabs[1-tabs.indexOf(tab)],
         Home:tabs[0],End:tabs[1]}[e.key]
-      if (!target) return
+      if (!target || target.disabled || composing(e)) return
       e.preventDefault()
       target.focus()
       activate(target)

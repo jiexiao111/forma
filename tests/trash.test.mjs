@@ -219,3 +219,24 @@ test('restart restores the original task if trash stopped after committing the r
     assert.equal(fs.readFileSync(doc.path,'utf8'),'')
   }
 })
+
+test('a lost Trash acknowledgement never reconnects a replacement file to the old review',async t=>{
+  const {app,first,ask,decide,restart,open,bin}=await setup(t)
+  const original=first.doc, file=original.path
+  original.suggest(original.synced,[{before:'',after:'只属于旧稿'}])
+  app.trash=()=>{
+    fs.renameSync(file,join(bin,'旧稿.md'))
+    fs.writeFileSync(file,'外部新建')
+    throw Error('response lost')
+  }
+  await assert.rejects(decide(await ask(first,'trashdocument',{name:first.doc.name})))
+  assert(!JSON.parse(fs.readFileSync(app.library.indexPath)).some(item=>item.path===file))
+  assert.throws(()=>app.library.requireCurrentIndex(),/重启/)
+  assert.throws(()=>app.state(first),/重启/)
+  const next=await restart(), restored=await open()
+  assert(next.state(restored).empty)
+  const fresh=restored.workspace.select(original.name)
+  assert.notEqual(fresh.id,original.id)
+  assert.equal(fresh.state().text,'外部新建')
+  assert.deepEqual(fresh.state().suggestions,[])
+})

@@ -4,9 +4,7 @@ import {execFile} from 'node:child_process'
 import {mkdtemp,rm,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {Failure} from './failure.mjs'
-import {agentScope} from './agent-documents.mjs'
-import {containsDirectory} from './task-directories.mjs'
-import {reviewContext} from './task-review.mjs'
+import {reviewContext,reviewTarget} from './task-review.mjs'
 import {continueSpec} from './spec.mjs'
 
 const schema={type:'object',additionalProperties:false,required:['edits'],properties:{
@@ -41,21 +39,15 @@ export async function generateEdits(executable,input,signal) {
 
 function target(app,view,body) {
   if (view.doc.id!==body.documentId || view.doc.empty) throw new Failure('当前文档已切换。',409)
-  if (!body.scope && body.id===view.doc.id) return view.doc
-  const w=reviewContext(app,view)?.workspace
-  if (!w || !body.scope || body.scope!==agentScope(w) ||
-      !w.owner.workspace?.members.includes(body.id)) throw new Failure('任务关联已改变。',409)
-  const info=w.library.index.find(d=>d.id===body.id)
-  if (!info?.path || !containsDirectory(w.folder,path.dirname(info.path)) ||
-      path.relative(w.folder,info.path)!==body.name) throw new Failure('文档位置已改变。',409)
-  const doc=w.openDocument(path.dirname(info.path),path.basename(info.path),false)
-  if (doc.id!==body.id) throw new Failure('文档已改变。',409)
-  return doc
+  if (!body.scope && body.id===view.doc.id) return {doc:view.doc,state:view.doc.state()}
+  const review=reviewContext(app,view)
+  if (!review) throw new Failure('任务关联已改变。',409)
+  return reviewTarget(review,body)
 }
 
 export async function regenerate(app,view,body) {
-  const doc=target(app,view,body)
-  const {text,version,suggestions}=doc.state()
+  const {doc,state}=target(app,view,body)
+  const {text,version,suggestions}=state
   const {ids}=body
   if (!Array.isArray(ids) || !ids.length || ids.length>100 || version!==body.version)
     throw new Failure('请刷新后重新选择冲突建议。',409)
@@ -74,14 +66,15 @@ export async function regenerate(app,view,body) {
       id,before,after,target:start>=0?current:undefined,request:doc.data.pending.find(c=>c.id===id).request
     }))}
     const edits=await app.bridge.regenerate(input,controller.signal)
-    if (controller.signal.aborted || !Array.isArray(edits) || target(app,view,body)!==doc ||
-        file!==doc.path || doc.state().version!==version) throw new Failure('生成期间文档已变化，请重新核对。',409)
+    const changed=()=>new Failure('生成期间文档已变化，请重新核对。',409)
+    if (controller.signal.aborted || !Array.isArray(edits) || file!==doc.path) throw changed()
+    const {doc:currentDoc,state:current}=target(app,view,body)
+    if (currentDoc!==doc || current.version!==version) throw changed()
     if (edits.some(edit=>!ids.includes(edit?.id))) throw new Failure('返回的建议与所选冲突不匹配，请重试。')
-    const current=doc.state().suggestions
     const batch=randomUUID(), replacements=new Map()
     for (const s of conflicts) {
       const matches=edits.filter(e=>e?.id===s.id)
-      if (matches.length!==1 || !sameGroup(current.find(c=>c.id===s.id && c.conflict))) continue
+      if (matches.length!==1 || !sameGroup(current.suggestions.find(c=>c.id===s.id && c.conflict))) continue
       const edit=matches[0]
       if (s.start>=0 && edit.before!==s.current) continue
       try {
@@ -108,6 +101,7 @@ export async function regenerate(app,view,body) {
     for (const s of conflicts) {
       if (replacements.has(s.id)) for (const id of s.olderIds??[]) replacements.set(id,null)
     }
+    if (doc.sync().version!==version) throw changed()
     doc.replacePending(replacements)
     return {processed,retained:ids.length-processed}
   } finally { app.generating.delete(doc.id) }

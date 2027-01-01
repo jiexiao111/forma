@@ -38,7 +38,7 @@ const dirty = () => !!saved && draft !== saved.text
 const changes = () => saved?.suggestions || []
 const number = new Intl.NumberFormat('zh-CN')
 const materials = createMaterials(byId('materials'),request)
-const workspace = setupWorkspace({request,changeDocument,setPage,report:message=>inform(message)})
+const workspace = setupWorkspace({request,changeDocument,setPage,report:message=>inform(message,{warning:true})})
 const binding = setupBinding({request,submit:session,state:()=>saved})
 const surface = new URLSearchParams(location.search).get('surface')
 const sidebar = surface !== 'browser' && surface !== 'files'
@@ -97,7 +97,7 @@ async function request(route, data, signal) {
   const body = data ? JSON.stringify({...data, documentId:saved?.id}) : undefined
   // Leave time for a one-time native project choice before Codex connects.
   const mayPrompt=['switchfolder','sessionarchive','reconnect'].includes(route)
-  const timeout=AbortSignal.timeout(mayPrompt ? 155000 : route==='regenerate' ? 145000 : data && !signal ? 35000 : 10000)
+  const timeout=AbortSignal.timeout(mayPrompt ? 155000 : route==='regenerate' ? 145000 : data && route!=='sessiondetect' ? 35000 : 10000)
   try {
     res = await fetch('./' + route, {
       method: data ? 'POST' : 'GET', cache: 'no-store', body,
@@ -215,7 +215,7 @@ function expirePage() {
   } else updateText(byId('connectionText'),'页面已失效')
   error(expiredMessage)
 }
-function inform(message, fromSession = false, warning = false) {
+function inform(message, {fromSession = false, warning = false} = {}) {
   const sequence = ++noticeSequence
   sessionNotice = fromSession
   byId('notice').classList.toggle('warning',warning)
@@ -309,7 +309,7 @@ function showSessionLabel(link, id, fallback, kind, current = false) {
   return description
 }
 
-let sessionMenu
+let sessionMenu, panelVersion=0
 function closeSessionMenu(restoreFocus=false) {
   if (!sessionMenu) return
   const {more,actions} = sessionMenu
@@ -378,6 +378,7 @@ function updateSessionMenu(disabled) {
 async function changeArchive() {
   if (!isCurrentChoice(sessionMenu) || sessionPending || switching || deciding || offline || external) return
   const menu = sessionMenu
+  const opened=panelVersion
   const {threadId,actions,more,currentId,target} = menu
   const label = sessionLabels.get(threadId)
   if (typeof label?.archived !== 'boolean') return
@@ -400,24 +401,23 @@ async function changeArchive() {
     if (sessionMenu === menu) closeSessionMenu()
     if (result.session) updatePageSession(result.session)
     if (replace && (result.openUrl || result.browserUrl)) {
-      setPanel(false)
-      byId('connection').focus()
+      finishSessionAction(opened)
       const kind = result.createdKind ?? (result.session?.currentId!==currentId ? result.session?.kind : undefined)
       const message = kind === 'ordinary' ? '已归档并新建会话，权限沿用 Codex。'
         : kind === 'readonly' ? '已归档并新建只读会话。' : '已归档并新建会话。'
-      inform(result.created ? message : '已归档并切换到最近使用的未归档会话。',true)
+      inform(result.created ? message : '已归档并切换到最近使用的未归档会话。',{fromSession:true})
       openSession(result)
-    } else inform(result.warning || (archived ? '会话已归档' : '已取消归档'),true)
+    } else inform(result.warning || (archived ? '会话已归档' : '已取消归档'),{fromSession:true,warning:!!result.warning})
   } catch (e) {
     nextLabelCheck = 0
     if (sessionMenu === menu) {
       updateText(error,e.message)
       error.hidden = false
-    } else inform(e.message,true)
+    } else inform(e.message,{fromSession:true,warning:true})
   } finally {
     sessionPending = false
     renderSession(true)
-    if (scope === labelsKey && !panel.hidden && (!sessionMenu || sessionMenu === menu)) more.focus()
+    if (opened===panelVersion && scope === labelsKey && !panel.hidden && (!sessionMenu || sessionMenu === menu)) more.focus()
   }
 }
 
@@ -427,6 +427,7 @@ panel.addEventListener('click',event => {
 })
 
 function setPanel(show) {
+  if (show) panelVersion++
   if (!show) closeSessionMenu()
   if (!show && creatingThread) closeNewThreadPicker()
   if (!show) closeUnbind()
@@ -436,6 +437,12 @@ function setPanel(show) {
   labelsRequest = null
   nextLabelCheck = 0
   if (show) void refreshLabels()
+}
+
+function finishSessionAction(opened) {
+  if (panel.hidden || opened!==panelVersion) return
+  setPanel(false)
+  byId('connection').focus()
 }
 
 function closeNewThreadPicker() {
@@ -476,6 +483,7 @@ byId('cancelUnbind').onclick = cancelUnbind
 byId('confirmUnbind').onclick = async () => {
   if (!isCurrentChoice(unbinding) || sessionPending || deciding || switching || offline || external) return
   const choice = unbinding
+  const opened=panelVersion
   const {threadId,currentId,documentId,target} = choice
   if (target==='current' && (!await save() || dirty() || choice !== unbinding || !isCurrentChoice(choice) || sessionPending)) return
   sessionPending = 'unbind'
@@ -492,19 +500,16 @@ byId('confirmUnbind').onclick = async () => {
       window.history.replaceState(null,'',state.detachedPath+location.search)
       saved.session=state.session
     } else updatePageSession(state.session)
-    if (target==='history') inform('已解绑这条历史会话。',true)
+    if (target==='history') inform('已解绑这条历史会话。',{fromSession:true})
     else if (state.session.currentId) {
-      inform('已解绑并切换到最近使用的未归档会话。',true)
+      inform('已解绑并切换到最近使用的未归档会话。',{fromSession:true})
       openSession(state)
-    } else inform(state.session.history?.length ? '已解绑。暂时没有可用的历史会话，仍可编辑文档。' : '已解绑，可以继续独立编辑。',true)
+    } else inform(state.session.history?.length ? '已解绑。暂时没有可用的历史会话，仍可编辑文档。' : '已解绑，可以继续独立编辑。',{fromSession:true})
   } catch (e) {
-    inform(e.message,true)
+    inform(e.message,{fromSession:true,warning:true})
   } finally {
     sessionPending = false
-    if (!panel.hidden) {
-      setPanel(false)
-      byId('connection').focus()
-    }
+    finishSessionAction(opened)
     renderSession()
     void poll()
   }
@@ -767,7 +772,10 @@ function receive(state, cause = 'poll', reviewIndex = 0) {
     if (changes().length && selected) {
       const index = changes().findIndex(s => s.id === selected)
       reviewAt(index < 0 ? Math.min(reviewIndex, changes().length - 1) : index, index < 0)
-    } else if (selected) endReview()
+    } else if (selected) {
+      const focus=document.activeElement
+      endReview(byId('review').contains(focus) || focus===pending)
+    }
   }
   renderStatus()
   renderSession()
@@ -951,11 +959,11 @@ function openSession({openUrl,browserUrl}) {
   try { url = new URL(target) } catch { /* Reject malformed destinations. */ }
   if (!url || url.origin!==location.origin || url.username || url.password ||
       !pagePathPattern.test(url.pathname) || url.search || url.hash) {
-    return inform('无法确认工作台地址，请从 Forma 菜单重新打开文档。',true,true)
+    return inform('无法确认工作台地址，请从 Forma 菜单重新打开文档。',{fromSession:true,warning:true})
   }
   if (url.pathname===location.pathname) return
-  if (dirty() || writing || editor?.composing || editor?.comments.unsaved || external) {
-    return inform('当前页面有未保存的修改。请先保存，再打开目标会话。',true,true)
+  if (dirty() || writing || editor?.composing || editor?.comments.unsaved || taskReview.unsaved || external) {
+    return inform('当前页面有未保存的修改。请先保存，再打开目标会话。',{fromSession:true,warning:true})
   }
   url.searchParams.set('surface','browser')
   location.href = url.href
@@ -974,16 +982,18 @@ function switchFailure(choice,reason) {
 }
 
 async function session(action,choice) {
+  if (sessionPending || deciding || switching) return
   const documentId=saved.id
+  const opened=++panelVersion
   const picker=creatingThread
   if (action==='restore' && saved.session.needsSelection) {
     cancelDetection()
     nextDetection=Infinity
     renderSession()
   }
-  if (sessionPending || deciding || switching || !await save()) return
+  if (!await save()) return
   // A save may still be in flight when the user cancels or chooses a different row.
-  if (dirty() || sessionPending || deciding || switching || saved.id!==documentId) return
+  if (dirty() || sessionPending || deciding || switching || saved.id!==documentId || opened!==panelVersion) return
   if (choice && saved.session.currentId!==choice.currentId) return
   if (action==='new' && (!picker || picker!==creatingThread)) return
   if (action==='bind' && !binding.isSelected(choice.threadKey)) return
@@ -998,15 +1008,14 @@ async function session(action,choice) {
     if (fresh.cancelled) return
     updatePageSession(fresh.session)
     error()
-    if (!fresh.openUrl && !fresh.browserUrl && fresh.session.status !== 'connected') inform(fresh.session.message || '暂时无法连接 Codex。', true)
-    else if (sessionNotice) inform('')
-    setPanel(false)
-    if (choice) byId('connection').focus()
+    if (!fresh.openUrl && !fresh.browserUrl && fresh.session.status !== 'connected') {
+      inform(fresh.session.message || '暂时无法连接 Codex。',{fromSession:true,warning:true})
+    } else if (sessionNotice) inform('')
+    finishSessionAction(opened)
     openSession(fresh)
   } catch (e) {
-    setPanel(false)
-    if (choice) byId('connection').focus()
-    inform(action==='restore' ? switchFailure(choice,e.message) : e.message, true, true)
+    finishSessionAction(opened)
+    inform(action==='restore' ? switchFailure(choice,e.message) : e.message,{fromSession:true,warning:true})
   } finally {
     sessionPending = false
     renderSession()
@@ -1017,7 +1026,7 @@ async function session(action,choice) {
 function enterReview({id,suggestionId}) {
   const index=changes().findIndex(item=>item.id===suggestionId)
   if (id!==saved.id || index<0 || external || dirty()) {
-    inform('文档或建议已变化，请重新打开批量审阅。',false,true)
+    inform('文档或建议已变化，请重新打开批量审阅。',{warning:true})
     return
   }
   reviewAt(index)
@@ -1030,13 +1039,17 @@ function reviewAt(index, reposition=true) {
   const item = all[index]
   if (!item) return
   const focus = document.activeElement
-  const entering = !selected || (selected !== item.id && focus.id !== 'previous' && focus.id !== 'nextButton')
+  const entering = !selected
+  const inReview = byId('review').contains(focus)
+  const changed = selected !== item.id && focus.id !== 'previous' && focus.id !== 'nextButton'
   const found = item.start >= 0
   const different = item.conflict
-  if (!selected) capturePosition()
+  if (entering) {
+    capturePosition()
+    editor.show(false)
+    byId('review').hidden = false
+  }
   selected = item.id
-  editor.show(false)
-  byId('review').hidden = false
   updateText(byId('position'),number.format(index + 1) + ' / ' + number.format(all.length))
   byId('previous').disabled = index === 0 || deciding
   byId('nextButton').disabled = index === all.length - 1 || deciding
@@ -1066,7 +1079,7 @@ function reviewAt(index, reposition=true) {
   byId('acceptAll').disabled = all.every(s => s.conflict) || deciding
   byId('acceptAll').title = all.some(s => s.conflict) ? '只接受没有冲突的建议' : ''
   byId('done').disabled = deciding
-  if (!onMaterials && (entering || (!deciding && (focus?.disabled || focus?.closest('[hidden]'))))) {
+  if (!onMaterials && (entering || inReview && (changed || focus.disabled || focus.closest('[hidden]')))) {
     byId('comparison').focus({preventScroll:true})
   }
   if (reposition) requestAnimationFrame(() => {
@@ -1080,12 +1093,12 @@ function reviewAt(index, reposition=true) {
   renderStatus()
 }
 
-function endReview() {
+function endReview(restore=true) {
   if (!selected || deciding) return
   selected = null
   byId('review').hidden = true
   editor.show(true)
-  editor.focus()
+  if (restore && !onMaterials) editor.focus()
   renderStatus()
 }
 
@@ -1111,11 +1124,11 @@ async function decide(decision, bulk) {
     error()
     deciding = false
     receive(next, decision, index)
-    if (next.warning) inform(next.warning,false,true)
+    if (next.warning) inform(next.warning,{warning:true})
   } catch (e) {
     deciding = false
     if (e.state) receive(e.state)
-    inform(e.message)
+    inform(e.message,{warning:true})
     if (selected) reviewAt(Math.max(0, changes().findIndex(s => s.id === selected)))
     void poll()
   }
@@ -1146,13 +1159,21 @@ async function retryDocument(all) {
     deciding=false
     await poll()
     if (selected) reviewAt(Math.min(index,changes().length-1))
-    inform('已重新生成 '+count+' 条。'+(ids.length>count?'其余建议请刷新核对。':'')+(message||''))
+    inform('已重新生成 '+count+' 条。'+(ids.length>count?'其余建议请刷新核对。':'')+(message||''),
+      {warning:ids.length>count || !!message})
   }
 }
 byId('keepLatest').onclick=()=>decide('latest',false)
 byId('retryOne').onclick=()=>retryDocument(false)
 byId('retryAll').onclick=()=>retryDocument(true)
-setupTaskReview(request, async () => await save() && !dirty() && !external, async body => {
+// The two review buttons wait on the same write. A later choice, including
+// returning to the editor, supersedes the earlier request to open a review.
+let reviewRequest=0
+async function readyForReview() {
+  const request=++reviewRequest
+  return await save() && request===reviewRequest && !onMaterials && !dirty() && !external && !switching
+}
+const taskReview=setupTaskReview(request, readyForReview, async body => {
   if (deciding || dirty() || external || switching) throw new Error('请先保存当前文档。')
   deciding=true
   revision++
@@ -1164,9 +1185,9 @@ setupTaskReview(request, async () => await save() && !dirty() && !external, asyn
 saveButton.onclick = () => save()
 pending.onclick = async () => {
   if (selected) return endReview()
-  if (await save() && !dirty() && !external) reviewAt(0)
+  if (await readyForReview()) reviewAt(0)
 }
-byId('done').onclick = endReview
+byId('done').onclick = () => endReview()
 for (const [id, decision] of [['accept','accept'], ['reject','reject']]) {
   byId(id).onclick = () => decide(decision, false)
   byId(id + 'All').onclick = () => decide(decision, true)
@@ -1196,7 +1217,7 @@ byId('dismissUpdate').onclick = () => {
 }
 refreshApp.onclick = async () => {
   if (refreshingApp || updateBanner.hidden || offline || external) return
-  const busy = () => switching || sessionPending || deciding || materials.uploading || editor?.composing
+  const busy = () => switching || sessionPending || deciding || materials.uploading || editor?.composing || taskReview.unsaved
   if (busy()) {
     inform(materials.uploading ? '请等素材上传完成后再刷新。' : '请等当前操作完成后再刷新。')
     return
@@ -1243,7 +1264,7 @@ byId('openThread').onclick = () => {
   setPanel(false)
   // Keep the native link navigation synchronous. Only this explicit click
   // counts as an open; the sidebar's page load and visibility polls do not.
-  void request('openincodex',{}).catch(e=>inform(e.message,true))
+  void request('openincodex',{}).catch(e=>inform(e.message,{fromSession:true,warning:true}))
 }
 byId('reconnect').onclick = () => session('reconnect')
 byId('newThread').onclick = () => {
@@ -1263,6 +1284,7 @@ for (const button of newThreadPicker.querySelectorAll('[data-kind]')) {
   }
 }
 function closeOutside(e) {
+  reviewRequest++
   if (!panel.hidden && !e.target.closest('#connection, #sessionPanel')) setPanel(false)
 }
 document.addEventListener('pointerdown', e => {
@@ -1271,35 +1293,29 @@ document.addEventListener('pointerdown', e => {
 })
 document.addEventListener('focusin', closeOutside)
 document.addEventListener('keydown', e => {
+  reviewRequest++
   if (e.key === 'Tab' || e.key === 'Escape') document.body.classList.add('keyboard')
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+  if (e.defaultPrevented || e.isComposing || e.keyCode===229) return
+  if (e.metaKey !== e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
     e.preventDefault()
     void save()
   }
-  if (e.key === 'Escape' && !e.isComposing) {
-    if (e.target.closest?.('#draftBubble,#commentsPanel,#commentsToggle')) return
-    if (byId('taskReview').open || fileViewer.open || byId('imageViewer').open) return
-    if (creatingThread && !sessionPending) {
-      e.preventDefault()
-      return byId('newThreadBack').click()
-    }
-    if (binding.open && !sessionPending) {
-      e.preventDefault()
-      return binding.back()
-    }
-    if (unbinding && !sessionPending) return cancelUnbind()
-    if (sessionMenu) {
-      e.preventDefault()
-      return closeSessionMenu(true)
-    }
-    if (workspace.escape()) return
-    if (!panel.hidden) {
-      setPanel(false)
-      byId('connection').focus()
-    }
-    else if (!onMaterials) endReview()
+  // Let the focused control handle Escape first, then close just one layer.
+  if (e.key !== 'Escape' || document.querySelector('dialog[open]')) return
+  if (creatingThread && !sessionPending) byId('newThreadBack').click()
+  else if (binding.open && !sessionPending) binding.back()
+  else if (unbinding && !sessionPending) cancelUnbind()
+  else if (sessionMenu) closeSessionMenu(true)
+  else if (!panel.hidden) {
+    setPanel(false)
+    byId('connection').focus()
+  } else if (!workspace.escape()) {
+    if (editor?.comments.open) editor.comments.hide()
+    else if (selected && !onMaterials) endReview()
+    else return
   }
-}, true)
+  e.preventDefault()
+})
 document.addEventListener('compositionend', () => {
   if (dirty()) { clearTimeout(timer); timer = setTimeout(() => save(), 420) }
 })
@@ -1309,15 +1325,17 @@ if (surface === 'files') window.formaSaveFile = async () => {
   const busy = () => editor?.composing || deciding || materials.uploading || refreshingApp
   if (!saved) return ''
   if (busy()) return '当前操作尚未完成，请稍后重试。'
+  if (taskReview.unsaved) return taskReview.feedbackWarning()
   if (!await editor.comments.flush()) return '评论尚未保存，请检查评论列表后再切换。'
   const ok = await save()
   if (ok && !external && !dirty() && !writing && !busy()) await saveFilePosition()
   if (external) return '文档在其他地方发生了变化，请先处理右侧的冲突。'
+  if (taskReview.unsaved) return taskReview.feedbackWarning()
   if (!ok || dirty() || writing || busy() || editor.comments.unsaved) return '当前文档尚未保存，请检查右侧提示后重试。'
   return ''
 }
 window.addEventListener('beforeunload', e => {
-  if (dirty() || writing || editor?.comments.unsaved) {
+  if (dirty() || writing || editor?.comments.unsaved || taskReview.unsaved) {
     void editor?.comments.flush()
     void save()
     e.preventDefault()

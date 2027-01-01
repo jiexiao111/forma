@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { WorkbenchAddresses, codexLink } from '../service/addresses.mjs'
+import { WorkbenchAddresses, codexLink, existingAddress } from '../service/addresses.mjs'
 
 function fixture(t) {
   const home=mkdtempSync(join(tmpdir(),'forma-session-urls-'))
@@ -13,8 +13,29 @@ function fixture(t) {
   const owner={id,threadIds:[...chats]}, other={id:randomUUID(),threadIds:[]}
   const library={home,index:[owner,other]}
   const file=join(home,'workbench.json')
-  return {id,owner,other,chats,file,load:()=>new WorkbenchAddresses(library)}
+  return {id,owner,other,chats,file,library,load:()=>new WorkbenchAddresses(library)}
 }
+
+test('update checks the issuing chat’s own address and never allocates one for a legacy task',t=>{
+  const {id,owner,other,chats:[first,second,legacy],library,file,load}=fixture(t)
+  const book=load()
+  book.pin(34567)
+  const shared=book.keyFor(id)
+  const a=book.keyFor(id,first), b=book.keyFor(id,second)
+  owner.ordinaryThreadIds=[second,first]
+  const before=readFileSync(file,'utf8')
+  assert.deepEqual(existingAddress(library,second),{origin:'http://127.0.0.1:34567',key:b})
+  assert.equal(existingAddress(library,first).key,a)
+  assert.equal(existingAddress(library,legacy).key,shared)
+  assert.equal(existingAddress(library).key,shared)
+  assert.equal(readFileSync(file,'utf8'),before)
+  // The old key can still be on disk after a transfer interrupted before revocation.
+  owner.threadIds.shift()
+  owner.ordinaryThreadIds.pop()
+  other.threadIds.push(first)
+  const moved=book.keyFor(other.id,first)
+  assert.equal(existingAddress(library,first).key,moved)
+})
 
 test('a sidebar tab survives restart and cannot point at a revoked binding or another chat',t=>{
   const {id,chats:[first,second],load}=fixture(t)

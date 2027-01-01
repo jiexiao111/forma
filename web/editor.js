@@ -836,7 +836,12 @@ export function createEditor(parent, initial, onEdit, references, documentId, mo
       else view.focus()
       view.requestMeasure()
     },
-    show(visible) { marks.hide(); parent.hidden = !visible; tools.hidden = true; marks.schedule(view) },
+    show(visible) {
+      if (!visible) marks.hide()
+      parent.hidden = !visible
+      tools.hidden = true
+      marks.schedule(view)
+    },
     measure() { view.requestMeasure() },
     setImages(entries) {
       if (syncImages(entries)) view.dispatch({annotations: imagesChanged.of(true)})

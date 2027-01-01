@@ -2,11 +2,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync,
   symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import {generateEdits} from '../service/regenerate.mjs'
+import {indexHeader,indexPath} from '../service/decision-index.mjs'
 import {readNamedDocuments} from '../service/agent-documents.mjs'
 import { serveAgent } from '../service/agent.mjs'
 import { Workbench } from '../service/workbench.mjs'
@@ -424,6 +425,45 @@ test('Files rechecks selection after regenerating a conflict in another document
   assert(app.current.doc.state().suggestions.some(s=>s.id===ids[1]))
 })
 
+test('reviewing, retrying and declining a sibling leave Recents untouched until a verified jump',async t=>{
+  const {app,request,folder}=await setup(t)
+  const {scope}=await request('documents')
+  const name='子目录/冲突.md',file=join(folder,name)
+  await request('batch',{scope,documents:[create(name)]})
+  writeFileSync(file,'手写')
+  const view=app.current,documentId=view.doc.id
+  const page=await openInFiles(app,view.doc.path)
+  const index=()=>statSync(app.library.indexPath,{bigint:true}).ino
+  const initial=index()
+  const passive=()=>{
+    assert.equal(app.list().recent[0].id,documentId)
+    assert.equal(view.doc.id,documentId)
+    assert.equal(index(),initial)
+  }
+  const list=async v=>(await app.pageRequest(v,v.key,'taskreview',{documentId})).documents[0]
+  const sibling=await list(page)
+  passive()
+  assert.deepEqual(await list(view),sibling)
+  const {id,version}=sibling, suggestionId=sibling.items[0].id
+  const target={documentId,scope,name,id,version}
+  await assert.rejects(app.request(view,'taskopen',{...target,suggestionId:'stale'}),{status:409})
+  passive()
+  app.bridge.regenerate=async()=>[{id:suggestionId,before:'手写',after:'保留手写'}]
+  await app.request(page,'regenerate',{...target,ids:[suggestionId]})
+  passive()
+  const [fresh]=(await list(view)).items
+  const selection=[{name,id,version,ids:[fresh.id]}]
+  await app.request(view,'taskdecide',{documentId,scope,selection,decision:'reject'})
+  passive()
+  const draft=await request('read',{scope,name})
+  await request('batch',{scope,documents:[edit(draft)]})
+  const [next]=(await list(view)).items
+  await app.request(view,'taskopen',{...target,suggestionId:next.id})
+  assert.equal(app.list().recent[0].id,id)
+  assert.equal(view.doc.id,id)
+  assert.equal(readFileSync(file,'utf8'),'手写')
+})
+
 test('one CLI batch stages eight independent drafts without moving the sidebar, even after restart',async t=>{
   const {app,folder,events,cli,restart}=await setup(t)
   const view=app.current, original=view.doc
@@ -791,6 +831,52 @@ test('overlapping alternatives stay pending while a disjoint selection can proce
   assert.equal(readFileSync(join(folder,name),'utf8'),'甲乙新')
 })
 
+test('interrupted batch acceptance recovers only the recorded IDs without applying an insertion twice',async t=>{
+  const {app,folder,request,restart}=await setup(t)
+  const {scope}=await request('documents'),name='插入.md',file=join(folder,name)
+  const before='\uFEFF甲\r\n手写\r\n乙',after='\uFEFF甲\r\n补充\r\n手写\r\n乙'
+  writeFileSync(file,before)
+  const index=join(folder,indexPath),summary='接受前保留用户写作位置'
+  mkdirSync(dirname(index),{recursive:true})
+  writeFileSync(index,indexHeader+'\n')
+  const {version}=await request('read',{scope,name})
+  const reviewed={...spec,decisions:[{...spec.decisions[0],review:{expected:'回原位',findings:'已核对'},
+    index:{summary,source:name}},spec.decisions[1]]}
+  await request('batch',{scope,spec:reviewed,documents:[
+    {name,version,edits:[{before:'甲',after:'甲\n补充',decision:'restore'},{before:'乙',after:'乙稿',decision:'zoom'}]},
+    {...create('独立.md'),decision:'restore'}
+  ]})
+  const review=async service=>(await service.request(service.current,'taskreview',{documentId:service.current.doc.id})).documents
+  const docs=await review(app),original=docs.find(d=>d.name===name),doc=app.library.opened.get(original.id)
+  const persist=doc.persist.bind(doc)
+  t.mock.method(doc,'persist',()=>{
+    if (readFileSync(file,'utf8')===after && !doc.data.pending.some(p=>p.id===original.items[0].id)) {
+      throw Error('正文替换后中断')
+    }
+    persist()
+  })
+  const apply=(service,docs)=>service.request(service.current,'taskdecide',{scope,decision:'accept',
+    documentId:service.current.doc.id,selection:docs.map(({name,id,version,items})=>({name,id,version,ids:[items[0].id]}))})
+  const result=await apply(app,docs)
+  assert.equal(result.processed,1)
+  assert.deepEqual(result.failed,[name])
+  assert.match(result.warning,/正文已写入.*刷新/)
+  assert.equal(readFileSync(join(folder,'独立.md'),'utf8'),create('独立.md').text)
+  assert.equal(readFileSync(file,'utf8'),after)
+  const written=statSync(file,{bigint:true})
+  const next=await restart(),remaining=await review(next)
+  assert.deepEqual(remaining.map(d=>d.items.map(s=>s.id)),[[original.items[1].id]])
+  assert.equal(statSync(file,{bigint:true}).ino,written.ino)
+  const current=await request('read',{scope,name})
+  assert.deepEqual(current.specOrigins[0].acceptedIds,[original.items[0].id])
+  assert.equal(current.pendingEdits[0].id,original.items[1].id)
+  assert.equal(readFileSync(index,'utf8'),indexHeader+'\n')
+  await apply(next,remaining)
+  assert.equal(readFileSync(file,'utf8'),after+'稿')
+  assert.equal(readFileSync(index,'utf8').split(summary).length,2)
+  assert.deepEqual(await review(await restart()),[])
+})
+
 for (const order of [
   ['甲乙','乙丙','丙丁'], ['丙丁','乙丙','甲乙'],
   ['乙丙','甲乙','丙丁'], ['甲乙','丙丁','乙丙']
@@ -890,6 +976,21 @@ test('regeneration cannot resurrect a rejected suggestion or race a second job',
   job.resolve([{id:ids[0],before:'一',after:'改稿'}])
   await assert.rejects(running)
   assert.deepEqual((await review(app)).items,doc.items.slice(1))
+})
+
+test('an external edit during validation leaves the original conflict pending',async t=>{
+  const {app,review,ids,retry,doc,file}=await conflictFixture(t)
+  const target=app.library.opened.get(doc.id)
+  const prepare=target.prepareSuggestions.bind(target)
+  app.bridge.regenerate=async()=>[{id:ids[0],before:'一',after:'改稿'}]
+  t.mock.method(target,'prepareSuggestions',(...args)=>{
+    const result=prepare(...args)
+    writeFileSync(file,'一\n二\n丙\n新输入')
+    return result
+  })
+  await assert.rejects(retry([ids[0]]),{status:409})
+  assert.deepEqual((await review(app)).items.map(s=>s.id),doc.items.map(s=>s.id))
+  assert.equal(readFileSync(file,'utf8'),'一\n二\n丙\n新输入')
 })
 
 test('single document retry passes only text and conflict details to the temporary CLI and refreshes review',async t=>{

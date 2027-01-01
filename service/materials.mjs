@@ -1,10 +1,10 @@
 import * as fs from 'node:fs'
 import path from 'node:path'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { isUtf8 } from 'node:buffer'
 import { markdownLanguage } from '../web/vendor.js'
 import { inlineTarget } from '../web/images.js'
-import { atomicWrite, Failure, MAX_BYTES } from './library.mjs'
+import { atomicWrite, Failure, MAX_BYTES, readFile } from './library.mjs'
 
 const uploadLimit=32*1024*1024
 export const textLimit=512*1024
@@ -21,8 +21,25 @@ const validName=name=>typeof name==='string' && name && name===name.trim() && !n
 // Only an explicit folder binding (or the built-in Drafts folder) grants
 // access beyond a standalone Markdown file and its own attachments.
 export function materialScope({workspace,doc}) {
-  if (!workspace?.bound) return doc.id
-  return createHash('sha256').update(workspace.folder).digest('base64url')
+  const shared=workspace?.bound
+  const folder=shared ? workspace.folder : doc.path && path.dirname(doc.path)
+  if (!folder) return doc.id
+  // Keep the same scope when adding files or switching documents, but never
+  // carry an outstanding request across a replacement at the same path.
+  const entry=fs.lstatSync(folder,{bigint:true,throwIfNoEntry:false})
+  const parts=[shared ? '' : doc.id,folder,entry?.dev,entry?.ino,entry?.birthtimeNs]
+  return createHash('sha256').update(parts.join('\0')).digest('base64url')
+}
+
+// Edits affect every enclosing library. A membership change only affects
+// views sharing that exact root, even if another task encloses it.
+export function invalidateMaterials(app,{paths=[],roots=[]}) {
+  const revision=randomUUID()
+  for (const view of [...app.views.values(),...app.access.values()]) {
+    const {workspace,doc}=view
+    if (workspace.bound ? roots.includes(workspace.folder) || paths.some(file=>file?.startsWith(workspace.folder+path.sep)) :
+        doc.path && paths.includes(doc.path)) view.materialRevision=revision
+  }
 }
 function baseDirectory(doc,workspace) {
   if (doc.empty && !workspace?.bound) throw new Failure('请先选择任务文件夹。',409)
@@ -56,7 +73,10 @@ export function materialDirectory(doc,create=false,workspace) {
 // Use the editor's Markdown parser so examples in code and plain filenames
 // don't count. Only links in the saved document are considered.
 function referencedNames(text,directory) {
-  const names=new Set(), references=new Map(), labels=new Set()
+  const names=new Set()
+  // All supported local links, images and reference labels start with '['.
+  if (!text.includes('[')) return names
+  const references=new Map(), labels=new Set()
   const label=s=>s.trim().replace(/\s+/g,' ').toLowerCase()
   const content=n=>text.slice(n.from,n.to)
   function include(raw) {
@@ -157,7 +177,11 @@ export async function listMaterials(doc,workspace,checkScope=()=>{}) {
   if (items.length && workspace?.bound) {
     for (const name of workspace.names(base)) current.add(path.join(base,name))
     // Count only known documents below the root, without crawling the task.
-    const members=new Set(workspace.owner?.workspace?.members)
+    const members=new Set()
+    for (const {workspace:w} of workspace.library.index) {
+      if (w?.folder!==base || w.single || w.closed) continue
+      for (const id of w.members) members.add(id)
+    }
     if (members.size) for (const record of workspace.library.index) {
       if (!members.has(record.id) || !record.path || path.dirname(record.path)===base) continue
       try {
@@ -172,7 +196,7 @@ export async function listMaterials(doc,workspace,checkScope=()=>{}) {
     if (!paths) { incomplete=true; continue }
     for (const link of paths) counts.set(link,(counts.get(link) || 0)+1)
   }
-  checkScope()
+  checkScope(true)
   for (const file of cache.keys()) if (!current.has(file)) cache.delete(file)
   indexes.set(key,cache)
   previews.set(key,files)
@@ -260,25 +284,34 @@ function indexImages(view,text,directory=sourceDirectory(view)) {
 }
 
 // A preview never replaces the active Markdown buffer or its image IDs.
-export function imageReferences(view) {
+export function imageReferences(view,version) {
   const {doc}=view
   const cached=documentImages.get(view)
-  if (cached?.doc===doc && cached.revision===doc.synced && cached.scope===materialScope(view) && cached.path===doc.path) {
+  if (cached?.doc===doc && cached.version===version && cached.scope===materialScope(view) && cached.path===doc.path) {
     return cached.entries
   }
   const index=indexImages(view,doc.sources.get(doc.synced))
-  documentImages.set(view,{doc,path:doc.path,revision:doc.synced,sources:new Map(),...index})
+  documentImages.set(view,{doc,path:doc.path,version,sources:new Map(),...index})
   return index.entries
+}
+
+// A preview can be redeemed between polls. Check the saved bytes directly
+// without publishing a working copy or accepting a changed document.
+export function currentPreview(view,source) {
+  const {doc,workspace}=view
+  try {
+    if (doc!==source.doc || !doc.path || doc.path!==source.path || materialScope(view)!==source.scope) return false
+    workspace.library.requireCurrentIndex(doc.path)
+    return readFile(doc.path).version===source.version
+  } catch { return false }
 }
 
 const missingImage=()=>new Failure('图片不可用，请检查文档中的相对路径。',404)
 
 function imageReference(view,id) {
-  const {doc}=view
   const index=documentImages.get(view)
   const file=index?.files.get(id)
-  if (!file || index.doc!==doc || index.path!==doc.path || index.revision!==doc.synced ||
-      index.scope!==materialScope(view)) throw missingImage()
+  if (!file || !currentPreview(view,index)) throw missingImage()
   return file
 }
 
@@ -351,7 +384,7 @@ export function previewLink(view,{documentId,version,at,source}) {
   const {doc}=view
   const changed=new Failure('文档已变化，请返回正文重新打开链接。',409)
   if (doc.empty || doc.id!==documentId || doc.sync().version!==version) throw changed
-  imageReferences(view)
+  imageReferences(view,version)
   const index=documentImages.get(view)
   // Keep only server-resolved references for this revision. After Back, verify
   // the original file still matches before interpreting a saved link offset.
@@ -456,8 +489,11 @@ export async function addMaterial(doc,name,req,checkScope,workspace) {
     if (size>uploadLimit) { req.resume(); throw large }
     chunks.push(part)
   }
-  checkScope()
-  createMaterial(path.join(materialDirectory(doc,true,workspace),name),chunks)
+  checkScope(true)
+  workspace?.library.requireCurrentIndex()
+  const file=path.join(materialDirectory(doc,true,workspace),name)
+  createMaterial(file,chunks)
+  workspace?.library.onFilesChanged?.({paths:[workspace.bound ? file : doc.path]})
   return {name}
 }
 
@@ -486,6 +522,7 @@ export function agentMaterial({doc,workspace},{name,create,version,text}) {
   const creating=create===true && version===undefined
   const updating=create===undefined && typeof version==='string' && version
   if (!reading) {
+    workspace.library.requireCurrentIndex()
     if (!creating && !updating) throw new Failure('请明确新建素材，或提供读取素材时的版本。')
     if (typeof text!=='string' || !text.isWellFormed() || text.includes('\0')) {
       throw new Failure('请提供有效的 UTF-8 素材文本。')
@@ -534,5 +571,6 @@ export function agentMaterial({doc,workspace},{name,create,version,text}) {
   }
   const result=read()
   if (result.text!==text) throw changed
+  workspace.library.onFilesChanged?.({paths:[filename]})
   return {name,version:result.version,created:creating}
 }

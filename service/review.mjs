@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import {continueSpec} from './spec.mjs'
+import {Failure} from './failure.mjs'
 
 // Point to the working copy, never the original document. A project is for
 // grouping chats and does not make its files reference material.
@@ -185,9 +186,25 @@ function resolveAlternatives(entries) {
   }
 }
 
+// Batch preflight and the final write each validate their own snapshot.
+// Only the batch caller can skip conflicts and report them separately.
+export function reviewSelection({suggestions,version},{ids,decision,version:expected}) {
+  if (version!==expected) throw new Failure('磁盘中的文档已变化，请先核对最新内容。',409)
+  if (!Array.isArray(ids) || !ids.length || !['accept','reject','latest'].includes(decision)) {
+    throw new Failure('请选择要处理的建议。')
+  }
+  const wanted=new Set(ids)
+  const chosen=suggestions.filter(s=>wanted.has(s.id))
+  if (wanted.size!==ids.length || chosen.length!==ids.length) {
+    throw new Failure('建议已处理或不属于这份文档。',409)
+  }
+  const latest=decision==='latest' ? latestSuggestionIds(chosen,wanted) : []
+  if (!latest) throw new Failure('重叠范围已改变，请刷新。',409)
+  return {chosen,latest}
+}
+
 // Keep the newest suggestion only when every affected group is complete.
-// Batch planning and the final document write each check their own snapshot.
-export function latestSuggestionIds(chosen,ids) {
+function latestSuggestionIds(chosen,ids) {
   const latest=[]
   for (const s of chosen) {
     if (!s.latestId || !ids.has(s.latestId) || s.olderIds?.some(id=>!ids.has(id))) return

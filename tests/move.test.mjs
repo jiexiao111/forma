@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Workbench } from '../service/workbench.mjs'
 import { Failure } from '../service/library.mjs'
+import { listMaterials } from '../service/materials.mjs'
 
 function setup(t) {
   const root=fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(),'forma-move-')))
@@ -74,6 +75,92 @@ test('moving a task keeps its files, materials, URL and chat together after rest
   assert.equal(restored.doc.id,active.id)
   assert.equal(next.state(restored).suggestions[0].after,'首段')
   assert.equal(next.list().drafts.length,0)
+})
+
+test('moving a nested task retires only the outer selections and transfers previously registered reviews',async t=>{
+  const {app,open,moveFolder,decide,destination,request,restart}=setup(t)
+  const outer=await open(), inner=await open(), other=await open()
+  const original=outer.doc, folder=join(outer.workspace.folder,'专题')
+  fs.mkdirSync(join(folder,'assets'),{recursive:true})
+  fs.writeFileSync(join(folder,'assets','依据.txt'),'素材')
+  fs.writeFileSync(join(folder,'A.md'),'单独任务')
+  fs.writeFileSync(join(folder,'B.md'),'[依据](assets/依据.txt)')
+  fs.writeFileSync(join(folder,'C.md'),'未打开')
+  inner.workspace.bind(folder)
+  other.workspace.bind(folder)
+  const [{key}]=outer.workspace.list().directories
+  const selected=outer.workspace.select('B.md',false,key)
+  selected.suggest(selected.synced,[{before:'[依据]',after:'[材料]'}])
+  const parent=outer.task.data.current, child=inner.task.data.current, second=other.task.data.current
+  const moved=join(destination,'专题')
+  await decide(await moveFolder(outer,inner))
+  assert.deepEqual(outer.task.workspace.members,[original.id])
+  assert(app.state(outer).empty)
+  assert.equal(app.state(outer).taskPendingCount,0)
+  await rejected(app.request(outer,'save',{documentId:selected.id,version:selected.state().version,text:'旧页'}))
+  assert.equal(read(join(moved,'B.md')),'[依据](assets/依据.txt)')
+  assert.equal(read(join(moved,'assets','依据.txt')),'素材')
+  const verify=async view=>{
+    assert.equal(view.workspace.folder,moved)
+    assert.equal(view.doc.name,'A.md')
+    assert.deepEqual((await request(view,'taskreview')).documents.map(d=>d.id),[selected.id])
+    assert.equal((await listMaterials(view.doc,view.workspace)).items[0].referenceCount,1)
+  }
+  await verify(inner)
+  await verify(other)
+  assert(!app.library.index.some(d=>d.name==='C.md'))
+  const next=await restart()
+  const restored=await open(parent)
+  assert(next.state(restored).empty)
+  assert.equal((await request(restored,'select',{name:original.name})).id,original.id)
+  for (const thread of [child,second]) await verify(await open(thread))
+})
+
+test('a replacement at the moved path is never taken back during an index rollback',async t=>{
+  const {app,open,moveDoc,decide,destination,restart}=setup(t)
+  const view=await open(), source=view.doc.path, target=join(destination,view.doc.name)
+  fs.writeFileSync(source,'原稿')
+  const prompt=await moveDoc(view), rename=fs.renameSync
+  const hook=t.mock.method(fs,'renameSync',(from,to)=>{
+    if (to===app.library.indexPath) {
+      rename(target,target+'.saved')
+      fs.writeFileSync(target,'另存')
+      throw Error('index unavailable')
+    }
+    rename(from,to)
+  })
+  syncBuiltinESMExports()
+  try { await assert.rejects(decide(prompt),/重启/) }
+  finally { hook.mock.restore(); syncBuiltinESMExports() }
+  assert(!exists(source))
+  assert.equal(read(target),'另存')
+  assert.equal(read(target+'.saved'),'原稿')
+  const next=await restart()
+  assert.equal(next.library.index.find(d=>d.id===view.doc.id).path,source)
+  assert(!exists(next.library.fileOperationPath))
+})
+
+test('an unavailable working copy cannot leave another live view editing the moved document',async t=>{
+  const {app,open,moveDoc,decide,destination}=setup(t)
+  const first=await open(), peer=await open(), original=first.doc
+  peer.workspace.bind(first.workspace.folder)
+  fs.writeFileSync(join(first.workspace.folder,'继续.md'),'原任务')
+  const prompt=await moveDoc(first)
+  const copy=join(first.task.cwd,'current.md'), rename=fs.renameSync
+  const hook=t.mock.method(fs,'renameSync',(from,to)=>{
+    if (to===copy) throw Error('copy unavailable')
+    rename(from,to)
+  })
+  syncBuiltinESMExports()
+  try { await assert.rejects(decide(prompt),/文件操作已完成/) }
+  finally { hook.mock.restore(); syncBuiltinESMExports() }
+  for (const view of [first,peer]) {
+    assert.equal(view.doc.name,'继续.md')
+    assert.equal(app.state(view).text,'原任务')
+    assert.match(read(join(view.task.cwd,'current.md')),/原任务/)
+    await rejected(app.request(view,'save',{documentId:original.id,text:'旧副本',version:original.state().version}))
+  }
+  assert.equal(read(join(destination,original.name)),'')
 })
 
 test('moving another task by its recent or all-tasks key never switches the originating page',async t=>{
@@ -149,10 +236,13 @@ test('a cross-task move to a subdirectory transfers review before anyone opens t
   original.suggest(original.synced,[{before:'开头',after:'引言'},{before:'结尾',after:'小结'}],source)
   other.suggest(other.synced,[{before:'',after:'同名原稿的建议'}],receiver)
   const ids=original.state().suggestions.map(s=>s.id)
+  const before=[from,to].map(v=>app.state(v).materialRevision)
   await assert.rejects(decide(await moveDoc(from),to.workspace.folder),{status:409})
+  assert.deepEqual([from,to].map(v=>app.state(v).materialRevision),before)
   assert.equal(app.state(from).taskPendingCount,2)
   assert.equal(app.state(to).taskPendingCount,1)
   await decide(await moveDoc(from),dir)
+  for (const [i,v] of [from,to].entries()) assert.notEqual(app.state(v).materialRevision,before[i])
   assert.equal(app.state(from).taskPendingCount,0)
   assert.deepEqual((await request(from,'taskreview')).documents,[])
   assert.equal(from.task.data.current,source)
@@ -512,6 +602,9 @@ for (const scenario of ['original','replacement','newer index','parent replaced'
     const metadata=read(to.task.metadata)
     assert.throws(()=>app.library.bindSession(to.task,{id:randomUUID(),kind:'ordinary'}),/重启/)
     assert.throws(()=>app.library.select(to.task,to.task.workspace),/重启/)
+    const name='中断后新建.md'
+    await assert.rejects(app.request(to,'create',{documentId:to.doc.id,name}),/重启/)
+    assert(!exists(join(to.workspace.folder,name)))
     assert.throws(()=>to.task.attach(randomUUID()),/重启/)
     assert.equal(read(to.task.metadata),metadata)
     let starts=0

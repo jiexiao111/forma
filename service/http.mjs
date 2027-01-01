@@ -3,7 +3,8 @@ import { createHash, randomBytes } from 'node:crypto'
 import { readFileSync, readdirSync } from 'node:fs'
 import { pageComments } from './comments.mjs'
 import { Failure, MAX_BYTES } from './library.mjs'
-import { addMaterial, listMaterials, materialScope, previewImage, previewLink, previewMaterial } from './materials.mjs'
+import { addMaterial, currentPreview, listMaterials, materialScope, previewImage, previewLink, previewMaterial } from './materials.mjs'
+import { pageBinding } from './session-pages.mjs'
 
 const assets = new Map([['','text/html'],['styles.css','text/css'],['fonts/font.css','text/css'],
   ['reviewdiff.js','text/javascript'],
@@ -53,11 +54,23 @@ export function describe(error) {
   return '操作未完成。请保留编辑内容，检查文件和本地服务后重试。'
 }
 
+// Check only an existing page. A late request must never restore a dropped
+// view, start reconnecting, or borrow another sidebar's current binding.
+function currentPage(app,key,view,refresh=true) {
+  try {
+    if (view.local) return app.access.get(key)===view && app.addresses.owners.get(key)==='file:'+view.doc.id &&
+      (!refresh || app.resolveView(key)===view)
+    if (app.views.get(view.task.id)!==view) return false
+    pageBinding(app,view,key)
+    return true
+  } catch { return false }
+}
+
 // An unguessable capability per workbench. The browser cannot supply paths.
 export async function serve(app,preferredPort=0) {
   const buildId=workbenchBuild()
   const frames=new Map()
-  const windows=new WeakMap()
+  const windows=new Map()
   const page=readFileSync(new URL('../web/index.html',import.meta.url),'utf8').replace('__FORMA_BUILD__',buildId)
   const server=createServer(async(req,res)=>{
     res.setHeader('Cache-Control','no-store')
@@ -72,33 +85,35 @@ export async function serve(app,preferredPort=0) {
       if (req.headers['sec-fetch-dest']!=='iframe') return send(res,403,{error:'仅允许在工作台内预览。'})
       const frame=frames.get(req.url)
       frames.delete(req.url)
-      if (frame.view.doc!==frame.doc || frame.doc.synced!==frame.revision) return send(res,404,{error:'预览已过期。'})
+      if (!currentPage(app,frame.key,frame.view) || !currentPreview(frame.view,frame)) {
+        return send(res,404,{error:'预览已过期。'})
+      }
       res.setHeader('Content-Security-Policy',"sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'")
       return send(res,200,frame.text,'text/html')
     }
     const match=/^\/d\/([\w-]{32})\/([a-z.]*|fonts\/[a-z0-9.-]+)(?:\?[^#]*)?$/.exec(req.url)
     if (!match || !app.addresses.owners.has(match[1])) return send(res,404,{error:'请从 Forma 菜单重新打开文档。'})
-    const route=match[2]
+    const [,key,route]=match
     const material=route==='materials'||route==='material'
     let view
     try {
       if (req.method==='GET'&&assets.has(route)) {
         // Start reconnecting while the browser loads the editor. Serve the
         // shell even if a file is missing so it can display the state error.
-        if (!route) try { app.resolveView(match[1],new URL(req.url,app.origin).searchParams.get('surface')==='files') } catch {}
+        if (!route) try { app.resolveView(key,new URL(req.url,app.origin).searchParams.get('surface')==='files') } catch {}
         const data=route ? readFileSync(new URL('../web/'+route,import.meta.url)) : page
         return send(res,200,data,assets.get(route))
       }
       if (route.startsWith('fonts/')) return send(res,404,{error:'未找到字体资源。'})
       if (req.method!=='GET' && req.headers.origin!==app.origin) return send(res,403,{error:'仅允许从当前工作台操作。'})
-      view=app.resolveView(match[1])
+      view=app.resolveView(key)
       // Attach private drafts only to a full workbench document response,
       // including a file switch before the next poll. Never expose via CLI.
       const withComments=state=>state?.session && state.id && state.id===view.doc.id
         ? {...state,comments:pageComments(view.doc)} : state
       if (req.method==='GET'&&route==='state') {
         const visible=new URL(req.url,app.origin).searchParams.get('visible')==='1'
-        return send(res,200,{...withComments(await app.pageState(view,match[1],visible)),buildId})
+        return send(res,200,{...withComments(await app.pageState(view,key,visible)),buildId})
       }
       if (req.method==='GET'&&route==='image') {
         const dest=req.headers['sec-fetch-dest']
@@ -112,10 +127,12 @@ export async function serve(app,preferredPort=0) {
         const query=new URL(req.url,app.origin).searchParams
         const scope=query.get('scope'), id=query.get('documentId')
         const initial=materialScope(view)
-        const checkScope=()=>{
-          const sameView=view.local ? app.access.get(match[1])===view :
-            app.addresses.owners.get(match[1])===view.task.id && app.views.get(view.task.id)===view
-          if (!sameView || initial!==materialScope(view) ||
+        const checkScope=(final=false)=>{
+          // A closed material list no longer needs the next document scan.
+          if (route==='materials' && res.destroyed) throw new Failure('素材列表请求已取消。')
+          // A Files selection or its task membership can change while
+          // reading references or waiting for the final upload bytes.
+          if (!currentPage(app,key,view,final) || initial!==materialScope(view) ||
               (scope!==null ? scope!==initial : !id || id!==view.doc.id)) {
             throw new Failure('素材库已切换，请刷新列表。',409)
           }
@@ -135,16 +152,22 @@ export async function serve(app,preferredPort=0) {
       }
       if (req.method!=='POST'||req.headers.origin!==app.origin||
         req.headers['content-type']?.split(';')[0]!=='application/json') return send(res,403,{error:'仅允许从当前工作台操作。'})
+      const preview=route==='previewlink' || route==='readpreview' || route==='imagewindow'
+      const source=preview && {key,view,doc:view.doc,path:view.doc.path,revision:view.doc.synced,scope:materialScope(view)}
       const body=await payload(req)
+      if (!currentPage(app,key,view)) return send(res,404,{error:'请从 Forma 菜单重新打开文档。'})
+      if (source && (source.doc!==view.doc || source.path!==view.doc.path || source.revision!==view.doc.synced ||
+          source.scope!==materialScope(view))) {
+        return send(res,404,{error:'预览已过期。'})
+      }
       if (route==='previewlink' || route==='readpreview') {
         let file,context
         if (route==='readpreview') {
-          const pending=windows.get(view)
-          if (!pending || pending.ticket!==body.ticket || pending.doc!==view.doc ||
-              pending.scope!==materialScope(view) || pending.version!==view.doc.sync().version) {
+          const pending=windows.get(key)
+          if (!pending || pending.ticket!==body.ticket || pending.view!==view || !currentPreview(view,pending)) {
             throw new Failure('预览已过期，请在正文中重新打开链接。',404)
           }
-          windows.delete(view)
+          windows.delete(key)
           file=pending.file
           context={documentId:view.doc.id,version:pending.version}
         } else {
@@ -152,31 +175,32 @@ export async function serve(app,preferredPort=0) {
           // Keep Markdown and its navigation stack inside the workbench.
           if (body.window===true && app.notify && file.kind!=='markdown' && !body.source) {
             if (file.kind==='image') {
-              await app.request(view,'imagewindow',{documentId:body.documentId,imageId:file.id})
+              await app.request(view,'imagewindow',{documentId:body.documentId,imageId:file.id},key)
             } else {
               // The private menu channel receives a one-use ticket, never a
               // path to open. No workbench state or chat is loaded by the reader.
               const ticket=randomBytes(24).toString('base64url')
-              windows.set(view,{ticket,file,doc:view.doc,scope:materialScope(view),version:body.version})
+              windows.set(key,{...source,ticket,file,version:body.version})
               setTimeout(()=>{
-                if (windows.get(view)?.ticket===ticket) windows.delete(view)
+                if (windows.get(key)?.ticket===ticket) windows.delete(key)
               },30000).unref()
-              app.notify({event:'fileWindow',fileName:file.name,url:view.url+'reader.html?id='+ticket})
+              app.notify({event:'fileWindow',fileName:file.name,url:app.origin+'/d/'+key+'/reader.html?id='+ticket})
             }
             return send(res,200,{opened:true})
           }
         }
         if (file.kind!=='html') return send(res,200,{...file,...context})
-        for (const [url,frame] of frames) if (frame.view===view) frames.delete(url)
+        for (const [url,frame] of frames) if (frame.key===key) frames.delete(url)
         const url='/preview/'+randomBytes(24).toString('base64url')
-        frames.set(url,{view,doc:view.doc,revision:view.doc.synced,text:file.text})
+        frames.set(url,{...source,version:context?.version ?? body.version,text:file.text})
         setTimeout(()=>frames.delete(url),15000).unref()
         return send(res,200,{kind:file.kind,name:file.name,url,...context})
       }
-      return send(res,200,withComments(await app.pageRequest(view,match[1],route,body)))
+      return send(res,200,withComments(await app.pageRequest(view,key,route,body)))
     } catch(error) {
+      if (res.destroyed) return
       const out={error:describe(error)}
-      if (error.status===409 && view && !material) try { out.state=await app.pageState(view,match[1],false) } catch {}
+      if (error.status===409 && view && !material) try { out.state=await app.pageState(view,key,false) } catch {}
       send(res,error.status||500,out)
     }
   })

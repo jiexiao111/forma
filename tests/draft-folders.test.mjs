@@ -55,6 +55,26 @@ test('consecutive menu drafts get separate folders, conversations and material l
   assert.deepEqual((await app.request(app.current,'documents',{})).documents.map(d=>d.name),[second.state.name])
 })
 
+test('an unavailable index leaves no new task, empty draft, or chat registration on retry',async t=>{
+  const {app,drafts,ordinary,created,restart}=setup(t)
+  const index=app.library.indexPath
+  app.library.indexPath=join(app.library.home,'missing','library.json')
+  for (const attempt of [
+    ()=>app.command({action:'newDraft'}),
+    ()=>app.fromThread({action:'open',threadId:ordinary})
+  ]) {
+    await assert.rejects(attempt())
+    assert.deepEqual(readdirSync(drafts),[])
+    assert.deepEqual(app.library.index,[])
+    assert.equal(app.library.opened.size,0)
+    assert.deepEqual(created,[])
+  }
+  app.library.indexPath=index
+  const next=await restart()
+  await next.fromThread({action:'open',threadId:ordinary})
+  assert.equal(checkDraft(next,drafts).state.name,'未命名.md')
+})
+
 test('an ordinary chat restores its draft folder and selected sibling without duplicating the menu entry',async t=>{
   const {app,drafts,ordinary,created,events,restart}=setup(t)
   const open=client=>client.fromThread({action:'open',threadId:ordinary})

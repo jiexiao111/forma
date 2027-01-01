@@ -23,6 +23,7 @@ import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 const dir = dirname(fileURLToPath(import.meta.url))
+let pageRequests=0
 for await (const line of createInterface({input:process.stdin})) {
   const { method, id, params:p } = JSON.parse(line)
   const config = JSON.parse(readFileSync(join(dir,'config.json')))
@@ -54,6 +55,7 @@ for await (const line of createInterface({input:process.stdin})) {
     const turns=config.turns||[]
     const page=Number(p.cursor??0)
     result={data:turns.slice(page,page+2),nextCursor:page+2 < turns.length?String(page+2):null}
+    if (config.repeatedCursor && ++pageRequests<4) result.nextCursor='0'
   }
   if (config.fail===method) console.log(JSON.stringify({id,error:{message:config.error,code:-32603}}))
   else console.log(JSON.stringify({id,result}))
@@ -874,6 +876,57 @@ test('unloaded, missing or busy sessions do not signal deletion', async t => {
   await assert.rejects(client.verify({cwd:dir,threadId:id}), {code:'DELETED'})
 })
 
+test('a collected turn bounds idle polling while uncollected turns can be replayed',async t=>{
+  const {client,config,dir,calls}=fixture(t)
+  const turns=[turn(4),turn(3),turn(2),turn(1)]
+  config({turns})
+  await client.verify({cwd:dir,threadId:id})
+  assert.equal((await client.read(id)).turns.length,4)
+  const poll=async()=> (await client.read(id,'turn-4')).turns.map(item=>item.id)
+  const pages=()=>calls().filter(c=>c.method==='thread/turns/list').length
+  const before=pages()
+  assert.deepEqual(await poll(),[])
+  assert.equal(pages()-before,1)
+  config({turns:[turn(7,'inProgress'),turn(6),turn(5),...turns]})
+  assert.deepEqual(await poll(),['turn-5','turn-6'])
+  assert.deepEqual(await poll(),['turn-5','turn-6'])
+  config({turns:[turn(7),turn(6),turn(5),...turns]})
+  assert.deepEqual((await client.read(id,'turn-6')).turns.map(item=>item.id),['turn-7'])
+})
+
+test('a repeated turn cursor stops the poll without acknowledging a partial reply',async t=>{
+  const {client,config,dir,calls}=fixture(t)
+  const turns=[turn(2),turn(1)]
+  config({turns,repeatedCursor:true})
+  await client.verify({cwd:dir,threadId:id})
+  await assert.rejects(client.read(id),/会话轮次不完整/)
+  assert.equal(calls().filter(c=>c.method==='thread/turns/list').length,2)
+  config({turns})
+  assert.deepEqual((await client.read(id)).turns.map(item=>item.id),['turn-1','turn-2'])
+})
+
+test('a newer answer cannot hide an older unfinished turn across pages, disconnects or reattachment',async t=>{
+  const {client,config,dir}=fixture(t)
+  const request={cwd:dir,threadId:id}
+  for (const verify of ['verify','reverify']) {
+    const partial={...turn(3,'interrupted'),startedAt:Date.now()/1000,completedAt:null}
+    const turns=[turn(5),turn(4),partial,turn(2,'inProgress'),turn(1)]
+    config({turns})
+    await client[verify](request)
+    const first=await client.read(id)
+    assert.equal(first.busy,true)
+    assert.equal(first.checkedThrough,'turn-1')
+    config({disconnect:'thread/turns/list'})
+    await assert.rejects(client.read(id,first.checkedThrough))
+    config({turns:[turn(5),turn(4),turn(3),turn(2),turn(1)]})
+    const next=await client.read(id,first.checkedThrough)
+    assert.equal(next.busy,false)
+    assert.equal(next.checkedThrough,'turn-5')
+    assert.deepEqual(next.turns.map(t=>t.id),['turn-2','turn-3','turn-4','turn-5'])
+    assert.deepEqual((await client.read(id,next.checkedThrough)).turns,[])
+  }
+})
+
 test('missing Codex executable produces an actionable error', async t => {
   const {dir} = fixture(t)
   const client = new CodexBridge({executable:join(dir,'missing')})
@@ -951,6 +1004,17 @@ test('busy or foreign sessions cannot partially move, and an identical route nee
   await assert.rejects(rebind())
   assert.equal(committed,1)
   assert.equal(calls().filter(x=>x.method==='thread/resume').length,1)
+  assert(!calls().some(r=>r.method.endsWith('/update')))
+})
+
+test('a chat that becomes attached during resume cannot be moved as a main thread',async t=>{
+  const {config,client,dir,calls}=fixture(t)
+  const folder=join(dir,'B')
+  mkdirSync(folder)
+  config({movable:true,thread:{threadSource:null},onResume:{attachedToThreadId:id.slice(0,-1)+'2'}})
+  let commits=0
+  await assert.rejects(client.rebind({cwd:dir,session:{id,kind:'ordinary'},folder},()=>commits++),/无法确认原会话/)
+  assert.equal(commits,0)
   assert(!calls().some(r=>r.method.endsWith('/update')))
 })
 

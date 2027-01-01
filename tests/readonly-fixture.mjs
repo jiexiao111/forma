@@ -33,7 +33,7 @@ export async function fixture(t) {
     watch.next=0
     app.poll()
     await setImmediate()
-    assert.equal(watch.reading,false)
+    assert(!view.reading.has(threadId))
     assert.equal(view.session.status,'connected')
   }
   const review=()=>app.request(view,'taskreview',{documentId:view.doc.id})

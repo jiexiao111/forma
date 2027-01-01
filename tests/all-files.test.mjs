@@ -690,6 +690,29 @@ test('an ignore during an in-flight scan wins, and invalid preferences are never
   assert.equal(readFileSync(file,'utf8'),'正文')
 })
 
+test('a project scan overlapping a rename cannot publish an outdated directory',async t=>{
+  const {root,app}=setup(t)
+  const dir=join(root,'任务'), file=join(dir,'B.md')
+  mkdirSync(dir)
+  writeFileSync(join(dir,'A.md'),'当前篇')
+  writeFileSync(file,'后台稿')
+  app.bridge.projects=async()=>[{path:dir}]
+  await list(app)
+  const read=fs.readdir
+  let renamed=false
+  t.mock.method(fs,'readdir',async (...args)=>{
+    const entries=await read(...args)
+    if (args[0]===dir && !renamed) {
+      renamed=true
+      await manage(app,file,'rename',false,'C')
+    }
+    return entries
+  })
+  assert.deepEqual((await list(app))[0].documents,['A.md','C.md'])
+  assert.equal(readFileSync(join(dir,'C.md'),'utf8'),'后台稿')
+  assert.equal(app.library.index.length,0)
+})
+
 test('all files lists whole tasks and loose documents without opening files or connecting chats',async t=>{
   const {root,app,calls,events}=setup(t)
   assert.deepEqual(await list(app),[])
@@ -810,6 +833,61 @@ test('the file window restores the task on restart and switches only the documen
   assert.equal(next.current.doc.id,first.id)
   assert.deepEqual(calls,['check','check'])
   assert.deepEqual(events,[])
+})
+
+test('reloading the Files editor after a new selection cannot retake the menu or reorder tasks',async t=>{
+  const {restart,calls}=setup(t)
+  const app=await restart()
+  await app.fromThread({action:'open',threadId:randomUUID()})
+  const first=app.current
+  const {url}=await manage(app,first.doc.path,'open')
+  await app.fileSelection.pending
+  const second=randomUUID()
+  await app.fromThread({action:'open',threadId:second})
+  const next=await restart()
+  await next.fromThread({action:'open',threadId:second})
+  const order=next.openOrder, target=next.current.doc.id
+  const response=await fetch(url+'?surface=files')
+  assert.equal(response.status,200)
+  await response.text()
+  await next.fileSelection?.pending
+  const page=await (await fetch(url+'state?visible=1')).json()
+  assert.equal(page.id,first.doc.id)
+  assert.equal(next.list().currentId,target)
+  assert.equal(next.list().recent[0].id,target)
+  assert.equal(next.openOrder,order)
+  assert.equal((await next.command({action:'browser'})).docId,target)
+  assert(!calls.includes('create'))
+})
+
+test('a passive Files reload leaves an archived chat in place and cannot cancel an in-flight open',async t=>{
+  const {restart,calls}=setup(t)
+  const app=await restart()
+  const task=app.library.newDocument(), history=randomUUID(), current=randomUUID()
+  task.attach(history)
+  task.attach(current)
+  const {url}=await manage(app,task.path,'open')
+  await app.fileSelection.pending
+  const second=randomUUID()
+  await app.fromThread({action:'open',threadId:second})
+  const next=await restart()
+  const check=Promise.withResolvers()
+  next.bridge.checkOrdinary=()=>check.promise
+  next.bridge.preferredThread=async ids=>ids.includes(history) ? {id:history} : {allArchived:true}
+  const pending=next.fromThread({action:'open',threadId:second})
+  const order=next.openOrder
+  const response=await fetch(url+'?surface=files')
+  await response.text()
+  await next.fileSelection?.pending
+  check.resolve(true)
+  const result=await pending
+  assert.equal(result.opening,true)
+  assert.equal(next.openOrder,order)
+  assert.equal(next.current.task.data.current,second)
+  assert.equal(next.library.sessionOwner(task.id).data.current,current)
+  const page=await (await fetch(url+'state?visible=1')).json()
+  assert.equal(page.session.status,'archived')
+  assert(!calls.includes('create'))
 })
 
 test('a live task shares busy state and its working copy across files without another resume',async t=>{

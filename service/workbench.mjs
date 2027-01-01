@@ -2,7 +2,7 @@ import { WorkbenchAddresses, codexLink } from './addresses.mjs'
 import { pageBinding, readPage, requestFromPage, restoreFailure } from './session-pages.mjs'
 import { allFiles, fileConnection, localFileView, manageFile, restoreFileTask } from './all-files.mjs'
 import { Library, Failure, isOrdinary, sessionKind } from './library.mjs'
-import { savePageProject, activate, bindOptions, bindSession, desktopNote, unbindSession, verifyHistory } from './session-binding.mjs'
+import { savePageProject, activate, bindOptions, bindSession, markConnected, unbindSession, verifyHistory, verifyOrdinary } from './session-binding.mjs'
 import { projectInstructions } from './review.mjs'
 import {collectReadonly} from './readonly-delivery.mjs'
 import { checkDirectory } from './desktop-move.mjs'
@@ -10,7 +10,7 @@ import {regenerate} from './regenerate.mjs'
 import { reviewContext, taskReview, taskPendingCount, openReviewDocument } from './task-review.mjs'
 import { Workspace } from './workspace.mjs'
 import { containsDirectory } from './task-directories.mjs'
-import { agentMaterial, imageName, imageReferences, readTaskMaterial, materialDirectory, materialScope } from './materials.mjs'
+import { agentMaterial, imageName, imageReferences, invalidateMaterials, readTaskMaterial, materialDirectory, materialScope } from './materials.mjs'
 import { agentScope, listAgentDocuments, readNamedDocuments, submitDocuments } from './agent-documents.mjs'
 import { publishIndex } from './index-review.mjs'
 import { managedReferences } from './material-reader.mjs'
@@ -51,6 +51,7 @@ export class Workbench {
     this.generating=new Map()
     this.views = new Map()
     this.access = new Map()
+    this.library.onFilesChanged=change=>invalidateMaterials(this,change)
     this.current = null
     this.timer = setInterval(()=>this.poll(),1200)
     this.timer.unref()
@@ -62,27 +63,23 @@ export class Workbench {
     const taskKey=addresses.keyFor(doc.id)
     // Documents and background replies belong to a task. A page opened in
     // a Codex sidebar always retains its own session, even after a switch.
-    let connection={status:'offline',busy:false}
+    const offline={status:'offline',busy:false}
     const view = {task:doc,workspace,get doc(){return workspace.doc},taskKey,
       keyFor(id){return id ? addresses.keyFor(doc.id,id) : taskKey},
       urlFor(id){return origin+'/d/'+this.keyFor(id)+'/'},
       get key(){return this.keyFor(doc.data.current)},
       get url(){return this.urlFor(doc.data.current)},
-      connections:new Map(),checking:new Map(),seenPages:new Map(),
+      connections:new Map(),checking:new Map(),seenPages:new Map(),watching:new Map(),reading:new Set(),lastVisible:0,
+      // A pending switch belongs to the task. Never replace the previous
+      // chat's live status with a snapshot when a switch fails or is cancelled.
+      get connecting(){return !!this.sessionOperation},
       connectionFor(id){
-        return id===doc.data.current ? this.session : this.connections.get(id) ?? {status:'offline',busy:false}
+        if (id===doc.data.current && this.sessionOperation==='connect') return {status:'connecting',busy:false}
+        if (!id && doc.data.current) return offline
+        return this.connections.get(id) ?? offline
       },
-      setConnection(id,status){
-        if (id===doc.data.current) this.session=status
-        else this.connections.set(id,status)
-      },
-      // A pending switch belongs to the task, not to the previous thread.
-      get session(){return connection},
-      set session(status){
-        connection=status
-        if (doc.data.current && status.status!=='connecting') this.connections.set(doc.data.current,status)
-      },
-      watching:new Map(),lastVisible:0,connecting:false}
+      get session(){return this.connectionFor(doc.data.current)},
+      set session(status){this.connections.set(doc.data.current,status)}}
     this.views.set(doc.id,view)
     return view
   }
@@ -119,38 +116,41 @@ export class Workbench {
     if (restoring && !selected) {
       throw new Failure('只能恢复当前任务曾使用的会话。',403)
     }
-    view.connecting=true
     const last = view.session
-    view.session={status:'connecting',busy:false}
+    const order=this.openOrder
+    view.sessionOperation='connect'
     try {
       if (restoring) {
         const previous=doc.data.current, file=view.doc
         // Never race the same thread's in-flight page verification.
         if (view.checking.has(chosen)) await view.checking.get(chosen)
         const verified=await verifyHistory(this.bridge,doc,selected)
+        let activated=false
         try {
+          if (order!==this.openOrder) return
           if (doc.data.current!==previous || view.doc!==file) throw new Failure('任务已变化，请重新选择会话。',409)
           const workspace=options.order && view.workspace.openRecord(options.order,true)
           this.library.activateSession(doc,verified,workspace)
-        } catch (error) {
-          if (selected.kind!=='ordinary' && !view.watching.has(selected.id)) this.bridge.forget?.(selected.id)
-          throw error
+          activated=true
+        } finally {
+          if (!activated && selected.kind!=='ordinary' && !view.watching.has(selected.id)) this.bridge.forget?.(selected.id)
         }
         activate(view,selected,verified.desktopReadOnly)
         return
       }
-      let id=doc.data.current
-      let observing=false
-      let message=''
+      const id=doc.data.current
       if (action==='new' || !id || options.allArchived) {
-        const previous=id, file=view.doc, folder=view.workspace.folder
+        const file=view.doc, folder=view.workspace.folder
         const kind=options.kind ?? this.library.defaultSessionMode
         // Folder switches resolve the source project before opening the
         // destination. An explicit undefined means neither project was set.
         const project=Object.hasOwn(options,'project') ? options.project :
           await this.projectForCreation(doc,action,options.openFolder,options.fileLaunch?.docId)
         options.fileLaunch?.validate()
-        if (doc.data.current!==previous || view.doc!==file || view.workspace.folder!==folder) {
+        // A newer choice can still prevent creation up to the outbound
+        // request. Once sent, keep the returned binding but skip navigation.
+        if (order!==this.openOrder) return
+        if (doc.data.current!==id || view.doc!==file || view.workspace.folder!==folder) {
           throw new Failure('任务已变化，请重新选择会话。',409)
         }
         const title='Forma · '+(doc.workspace ? view.workspace.name : view.doc.name)
@@ -160,13 +160,15 @@ export class Workbench {
             // A single opened file does not grant its parent as a workspace.
             cwd=path.join(this.library.home,'Workspaces',doc.id)
             await mkdir(cwd,{recursive:true,mode:0o700})
+            options.fileLaunch?.validate()
+            if (order!==this.openOrder) return
           }
           this.library.requireCurrentIndex()
-          id=await this.bridge.create({kind:'ordinary',cwd,title,project,instructions:ordinaryInstructions})
-          if (doc.data.current!==previous || view.doc!==file || view.workspace.folder!==folder) {
+          const threadId=await this.bridge.create({kind,cwd,title,project,instructions:ordinaryInstructions})
+          if (doc.data.current!==id || view.doc!==file || view.workspace.folder!==folder) {
             throw new Failure('任务已变化，请重新选择会话。',409)
           }
-          const session={id,kind:'ordinary',createdAt:Date.now(),seen:[]}
+          const session={id:threadId,kind,createdAt:Date.now(),seen:[]}
           this.library.bindSession(doc,session)
           activate(view,session)
           return
@@ -174,48 +176,45 @@ export class Workbench {
         const request={cwd:doc.cwd,title,instructions:projectInstructions(doc.cwd)}
         if (project) request.project=project
         this.library.requireCurrentIndex()
-        id = await this.bridge.create(request)
-        const session={id,createdAt:Date.now(),seen:[]}
+        const session={id:await this.bridge.create(request),createdAt:Date.now(),seen:[]}
         if (project) session.project={id:project.id,path:project.path}
         this.library.bindSession(doc,session)
-      } else {
-        const binding=doc.data.sessions.find(s=>s.id===id)
-        if (restoringBinding && last.retrying && (await this.bridge.preferredThread?.([id]))?.allArchived) {
-          view.session={status:'archived',busy:false}
-          return
-        }
-        if (binding?.kind==='ordinary') {
-          if (!isOrdinary(doc,id)) throw new Failure('无法核对当前任务的会话关联。')
-          if (await this.bridge.checkOrdinary(id)===false) throw new Failure('无法核对当前任务的会话关联。')
-          view.session={kind:'ordinary',status:'connected',busy:false}
-          return
-        }
-        const current=doc.data.current===id && !!binding
-        if (!view.watching.has(id) || last.status!=='connected') {
-          const mode=await this.bridge.verify({cwd:doc.cwd,threadId:id,current,project:binding?.project,
-            projectTag:binding?.projectTag,desktop:binding?.desktop})
-          if (mode===false) throw new Failure('无法核对会话的只读权限，请检查 Codex 设置。')
-          savePageProject(this.bridge,view,binding,mode?.project)
-          observing=mode==='observing'
-          if (mode?.desktopReadOnly) message=desktopNote
-        } else {
-          observing=!!last.observing
-          message=last.message
-        }
+        markConnected(view,session)
+        return
       }
-      if (observing) message='暂时无法确认 Codex 的写入权限。请在 Codex 中保持只读设置。'
-      view.session={status:'connected',message,busy:false,observing}
-      view.watching.set(id,{next:0,reading:false,until:Date.now()+90000,message,observing})
+      const binding=doc.data.sessions.find(s=>s.id===id)
+      if (!binding) throw new Failure('无法核对当前任务的会话关联。')
+      if (restoringBinding && last.retrying && (await this.bridge.preferredThread?.([id]))?.allArchived) {
+        view.session={status:'archived',busy:false}
+        return
+      }
+      if (binding.kind==='ordinary') {
+        if (!isOrdinary(doc,id)) throw new Failure('无法核对当前任务的会话关联。')
+        await verifyOrdinary(this.bridge,id)
+        markConnected(view,binding)
+        return
+      }
+      const watch=view.watching.get(id)
+      if (watch && last.status==='connected') {
+        // Reopening the same chat must not discard an in-flight read.
+        watch.next=0
+        watch.until=Date.now()+90000
+        return
+      }
+      const mode=await this.bridge.verify({cwd:doc.cwd,threadId:id,current:doc.data.current===id,project:binding.project,
+        projectTag:binding.projectTag,desktop:binding.desktop})
+      if (mode===false) throw new Failure('无法核对会话的只读权限，请检查 Codex 设置。')
+      savePageProject(this.bridge,view,binding,mode?.project)
+      markConnected(view,binding,{observing:mode==='observing',desktopReadOnly:mode?.desktopReadOnly})
     } catch(e) {
       if (action==='new' || action==='restore' || e instanceof ProjectCancelled) {
-        view.session=last
         if (e instanceof Failure) throw e
         if (restoring && e.code==='DELETED') throw new Failure('所选会话已被删除，请选择其他会话。',409)
         if (restoring && e.code==='BUSY') throw new Failure('Codex 正在使用这条会话，暂时无法核对只读权限或文档副本。请稍后重试。',409)
         throw new Failure(unavailable(e).message,503)
       }
       view.session=restoreFailure(unavailable(e),last,restoringBinding,e)
-    } finally { view.connecting=false }
+    } finally { view.sessionOperation=undefined }
   }
   // Continue polling the originating conversation after the user has moved on.
   poll() {
@@ -226,33 +225,40 @@ export class Workbench {
       if (waiting && !v.connecting) checkDirectory(this,v,session,now)
       for (const [id,watch] of v.watching) {
         if (waiting && id===session.id) continue
-        if (watch.reading || watch.next>now || v.connecting) continue
-        const doc=v.task
-        const foreground = now-v.seenPages.get(id)<5000 || this.current===v && id===doc.data.current
-        watch.reading=true
+        if (v.reading.has(id) || watch.next>now || v.connecting) continue
+        const foreground = now-v.seenPages.get(id)<5000 || this.current===v && id===v.task.data.current
         watch.next=now+(foreground||watch.until>now?1100:15000)
-        this.bridge.read(id).then(({turns,busy})=>{
-          if (v.watching.get(id)!==watch) return
-          doc.collect(id,turns,key=>v.workspace.byRevision(key),
-            turn=>collectReadonly(v,id,turn,watch.observing))
-          if (busy) watch.until=Date.now()+60000
-          const status={status:'connected',busy,message:watch.message,observing:watch.observing}
-          v.setConnection(id,status)
-        }).catch(e=>{
-          if (v.watching.get(id)!==watch) return
-          let status=unavailable(e)
-          if (e.code==='CWD_CHANGED') {
-            // Stop this reader. Only a visible page may reverify its own binding.
-            v.watching.delete(id)
-            this.bridge.forget?.(id)
-            status=restoreFailure(status,null,doc.data.sessions.find(s=>s.id===id),e)
-          }
-          v.setConnection(id,status)
-          watch.next=Date.now()+10000
-          if (e.code==='DELETED') v.watching.delete(id)
-        }).finally(()=>{watch.reading=false})
+        void this.#readReplies(v,id,watch)
       }
     }
+  }
+  async #readReplies(view,id,watch) {
+    // Re-verification replaces the watcher, but the previous request still
+    // occupies this chat's slot. Only the verified watcher can collect.
+    view.reading.add(id)
+    try {
+      const {turns,busy,checkedThrough}=await this.bridge.read(id,watch.after)
+      if (view.watching.get(id)!==watch) return
+      if (turns.length) {
+        view.task.collect(id,turns,key=>view.workspace.byRevision(key),
+          turn=>collectReadonly(view,id,turn,watch.observing))
+      }
+      watch.after=checkedThrough
+      if (busy) watch.until=Date.now()+60000
+      view.connections.set(id,{status:'connected',busy,message:watch.message,observing:watch.observing})
+    } catch (error) {
+      if (view.watching.get(id)!==watch) return
+      let status=unavailable(error)
+      if (error.code==='CWD_CHANGED' || error.code==='DELETED') {
+        view.watching.delete(id)
+        this.bridge.forget?.(id)
+        if (error.code==='CWD_CHANGED') {
+          // Only a visible page may reverify its own binding.
+          status=restoreFailure(status,null,view.task.data.sessions.find(s=>s.id===id),error)
+        }
+      } else watch.next=Date.now()+10000
+      view.connections.set(id,status)
+    } finally { view.reading.delete(id) }
   }
   link(v,id=v.task.data.current) {
     if (!id || v.connectionFor(id).status!=='connected') return undefined
@@ -286,9 +292,10 @@ export class Workbench {
       const state=v.doc.state()
       const review=reviewContext(this,v)
       return {...state,local:true,folder:path.basename(folder),folderBound:bound,
+        directory:bound ? path.relative(folder,v.workspace.documentDirectory(v.doc)) : '',materialRevision:v.materialRevision,
         folderParent:folderParent(folder,this.recentRoots,this.library),materialScope:materialScope(v),
         taskPendingCount:review ? taskPendingCount(review) : undefined,
-        images:imageReferences(v),imageWindow:!!this.notify,session:fileConnection(this,v.doc)}
+        images:imageReferences(v,state.version),imageWindow:!!this.notify,session:fileConnection(this,v.doc)}
     }
     const d=v.task
     const state=v.doc.state()
@@ -303,7 +310,7 @@ export class Workbench {
     return {...state,folder:v.workspace.name,directory:v.workspace.directory,folderBound:v.workspace.bound,materialScope:materialScope(v),
       taskPendingCount:v.workspace.bound ? taskPendingCount(v) : undefined,
       materialRevision:v.materialRevision,
-      images:imageReferences(v),imageWindow:!!this.notify,
+      images:imageReferences(v,state.version),imageWindow:!!this.notify,
       folderParent:v.task.workspace?.closed ? undefined : folderParent(v.workspace.folder,this.recentRoots,this.library),
       canRenameFolder:canRenameFolder(v.workspace),
       session}
@@ -324,7 +331,7 @@ export class Workbench {
     this.openOrder++
     this.current=v
   }
-  async request(v,op,body) {
+  async request(v,op,body,pageKey) {
     let indexWarning, savedVersion
     if (v.local && !['save','decide','reveal','regenerate','taskreview','taskdecide','taskfeedback','taskopen','imagewindow'].includes(op)) {
       throw new Failure('请在菜单栏的「所有文件」中管理文档。',403)
@@ -342,8 +349,9 @@ export class Workbench {
         const name=imageName(v,body.imageId)
         // Only a service-issued image ID can be handed to the menu. The
         // viewer still loads through the scoped, image-only GET endpoint.
+        const url=pageKey ? this.origin+'/d/'+pageKey+'/' : v.url
         this.notify({event:'imageWindow',imageName:name,fromSidebar:!v.local,
-          url:v.url+'zoom.html?id='+body.imageId})
+          url:url+'zoom.html?id='+body.imageId})
         return {ok:true}
       }
       case 'folders': case 'tasks': return {folders:await listFolders(this,v,op==='tasks')}
@@ -446,21 +454,21 @@ export class Workbench {
         }
         const order=++this.openOrder
         let preferred
-        v.connecting=true
+        v.sessionOperation='archive'
         try {
           await this.bridge.setArchived(threadId,archived)
           if (archived) {
             v.watching.delete(threadId)
+            this.bridge.forget?.(threadId)
             const status={status:'archived',busy:false}
-            v.setConnection(threadId,status)
+            v.connections.set(threadId,status)
           } else v.connections.delete(threadId)
           if (!replace) return {archived}
-          this.bridge.forget?.(threadId)
           preferred=await this.preferredSession(v.task,[],threadId)
         } catch (error) {
           if (error instanceof Failure) throw error
           throw new Failure(unavailable(error).message,503)
-        } finally { v.connecting=false }
+        } finally { v.sessionOperation=undefined }
         // Archiving is already complete. Keep its binding even if the next
         // chat cannot be verified, and never redirect a later navigation.
         if (order!==this.openOrder || currentId!==v.task.data.current || documentId!==v.doc.id) return {archived}
@@ -492,6 +500,7 @@ export class Workbench {
         break
       }
       case 'reconnect': case 'session': {
+        if (v.connecting) throw new Failure('正在连接当前任务，请稍候。',409)
         if (op==='session' && !['new','restore'].includes(body.action)) throw new Failure('请选择会话。')
         if (body.kind!==undefined && (op!=='session' || body.action!=='new' ||
             !['readonly','ordinary'].includes(body.kind))) throw new Failure('请选择新会话的权限模式。')
@@ -503,12 +512,13 @@ export class Workbench {
         await this.connect(v,op==='reconnect' ? op : body.action,{chosen:body.threadId,kind:body.kind,
           order:restore ? order : undefined,
           openFolder:op==='reconnect' ? v.workspace.folder : undefined})
-        if (order===this.openOrder && v.session.status==='connected') this.current=v
+        if (order!==this.openOrder) return {cancelled:true}
+        if (v.session.status==='connected') this.current=v
         // Browser user activation may have expired during verification. Use
         // the menu app's native deep link exactly once, after durable selection.
         if (restore && this.notify) {
           const state=this.state(v)
-          if (order===this.openOrder && state.session.currentId===body.threadId && state.session.url) {
+          if (state.session.currentId===body.threadId && state.session.url) {
             this.notify({event:'openWorkbench',url:state.session.url,browserUrl:v.url,docId:v.doc.id})
           }
           return state
@@ -621,10 +631,12 @@ export class Workbench {
       }
     } else {
       const owner=this.library.ordinaryOwner(threadId)
-      try { await this.bridge.checkOrdinary(threadId) }
+      try { await verifyOrdinary(this.bridge,threadId) }
       catch(e) { throw new Failure(unavailable(e).message,503) }
-      if (owner && this.library.ordinaryOwner(threadId)!==owner) {
-        throw new Failure('会话已解绑，请重新打开工作台。',409)
+      // Simultaneous first opens can share one draft. Other requests must
+      // never inherit a binding granted while verification was in flight.
+      if ((!opening || owner) && this.library.ordinaryOwner(threadId)!==owner) {
+        throw new Failure(owner ? '会话已解绑，请重新打开工作台。' : '会话关联已变化，请重新读取任务。',409)
       }
       if (opening && !this.library.ordinaryOwner(threadId)) await this.prepareDrafts()
       doc=this.library.ordinaryDocument(threadId,opening)
@@ -646,7 +658,7 @@ export class Workbench {
         if (v.session.status!=='connected') throw new Failure(v.session.message,503)
       } else {
         if (doc.data.current!==threadId) doc.attach(threadId)
-        v.session={kind:'ordinary',status:'connected',busy:false}
+        markConnected(v,{id:threadId,kind:'ordinary'})
       }
       const launch=this.present(v,false,order)
       if (launch.cancelled) return {...info,opening:false}

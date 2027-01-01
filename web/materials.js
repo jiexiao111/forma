@@ -49,7 +49,7 @@ export function createMaterials(parent, request) {
   const status = q('.mat-status'), error = q('.mat-error')
   const copyStatus = q('.mat-copy-status')
   let active, picking, items = [], currentPreview, incomplete = false
-  let loading = 0
+  let loading
   const uploads = new Map()
   const url = id => 'scope=' + encodeURIComponent(id)
   const referencePath = item => '../'.repeat(active.depth) + item.relativePath
@@ -206,24 +206,42 @@ export function createMaterials(parent, request) {
       : incomplete ? '部分文档无法读取，引用统计可能不完整。' : '')
   }
 
-  async function reload() {
-    const generation = ++loading
+  function stopLoading() {
+    loading?.abort()
+    loading = null
+    refresh.disabled = false
+  }
+
+  function deferUpdate() {
+    if (!currentPreview && !list.contains(document.activeElement)) return false
+    stopLoading()
+    status.textContent = '素材有更新，点击「刷新素材」查看。'
+    return true
+  }
+
+  async function reload(automatic = false) {
+    stopLoading()
+    const controller = loading = new AbortController()
     refresh.disabled = true
     error.textContent = ''
     status.textContent = '正在读取素材…'
     empty.hidden = true
     try {
-      const data = await request('materials?' + url(active.id))
-      if (generation !== loading) return
+      const data = await request('materials?' + url(active.id), undefined, controller.signal)
+      // A preview may have opened while an automatic refresh was in flight.
+      if (controller.signal.aborted || automatic && deferUpdate()) return
       items = data.items
       incomplete = data.incomplete
       render()
     } catch (e) {
-      if (generation !== loading) return
+      if (controller.signal.aborted) return
       status.textContent = ''
       error.textContent = e.message
     } finally {
-      if (generation === loading) refresh.disabled = false
+      if (controller === loading) {
+        loading = null
+        refresh.disabled = false
+      }
     }
   }
 
@@ -261,7 +279,7 @@ export function createMaterials(parent, request) {
     if (added && !search.value) status.textContent = '已添加 ' + number.format(added) + ' 个素材'
   }
 
-  refresh.onclick = reload
+  refresh.onclick = () => reload()
   reveal.onclick = async () => {
     const doc = active
     try { await request('reveal', {scope:doc.id}) }
@@ -299,7 +317,7 @@ export function createMaterials(parent, request) {
   }
 
   function hide() {
-    loading++
+    stopLoading()
     active = picking = null
     clearCopy()
     closePreview()
@@ -320,9 +338,7 @@ export function createMaterials(parent, request) {
         }
         if (active.revision!==doc.materialRevision) {
           active.revision=doc.materialRevision
-          if (currentPreview || list.contains(document.activeElement)) {
-            status.textContent='素材有更新，点击「刷新素材」查看。'
-          } else return reload()
+          if (!deferUpdate()) return reload(true)
         }
         return
       }

@@ -13,14 +13,14 @@ import {verifyReceipts} from '../scripts/delivery/receipts.mjs'
 
 // Exercise the actual ordinary submission, acceptance and persisted storage
 // paths without a live service, Codex, a socket or a pre-existing user profile.
-function fixture(t) {
+function fixture(t,original='甲\n乙\n丙') {
   const dir=realpathSync.native(mkdtempSync(join(tmpdir(),'forma-receipts-')))
   t.after(()=>rmSync(dir,{recursive:true,force:true}))
   const root=join(dir,'project'),home=join(dir,'profile'),author=randomUUID()
   mkdirSync(root)
   const library=new Library(home)
   const path=join(root,'甲.md')
-  writeFileSync(path,'甲\n乙\n丙')
+  writeFileSync(path,original)
   const a=library.open({path},author)
   library.select(a,{folder:root,activeId:a.id,members:[a.id]})
   const w=new Workspace(library,a),scope=agentScope(w)
@@ -79,6 +79,25 @@ test('同篇同项先接受再拒绝，即使手工改成相同正文也缺少�
   assert.throws(check,/未找到接受记录/)
 })
 
+test('最后一条接受写入后中断，独立核对不补签，重启恢复后整批才可交付',t=>{
+  const {a,b,home,check,accept}=fixture(t)
+  accept(a)
+  const persist=b.persist.bind(b)
+  t.mock.method(b,'persist',()=>{
+    if (readFileSync(b.path,'utf8')==='新稿') throw Error('中断')
+    persist()
+  })
+  assert.throws(()=>accept(b))
+  assert.equal(readFileSync(b.path,'utf8'),'新稿')
+  const interrupted=readFileSync(b.metadata)
+  assert.throws(check)
+  assert.deepEqual(readFileSync(b.metadata),interrupted)
+  const restored=new Library(home).open({docId:b.id})
+  assert.deepEqual(restored.state().suggestions,[])
+  assert.equal(check(),'accepted')
+  assert.equal(readFileSync(b.path,'utf8'),'新稿')
+})
+
 test('调整反馈在接受前后均阻断交付，错误不暴露原话或路径',t=>{
   const {a,b,check,accept,feedback}=fixture(t)
   feedback('adjust')
@@ -124,6 +143,20 @@ test('分次接受时可重新定位，未触及待审范围的额外保存也�
   assert.equal(check(),'pending')
   a.save({text:'额外变更\n一\n乙\n丙',version:a.state().version})
   assert.throws(check,/登记稿不符/)
+})
+
+test('带 BOM 和 CRLF 的同一登记稿在分次接受前后均按实际字节核对',t=>{
+  const {a,b,plan,check,accept}=fixture(t,'\uFEFF甲\r\n乙\r\n丙')
+  const final='\uFEFF一\r\n二\r\n三'
+  plan.documents[0].hash=createHash('sha256').update(final).digest('hex')
+  assert.equal(check(),'pending')
+  accept(a,1)
+  assert.equal(readFileSync(a.path,'utf8'),'\uFEFF一\r\n乙\r\n丙')
+  assert.equal(check(),'pending')
+  accept(a)
+  accept(b)
+  assert.equal(check(),'accepted')
+  assert.equal(readFileSync(a.path,'utf8'),final)
 })
 
 test('写入失败回滚保留旧回执和待审项，历史去重且保留最近 20 项',t=>{

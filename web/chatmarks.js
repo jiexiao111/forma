@@ -11,7 +11,7 @@ export function createChatMarks(parent, api, jump) {
   const restore = byId('commentRestore'), latest = byId('commentLatest'), merge = byId('commentMerge')
   const conflict = byId('commentConflict'), other = byId('commentOther'), source = byId('commentSource')
   const key = 'forma-chat-mark'
-  let panelVersion=0
+  let panelVersion=0, focusFrame
   let marks = [], active, docId, current, view, revision = 0, pending, busy = false
   let dirty = false, writing, timer, failure = '', feedback = '', blocked = false
   let dismissSaveNotice, interruptedSend
@@ -103,9 +103,18 @@ export function createChatMarks(parent, api, jump) {
     toggle.hidden = !docId
     byId('commentCount').textContent = String(marks.length)
     toggle.classList.toggle('marked', !!marks.length)
-    toggle.classList.toggle('warning', !!(failure || pending || newer))
+    const warning = !!(failure || pending || newer)
     const status = newer ? '待合并' : failure ? '未保存' : dirty || writing ? '保存中…' : pending ? '待核对' : marks.length ? '已暂存' : ''
-    byId('draftStatus').textContent = byId('commentsStatus').textContent = status
+    const title = ['本篇评论',marks.length+' 条',status].filter(Boolean).join('，')
+    if (toggle.title!==title) {
+      toggle.title=title
+      toggle.setAttribute('aria-label',title)
+    }
+    toggle.classList.toggle('warning',warning)
+    for (const label of [byId('draftStatus'),byId('commentsStatus')]) {
+      if (label.textContent!==status) label.textContent=status
+      label.classList.toggle('warning',warning)
+    }
     input.readOnly = byId('draftDelete').disabled = locked
     for (const m of marks) {
       m.field.readOnly = m.remove.disabled = locked
@@ -129,18 +138,27 @@ export function createChatMarks(parent, api, jump) {
       !sides.hidden ? '选择接收本篇评论的侧聊' :
       !current ? '在绑定的 Codex 会话中打开本文，即可发送。' : '侧聊只讨论。请把选定的方案转交主聊送审。'
     const msg = failure || feedback || hint
+    message.classList.toggle('warning',warning)
     if (message.textContent !== msg) message.textContent = msg
     message.hidden = !msg
     if (active) schedule()
   }
 
+  // A pin and its bubble are measured on the next frame. A new click or
+  // keyboard focus before then takes precedence over either focus return.
+  function focusAfterMeasure(target) {
+    cancelAnimationFrame(focusFrame)
+    focusFrame=requestAnimationFrame(()=>{
+      if (!target.closest('[hidden]')) target.focus({preventScroll:true})
+    })
+  }
   function collapse(focus = false) {
     if (!active) return
     const m = active
     active = null
     bubble.hidden = true
     schedule()
-    if (focus) requestAnimationFrame(()=>m.pin.focus({preventScroll:true}))
+    if (focus) focusAfterMeasure(m.pin)
   }
   function showPanel(show) {
     if (show) panelVersion++
@@ -160,9 +178,7 @@ export function createChatMarks(parent, api, jump) {
     byId('draftLabel').textContent = '评论 '+m.pin.textContent
     input.value = m.note
     render()
-    requestAnimationFrame(()=>{
-      if (active===m && !bubble.hidden) input.focus({preventScroll:true})
-    })
+    focusAfterMeasure(input)
   }
   function resetMarks() {
     active = null
@@ -380,7 +396,7 @@ export function createChatMarks(parent, api, jump) {
             }
             if (id!==docId) return false
             if (!dirty) return true
-            dismissSaveNotice=api.inform(newer ? '其他窗口已修改评论。请打开评论面板核对。' : '评论未保存。'+error.message)
+            dismissSaveNotice=api.inform(newer ? '其他窗口已修改评论。请打开评论面板核对。' : '评论未保存。'+error.message,{warning:true})
           }
           return false
         }
@@ -479,7 +495,7 @@ export function createChatMarks(parent, api, jump) {
 
   input.oninput=()=>{ if (active) change(active,input.value) }
   bubble.onkeydown=e=>{
-    if (e.isComposing) return
+    if (e.isComposing || e.keyCode===229) return
     if (e.key==='Escape' || e.key==='Enter' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault()
       collapse(true)
@@ -493,7 +509,11 @@ export function createChatMarks(parent, api, jump) {
   byId('draftDelete').onclick=()=>remove(active)
   toggle.onclick=()=>{ showPanel(panel.hidden); if (!panel.hidden) byId('commentsClose').focus({preventScroll:true}) }
   byId('commentsClose').onclick=()=>{ showPanel(false); toggle.focus() }
-  panel.onkeydown=e=>{ if (e.key==='Escape' && !e.isComposing) byId('commentsClose').click() }
+  panel.onkeydown=e=>{
+    if (e.key!=='Escape' || e.isComposing || e.keyCode===229) return
+    e.preventDefault()
+    byId('commentsClose').click()
+  }
   main.onclick=()=>deliver('main')
   side.onclick=()=>deliver('side')
   check.onclick=()=>deliver('check')
@@ -515,10 +535,13 @@ export function createChatMarks(parent, api, jump) {
     }
   }
   retry.onclick=()=>persist()
-  document.addEventListener('pointerdown',e=>{
+  function outside(e) {
+    cancelAnimationFrame(focusFrame)
     if (active && !bubble.contains(e.target) && !pins.contains(e.target)) collapse()
     if (!panel.hidden && !panel.contains(e.target) && !toggle.contains(e.target)) showPanel(false)
-  })
+  }
+  document.addEventListener('pointerdown',outside)
+  document.addEventListener('focusin',outside)
 
   return {
     get open() { return !!active || !panel.hidden },
@@ -567,7 +590,7 @@ export function createChatMarks(parent, api, jump) {
       if (this.pending || !docId) return
       const source=editor.state.sliceDoc(from,to)
       if (!source || text.length>65536 || source.length>65536 || marks.length>=200) {
-        api.inform('选文过长或评论过多，请缩短选文或先处理已有评论。')
+        api.inform('选文过长或评论过多，请缩短选文或先处理已有评论。',{warning:true})
         return
       }
       const m=attach({id:window.crypto.randomUUID(),text,from,to,source,note:'',range:range?.cloneRange()})

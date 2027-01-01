@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
-import { Failure, isOrdinary } from './library.mjs'
+import { Failure, isOrdinary, sessionKind } from './library.mjs'
 import { folderParent } from './recent-folders.mjs'
 
 const date = new Intl.DateTimeFormat('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})
@@ -64,12 +64,16 @@ export async function bindOptions(app,view,{documentId,query='',cursor}) {
   return {items,nextCursor:choices.next}
 }
 
+export async function verifyOrdinary(bridge,id) {
+  if (await bridge.checkOrdinary(id)===false) throw new Failure('无法核对当前任务的会话关联。',409)
+}
+
 // Both explicit switches and automatic replacements must pass the same
 // identity and permission checks before the task's current chat changes.
 export async function verifyHistory(bridge,task,session) {
   if (session.kind==='ordinary') {
     if (!isOrdinary(task,session.id)) throw expired()
-    if (await bridge.checkOrdinary(session.id)===false) throw expired()
+    await verifyOrdinary(bridge,session.id)
     return {session}
   }
   const {id,project,projectTag,desktop}=session
@@ -87,12 +91,24 @@ export function savePageProject(bridge,view,binding,project) {
     view.watching.delete(id)
     bridge.forget?.(id)
     const status={status:'offline',busy:false,message:'无法保存会话目录，请重新连接。'}
-    view.setConnection(id,status)
+    view.connections.set(id,status)
     throw error
   }
 }
 
-export const desktopNote='Forma 已核对保存的只读设置，只读取回复。'
+// Verifying a binding does not mean a busy chat has finished. Only the
+// next poll can clear that flag. Results from a superseded reader expire.
+export function markConnected(view,session,{desktopReadOnly,observing=false}={}) {
+  const {id}=session, kind=sessionKind(session)
+  const status={status:'connected',kind,busy:view.connections.get(id)?.busy ?? false}
+  if (kind==='readonly') {
+    const message=observing ? '暂时无法确认 Codex 的写入权限。请在 Codex 中保持只读设置。'
+      : desktopReadOnly ? 'Forma 已核对保存的只读设置，只读取回复。' : ''
+    Object.assign(status,{message,observing})
+    view.watching.set(id,{next:0,until:Date.now()+90000,message,observing})
+  }
+  view.connections.set(id,status)
+}
 
 export function activate(view,session,desktopReadOnly=false) {
   clearTimeout(view.fallback)
@@ -102,12 +118,7 @@ export function activate(view,session,desktopReadOnly=false) {
     view.session={status:'offline',busy:false}
     return
   }
-  const kind=session.kind==='ordinary' ? 'ordinary' : 'readonly'
-  view.session={status:'connected',busy:false,kind}
-  if (kind==='readonly') {
-    if (desktopReadOnly) view.session.message=desktopNote
-    view.watching.set(session.id,{next:0,reading:false,until:Date.now()+90000,message:view.session.message})
-  }
+  markConnected(view,session,{desktopReadOnly})
 }
 
 async function replacementFor(bridge,task,id) {
@@ -131,7 +142,7 @@ async function removeBinding(app,task,id,commit) {
   if (view?.connecting || !task.data.sessions.some(s=>s.id===id)) throw expired()
   const current=task.data.current, doc=view?.doc, folder=task.workspace?.folder
   const replacing=current===id
-  if (view) view.connecting=true
+  if (view) view.sessionOperation='unbind'
   let replacement
   try {
     if (replacing) replacement=await replacementFor(app.bridge,task,id)
@@ -145,7 +156,7 @@ async function removeBinding(app,task,id,commit) {
     }
     throw error
   } finally {
-    if (view) view.connecting=false
+    if (view) view.sessionOperation=undefined
   }
   app.bridge.forget?.(id)
   if (view) {
@@ -161,11 +172,11 @@ async function removeBinding(app,task,id,commit) {
 }
 
 export async function unbindSession(app,view,id) {
+  const order=++app.openOrder
   await removeBinding(app,view.task,id,replacement=>{
-    const order=app.openOrder+1
+    if (order!==app.openOrder) throw expired()
     const workspace=replacement && view.workspace.openRecord(order,true)
     app.library.unbind(view.task,id,replacement,workspace)
-    app.openOrder=order
   })
 }
 
@@ -185,7 +196,8 @@ export async function bindSession(app,view,{documentId,threadKey,currentId,trans
         (other.workspace?.folder ?? other.path)!==source)) throw expired()
   }
   checkOwner()
-  view.connecting=true
+  const order=++app.openOrder
+  view.sessionOperation='bind'
   try {
     // Recheck account visibility and archive status at confirmation time.
     const page=await list(bridge,task,{threadId:id})
@@ -194,7 +206,7 @@ export async function bindSession(app,view,{documentId,threadKey,currentId,trans
     checkOwner()
     let session
     if (kind==='ordinary') {
-      await bridge.checkOrdinary(id)
+      await verifyOrdinary(bridge,id)
       session={id,kind,createdAt:thread.createdAt || Date.now(),seen:[]}
     } else if (kind==='readonly') {
       const original=task.data.unlinkedReadonly?.find(s=>s.id===id) ??
@@ -207,9 +219,8 @@ export async function bindSession(app,view,{documentId,threadKey,currentId,trans
     const previous=other && library.record(other)
     const commit=replacement=>{
       checkOwner(true)
-      const order=app.openOrder+1
+      if (order!==app.openOrder) throw expired()
       library.bindSession(task,session,{previousTask:previous,workspace:view.workspace.openRecord(order,true),replacement})
-      app.openOrder=order
     }
     if (previous) await removeBinding(app,previous,id,commit)
     else commit()
@@ -219,7 +230,7 @@ export async function bindSession(app,view,{documentId,threadKey,currentId,trans
     if (error instanceof Failure) throw error
     throw new Failure('未能绑定这条会话，已保留原有关联。请检查 Codex 后重试。',503)
   } finally {
-    view.connecting=false
+    view.sessionOperation=undefined
     if (view.bindingChoices===choices) delete view.bindingChoices
   }
 }

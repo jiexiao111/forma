@@ -102,6 +102,10 @@ function answer(turn) {
   return { id: turn.id, request, text: final.text, completedAt: (turn.completedAt ?? turn.startedAt ?? 0) * 1000 }
 }
 
+// A different desktop process may still be writing a partial turn. The busy
+// indicator can expire, but the next poll must still revisit that turn.
+const unfinished=turn=>turn.status==='inProgress' || turn.status==='interrupted' && !turn.completedAt
+
 export class CodexBridge {
   #executable
   #codexHome
@@ -573,7 +577,7 @@ export class CodexBridge {
       return id
     }
     await this.#metadata(expected, id)
-    this.#verified.set(id, { expected, turns: [] })
+    this.#verified.set(id, { expected })
     return id
   }
 
@@ -590,7 +594,7 @@ export class CodexBridge {
     const moved=expected.cwd!==saved.cwd
     if (desktop?.pending && current) {
       // Do not resume the old directory or compete with the desktop writer.
-      this.#verified.set(threadId,{expected,turns:[],observing:true})
+      this.#verified.set(threadId,{expected,observing:true})
       return 'observing'
     }
     // Reuse the readers, never a previous permission decision. Only an
@@ -634,7 +638,7 @@ export class CodexBridge {
         }
       }
     })
-    const verified={expected,turns:[],observing:mode==='observing'}
+    const verified={expected,observing:mode==='observing'}
     if (mode==='desktop') {
       // A move, changed copy or permission change during the account lookup
       // invalidates the selection. Pin the path only after this final check.
@@ -666,7 +670,7 @@ export class CodexBridge {
       session=this.#verified.get(threadId)
       const client=await this.#readClient(true)
       const seen=new Set(), visited=new Set()
-      let cursor
+      let cursor,checkedThrough
       do {
         if (visited.has(cursor)) throw new Error('Codex 会话轮次不完整。')
         visited.add(cursor)
@@ -677,11 +681,15 @@ export class CodexBridge {
         if (!Array.isArray(page?.data)) throw new Error('无法核对会话轮次。')
         for (const turn of page.data) {
           if (typeof turn?.id!=='string' || !turn.id || !turn.status) throw new Error('无法核对会话轮次。')
-          if (turn.status==='completed') seen.add(turn.id)
+          if (unfinished(turn)) checkedThrough=undefined
+          if (turn.status==='completed') {
+            seen.add(turn.id)
+            checkedThrough??=turn.id
+          }
         }
         cursor=page.nextCursor
       } while (cursor)
-      session.checkedThrough=seen.values().next().value
+      session.checkedThrough=checkedThrough
       return [...seen]
     } catch (error) {
       if (!session || session===this.#verified.get(threadId)) this.forget(threadId)
@@ -689,37 +697,52 @@ export class CodexBridge {
     }
   }
 
-  async read(threadId) {
+  // The watcher supplies its last collected reply. Never retain the text of
+  // past replies here or advance past a response the watcher discarded.
+  async read(threadId,after) {
     const session = this.#verified.get(threadId)
     if (!session) throw new Error('请先关联会话。')
+    const {expected}=session
+    const checkSession=()=>{
+      if (this.#verified.get(threadId)!==session || session.expected!==expected) throw new Error('当前会话已变更。')
+    }
     const meta = await this.#thread(threadId)
-    checkIdentity(meta,session.expected,threadId,'poll')
-    if (session.desktopPath && !await checkDesktopReadOnly(this.#codexHome,meta,session.expected,{verifiedPath:session.desktopPath})) {
+    checkSession()
+    checkIdentity(meta,expected,threadId,'poll')
+    if (session.desktopPath && !await checkDesktopReadOnly(this.#codexHome,meta,expected,{verifiedPath:session.desktopPath})) {
       throw new Error('无法确认会话仍为只读，已暂停读取建议。请检查 Codex 权限后重新连接。')
     }
     const client = await this.#readClient()
-    const known = session.turns.at(-1)?.id ?? session.checkedThrough
-    const fresh = []
+    const known = after ?? session.checkedThrough
+    const fresh = [], visited=new Set()
     let busy = meta.status?.type === 'active'
-    let cursor, found = false
+    let cursor, checkedThrough, found = false
+    checkSession()
     do {
+      if (visited.has(cursor)) throw new Error('Codex 会话轮次不完整。')
+      visited.add(cursor)
       const page = await client.call('thread/turns/list', {
         threadId, limit: 8, sortDirection: 'desc', itemsView: 'full', cursor
       })
+      checkSession()
       for (const turn of page.data) {
         if (known && turn.id === known) { found = true; break }
-        // A different desktop process may still be writing a partial turn.
-        // Only a completed user turn can ever become a suggestion.
-        if (turn.status === 'inProgress' || (turn.status === 'interrupted' &&
-            !turn.completedAt && Date.now() - turn.startedAt * 1000 < 180_000)) busy = true
+        // Newest first. Do not skip an older unfinished turn if a newer
+        // answer is already visible. The document deduplicates by turn ID.
+        if (unfinished(turn)) {
+          checkedThrough=undefined
+          if (turn.status==='inProgress' || Date.now()-turn.startedAt*1000<180_000) busy=true
+        }
         const item = answer(turn)
-        if (item) fresh.push(item)
+        if (item) {
+          fresh.push(item)
+          checkedThrough??=item.id
+        }
       }
       cursor = page.nextCursor
     } while (cursor && !found)
-    if (this.#verified.get(threadId) !== session) throw new Error('当前会话已变更。')
-    session.turns = [...new Map([...(found ? session.turns : []), ...fresh.reverse()].map(t => [t.id, t])).values()]
-    return { busy, turns: session.turns.slice() }
+    if (found) checkedThrough??=known
+    return {busy,checkedThrough,turns:[...new Map(fresh.reverse().map(t=>[t.id,t])).values()]}
   }
 
   async close() {

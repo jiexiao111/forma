@@ -1,12 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { once } from 'node:events'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { Workbench } from '../service/workbench.mjs'
 import { serve } from '../service/http.mjs'
+import { existingAddress } from '../service/addresses.mjs'
 
 function browserUrl(link,id) {
   const deep=new URL(link)
@@ -102,8 +105,22 @@ async function setup(t,{busyPage,detectSession}={}) {
   assert.equal(new Set(pages.map(p=>p.url)).size,3)
   // Mirror the private codexActivated notification from service/main.mjs.
   const codexActivated=()=>{ app.foregroundEpoch++ }
-  return {pages,docId,archiveCalls,events,post,restart,legacy,bridge,recent,codexActivated,poll:()=>app.poll(),workbench:()=>app}
+  return {pages,docId,archiveCalls,events,post,restart,legacy,bridge,recent,codexActivated,poll:()=>app.poll(),workbench:()=>app,server}
 }
+
+test('an update can probe the original sidebar after restart without opening any chat',async t=>{
+  const {pages,restart,workbench}=await setup(t)
+  const page=pages[1]
+  const {origin,key}=existingAddress(workbench().library,page.id)
+  const url=origin+'/d/'+key+'/'
+  assert.equal(url,page.url)
+  await restart()
+  const response=await fetch(url+'app.js')
+  assert.equal(response.status,200)
+  assert.equal(response.headers.get('cache-control'),'no-store')
+  assert.equal(await response.text(),readFileSync(new URL('../web/app.js',import.meta.url),'utf8'))
+  assert.equal(workbench().views.size,0)
+})
 
 async function read(page,visible=true) {
   // The first request after a restart can initiate reconnection. Even the
@@ -675,6 +692,81 @@ test('all nine page and row combinations archive and unbind only the named chat'
       assert.equal(archiveCalls.length,2)
     })
   }
+})
+
+test('unbinding a sidebar revokes its unused HTML preview without blocking a sibling',async t=>{
+  const {pages,post,workbench}=await setup(t)
+  const [one,two,three]=pages
+  writeFileSync(join(workbench().current.workspace.folder,'附录.html'),'<p>临时资料</p>')
+  const {version}=await post(three,'save',{version:(await read(three)).version,text:'[附录](附录.html)'})
+  const preview=async page=>{
+    const frame=await post(page,'previewlink',{at:0,version})
+    assert.equal(frame.kind,'html')
+    return ()=>fetch(new URL(frame.url,page.url),{headers:{'Sec-Fetch-Dest':'iframe'}})
+  }
+  const stale=await preview(one)
+  await post(three,'unbind',{threadId:one.id,target:'history'})
+  assert.equal((await stale()).status,404)
+  const current=await preview(two)
+  assert.equal(await (await current()).text(),'<p>临时资料</p>')
+})
+
+test('a sidebar unbound during a preview request cannot finish opening the file',async t=>{
+  const {pages,post,workbench,server,docId,events}=await setup(t)
+  const [one,,three]=pages
+  writeFileSync(join(workbench().current.workspace.folder,'附录.txt'),'临时资料')
+  const {version}=await post(three,'save',{version:(await read(three)).version,text:'[附录](附录.txt)'})
+  const started=once(server,'request')
+  const req=request(one.url+'previewlink',{method:'POST',
+    headers:{Origin:workbench().origin,'Content-Type':'application/json'}})
+  const received=once(req,'response')
+  req.write('{')
+  await started
+  await post(three,'unbind',{threadId:one.id,target:'history'})
+  req.end(JSON.stringify({at:0,version,documentId:docId,window:true}).slice(1))
+  const [res]=await received
+  res.resume()
+  assert.equal(res.statusCode,404)
+  assert(!events.some(event=>event.event==='fileWindow'))
+  assert.equal((await post(three,'previewlink',{at:0,version})).text,'临时资料')
+})
+
+test('sibling sidebars can redeem only their own reader tickets in either order',async t=>{
+  const {pages,post,workbench,events}=await setup(t)
+  const [one,two,three]=pages
+  writeFileSync(join(workbench().current.workspace.folder,'附录.txt'),'临时资料')
+  const {version}=await post(three,'save',{version:(await read(three)).version,text:'[附录](附录.txt)'})
+  const open=async page=>{
+    await post(page,'previewlink',{at:0,version,window:true})
+    const {url}=events.at(-1)
+    assert.equal(new URL('.',url).href,page.url)
+    return {ticket:new URL(url).searchParams.get('id')}
+  }
+  const first=await open(one), second=await open(two)
+  await post(three,'readpreview',first,404)
+  assert.equal((await post(two,'readpreview',second)).text,'临时资料')
+  assert.equal((await post(one,'readpreview',first)).text,'临时资料')
+  await post(one,'readpreview',first,404)
+})
+
+test('opening an image or HTML from one sidebar preserves another sidebar’s preview',async t=>{
+  const {pages,post,workbench,events}=await setup(t)
+  const [one,two,three]=pages
+  const folder=workbench().current.workspace.folder
+  writeFileSync(join(folder,'附录.html'),'<p>资料</p>')
+  writeFileSync(join(folder,'图.svg'),'<svg></svg>')
+  const text='[附录](附录.html) [图](图.svg) ![图](图.svg)'
+  const {version,images}=await post(three,'save',{version:(await read(three)).version,text})
+  const first=await post(one,'previewlink',{at:0,version})
+  const second=await post(two,'previewlink',{at:0,version})
+  const frame=(page,preview)=>fetch(new URL(preview.url,page.url),{headers:{'Sec-Fetch-Dest':'iframe'}})
+  assert.equal((await frame(one,first)).status,200)
+  await post(one,'imagewindow',{imageId:images[0][1]})
+  assert.equal(new URL('.',events.at(-1).url).href,one.url)
+  await post(two,'previewlink',{at:text.indexOf('[图]'),version,window:true})
+  assert.equal(new URL('.',events.at(-1).url).href,two.url)
+  await post(three,'unbind',{threadId:one.id,target:'history'})
+  assert.equal((await frame(two,second)).status,200)
 })
 
 test('unbinding the final chat keeps the document editable without reusing the revoked address',async t=>{

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { bundleSigners, checkTransition, readPin } from './signing.mjs'
 import { reuseInstalled } from './update-checks.mjs'
 import { queueUpdate } from './update-queue.mjs'
+import { existingAddress } from '../service/addresses.mjs'
 
 const root=fileURLToPath(new URL('../',import.meta.url))
 const target='/Applications/Forma.app'
@@ -74,16 +75,7 @@ async function quit() {
 // Select a valid pre-update address. Only fetch static resources. Do not
 // request state or the page root, both of which can reconnect a Codex chat.
 function address() {
-  const {port=43821,keys=[]}=metadata('workbench',{})
-  const docs=metadata('library',[])
-  const thread=process.env.CODEX_THREAD_ID
-  const task=thread && docs.find(d=>d.ordinaryThreadId===thread || d.threadIds?.includes(thread))
-  const entries=new Map(keys)
-  const key=entries.get(task?.id) ?? entries.get(docs.find(d=>entries.has(d.id))?.id)
-  if (!Number.isInteger(port) || port<1024 || port>65535 || (key!==undefined && !/^[\w-]{32}$/.test(key))) {
-    throw new Error('无法核对原工作台地址。')
-  }
-  return {origin:'http://127.0.0.1:'+port,key}
+  return existingAddress({home,index:metadata('library',[])},process.env.CODEX_THREAD_ID)
 }
 async function verify({origin,key},previous,reference=built) {
   for (let i=0;i<100;i++) {

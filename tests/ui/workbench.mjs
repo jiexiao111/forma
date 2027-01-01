@@ -53,6 +53,7 @@ function mockService(t) {
     requests.push({ route, ...body })
     if (route.startsWith('./comment')) return Response.json(await doc.comment(route,body))
     if (route === './taskreview' && doc.review) return Response.json(doc.review)
+    if (route === './taskfeedback' && doc.feedback) return doc.feedback(body)
     if (route === './taskopen' && doc.openReview) return doc.openReview(body)
     if (route === './previewlink' && doc.preview) return doc.preview(body)
     if (route === './sessiondetect') return Response.json(await doc.detect(options.signal))
@@ -181,6 +182,60 @@ function workbenchWindow(search = '') {
   globalThis.confirm = () => true
   return window
 }
+
+test('隐藏、换库或再次刷新时中止旧的素材列表请求，迟到结果不改变当前列表',async t=>{
+  const window=workbenchWindow()
+  t.after(()=>window.close())
+  const {createMaterials}=await import('../../web/materials.js')
+  const panel=document.querySelector('#materials')
+  const pending=[]
+  const materials=createMaterials(panel,async(route,body,signal)=>{
+    const result=Promise.withResolvers()
+    pending.push({signal,...result})
+    return result.promise
+  })
+  const state={materialScope:'task',folderBound:true}
+  const hidden=materials.show(state)
+  materials.hide()
+  const original=materials.show(state)
+  const refreshed=materials.show({...state,materialRevision:'changed'})
+  const current=materials.show({...state,materialScope:'other'})
+  pending[3].resolve({items:[{name:'新素材',size:1}]})
+  await current
+  pending[0].reject(Error('旧请求失败'))
+  pending[1].resolve({items:[]})
+  pending[2].reject(Error('刷新已过期'))
+  await Promise.all([hidden,original,refreshed])
+  assert.deepEqual(pending.map(item=>item.signal?.aborted),[true,true,true,false])
+  assert.equal(panel.querySelector('.mat-name').textContent,'新素材')
+  assert.equal(panel.querySelector('.mat-error').textContent,'')
+  assert(!panel.querySelector('.mat-refresh').disabled)
+})
+
+test('读取素材期间打开旧预览，更新提示不会被过期列表清掉',async t=>{
+  const window=workbenchWindow()
+  t.after(()=>window.close())
+  const {createMaterials}=await import('../../web/materials.js')
+  const panel=document.querySelector('#materials')
+  const result=Promise.withResolvers()
+  let calls=0
+  const materials=createMaterials(panel,async()=>++calls===2 ? result.promise :
+    {items:[{id:String(calls),name:'资料'+calls+'.txt',kind:'text',size:6}]})
+  t.mock.method(globalThis,'fetch',async()=>new Response('原素材'))
+  const state={materialScope:'task',folderBound:true}
+  await materials.show(state)
+  const old=materials.show({...state,materialRevision:'a'})
+  panel.querySelector('.mat-row').click()
+  await wait(0)
+  await materials.show({...state,materialRevision:'b'})
+  result.resolve({items:[]})
+  await old
+  assert.match(panel.querySelector('.mat-status').textContent,/刷新素材/)
+  assert.match(panel.querySelector('.mat-preview').textContent,/原素材/)
+  assert(!panel.querySelector('.mat-refresh').disabled)
+  await panel.querySelector('.mat-refresh').onclick()
+  assert.equal(panel.querySelector('.mat-name').textContent,'资料3.txt')
+})
 
 test('只读会话收稿后只刷新一次素材，不关闭已展开的预览', async t => {
   const window=workbenchWindow()
@@ -349,6 +404,8 @@ test('工作台离线交互', async t => {
     await click('#draftDone')
     await click('#commentsToggle')
     assert.equal(q('#commentList textarea').value,'压缩成一句话')
+    await new Promise(resolve=>requestAnimationFrame(resolve))
+    const stayedInList=document.activeElement===q('#commentsClose')
     edit('#commentList textarea','保留细节')
     await click('.comment-quote')
     assert.equal(q('#draftNote').value,'保留细节')
@@ -419,7 +476,8 @@ test('工作台离线交互', async t => {
     delete doc.comments
     doc.session=savedSession
     await poll()
-    assert.deepEqual({firstFocused,staleChoice,keptEditor},{firstFocused:true,staleChoice:false,keptEditor:true})
+    assert.deepEqual({firstFocused,staleChoice,keptEditor,stayedInList},
+      {firstFocused:true,staleChoice:false,keptEditor:true,stayedInList:true})
   })
 
   for (const [target,button] of [['main','#commentMain'],['side','#commentSide']]) {
@@ -459,6 +517,8 @@ test('工作台离线交互', async t => {
       await click(button)
       assert(document.activeElement===q('#commentRetry'))
       assert.match(q('#notice span').textContent,/评论未保存/)
+      const warning=!!q('#notice.warning') && !!q('#commentMessage.warning')
+      const failedLabel=q('#commentsToggle').getAttribute('aria-label')
       assert(!q('#commentRetry').hidden && q(button).disabled)
       await click('#commentRetry')
       assert.equal(q('#commentsStatus').textContent,'未保存')
@@ -475,6 +535,7 @@ test('工作台离线交互', async t => {
       await click('#commentsClose')
       await click('#commentsToggle')
       assert.equal(q('#commentsStatus').textContent,'已暂存')
+      const recovered=!q('#commentMessage.warning') && !q('#commentsToggle.warning')
       assert.equal(q('#commentMessage').textContent,'评论已暂存，尚未发送。请再次点击「'+q(button).textContent+'」。')
       assert(q('#commentRetry').hidden && !q(button).disabled)
       if (target==='side') assert.equal(q('#notice span').textContent,doc.notice)
@@ -491,6 +552,8 @@ test('工作台离线交互', async t => {
       await poll()
       assert.equal(q('#commentCount').textContent,'0')
       assert.equal(text(),initial)
+      assert(warning && recovered)
+      assert.match(failedLabel,/评论.*1.*未保存/)
     })
   }
 
@@ -1497,6 +1560,7 @@ test('工作台离线交互', async t => {
     delete doc.archiveError
     await archive(current)
     assert.match(q('#notice').textContent,/其他会话状态未知/)
+    assert(q('#notice.warning'))
     assert(!q('#currentThread .session-archive').hidden)
     assert.equal(q('#currentThread').href,'codex://threads/'+currentId)
     assert.equal(text(),initial)
@@ -1744,6 +1808,66 @@ test('工作台离线交互', async t => {
     assert(q('#sessionPanel').hidden)
     assert.equal(document.activeElement,q('#connection'))
     assert.equal(q('#connection').getAttribute('aria-expanded'),'false')
+  })
+
+  await t.test('加载更多会话期间移回搜索框，迟到的结果只追加，不移动焦点',async t=>{
+    trackSessionChange(t)
+    const page=Promise.withResolvers()
+    doc.lookup=({cursor})=>cursor ? page.promise : {items:[],nextCursor:'more'}
+    t.after(()=>{delete doc.lookup})
+    await click('#connection')
+    await click('#bindThread')
+    q('#bindMore').focus()
+    await click('#bindMore')
+    q('#bindSearch').focus()
+    page.resolve({items:[{key:'late',title:'候选'}]})
+    await wait(0)
+    assert.match(q('#bindResults').textContent,/候选/)
+    assert(document.activeElement===q('#bindSearch'))
+  })
+
+  await t.test('切换历史会话失败时不关闭已经重开的会话面板或抢走编辑焦点',async t=>{
+    trackSessionChange(t)
+    const id='01234567-89ab-cdef-0123-456789abcdef'
+    doc.session={...doc.session,currentId:id,history:[{id:id.slice(0,-1)+'1',title:'另一条会话'}]}
+    const fetchState=globalThis.fetch
+    let pending
+    t.mock.method(globalThis,'fetch',(route,options)=>route==='./session' ? pending.promise : fetchState(route,options))
+    await poll()
+    const results=[]
+    for (const reopen of [true,false]) {
+      await click('#connection')
+      pending=Promise.withResolvers()
+      q('#historyButtons a').focus()
+      q('#historyButtons a').click()
+      await wait(0)
+      view.focus()
+      if (reopen) await click('#connection')
+      pending.resolve(Response.json({error:'模拟连接失败。'},{status:409}))
+      await wait(0)
+      results.push(reopen ? !q('#sessionPanel').hidden : view.hasFocus)
+      if (!q('#sessionPanel').hidden) await click('#connection')
+    }
+    assert.deepEqual(results,[true,true])
+    assert.match(q('#notice span').textContent,/模拟连接失败/)
+  })
+
+  await t.test('切换前保存期间改选历史会话，只请求最后选中的会话',async t=>{
+    const start=trackSessionChange(t)
+    const [currentId,a,b]=[1,2,3].map(n=>'01234567-89ab-cdef-0123-456789abcde'+n)
+    doc.session={...doc.session,currentId,history:[{id:a,title:'甲'},{id:b,title:'乙'}]}
+    await poll()
+    append('待保存')
+    const release=service.holdSave()
+    await click('#connection')
+    for (const link of document.querySelectorAll('#historyButtons a')) {
+      link.focus()
+      link.click()
+      await wait(0)
+    }
+    release()
+    await wait(0)
+    assert.deepEqual(requests.slice(start).map(r=>r.threadId ?? r.route),['./save',b])
   })
 
   await t.test('三种模式共用原文和标题层级，源码始终保留全部标记', async () => {
@@ -2628,6 +2752,24 @@ test('工作台离线交互', async t => {
     await click('#done')
     assert.equal(doc.text,original)
   })
+  await t.test('单条接受失败时标明警告，保留原文与审阅操作', async t => {
+    const original=text()
+    const fetchState=globalThis.fetch
+    t.mock.method(globalThis,'fetch',(route,options)=>route==='./decide'
+      ? Response.json({error:'写入失败'},{status:500}) : fetchState(route,options))
+    doc.suggestions=[edit('一级标题','新标题')]
+    await poll()
+    await click('#pending')
+    await click('#accept')
+    t.after(async()=>{
+      await click('#notice button')
+      await click('#done')
+    })
+    assert.equal(q('#notice span').textContent,'写入失败')
+    assert(q('#notice.warning'))
+    assert.equal(text(),original)
+    assert(!q('#review').hidden && !q('#accept').disabled)
+  })
   await t.test('建议返回不打断写作，逐条拒绝，全部接受跳过冲突', async () => {
     doc.suggestions = []
     doc.taskPendingCount = 12
@@ -2916,6 +3058,57 @@ test('工作台离线交互', async t => {
     await opening
     assert.equal(q('#folderList').children.length,2)
     assert.equal(document.activeElement,q('#allTasks'))
+  })
+
+  await t.test('中文候选按键不切换任务、不取消搜索或改名，Esc 才逐层返回',async t=>{
+    const before=requests.length
+    const press=(key,options={})=>document.activeElement.dispatchEvent(new KeyboardEvent('keydown',
+      {key,bubbles:true,cancelable:true,...options}))
+    t.after(()=>{ if (!q('#foldersPanel').hidden) q('#chooseFolder').click(); press('Escape') })
+    await click('#chooseFolder')
+    await click('#allTasks')
+    const field=q('#taskSearch')
+    field.value='产品'
+    field.dispatchEvent(new Event('input'))
+    for (const composing of [{isComposing:true},{keyCode:229}]) {
+      press('Escape',composing)
+      assert.equal(field.value,'产品')
+      press('Enter',composing)
+      assert(document.activeElement===field)
+    }
+    assert.equal(press('Escape'),false)
+    assert.equal(field.value,'')
+    assert.equal(press('Escape'),false)
+    await wait(0)
+    assert(document.activeElement===q('#allTasks'))
+    await click('#folderList .item-action')
+    await click('#folderList .renamefolder')
+    press('Escape',{keyCode:229})
+    assert(document.activeElement===q('#renameInput') && !q('#renameForm').hidden)
+    assert.equal(press('Escape'),false)
+    assert(document.activeElement===q('#chooseFolder'))
+    assert.deepEqual(requests.slice(before).map(r=>r.route),['./folders','./tasks','./folders'])
+  })
+
+  await t.test('文档改名等待结果时移到页签，迟到错误保留提示和页签焦点',async t=>{
+    const delayed=Promise.withResolvers()
+    service.setPicker(route=>route==='./documents'
+      ? Response.json({bound:true,documents:[{name:doc.name,current:true}]}) : delayed.promise)
+    t.after(()=>{
+      service.setPicker()
+      if (!q('#notice').hidden) q('#notice button').click()
+      if (!q('#renameForm').hidden) q('#renameCancel').click()
+    })
+    await click('#filesButton')
+    await click('#fileList .item-action')
+    await click('#fileList .renamedocument')
+    q('#renameInput').value='新名字'
+    await click('#renameConfirm')
+    q('#writeTab').focus()
+    delayed.resolve(Response.json({error:'文档已移动。'},{status:409}))
+    await wait(0)
+    assert(document.activeElement===q('#writeTab'))
+    assert.match(q('#renameError').textContent,/已移动/)
   })
 
   await t.test('全部任务可查找更早的任务，清空搜索或返回最近打开都不影响文稿',async()=>{
@@ -3457,6 +3650,9 @@ test('工作台离线交互', async t => {
     assert(q('#filesButton').disabled)
     assert(q('#assetsTab').disabled)
     assert(q('#startDocument').hidden)
+    q('#writeTab').focus()
+    q('#writeTab').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}))
+    assert(q('#materials').hidden && !q('#noDocument').hidden)
     await click('#startFolder')
     assert.equal(requests.at(-1).route,'./choose')
   })
@@ -3483,6 +3679,79 @@ test('工作台离线交互', async t => {
     assert.equal(requests.length,count)
     assert.equal(text(),'未保存内容')
   })
+})
+
+test('保存等待中改选审阅入口或返回编辑，只执行最后的选择',async t=>{
+  const window=workbenchWindow()
+  const {doc,requests,edit,holdSave}=mockService(t)
+  doc.suggestions=[edit('一级标题','新版')]
+  doc.review={scope:'task',documents:[{id:'A',name:doc.name,items:doc.suggestions}],unavailable:[]}
+  t.mock.method(globalThis,'setInterval',()=>0)
+  const q=s=>document.querySelector(s)
+  await import('../../web/app.js?reviewFocus')
+  await wait(0)
+  const {EditorView}=await import('../../web/vendor.js')
+  const view=EditorView.findFromDOM(q('.cm-content'))
+  t.after(()=>{view.destroy();window.close()})
+  const dialog=q('#taskReview')
+  dialog.showModal=()=>{dialog.open=true}
+  const choose=selector=>{ q(selector).focus(); return q(selector).onclick() }
+  const append=()=>view.dispatch({changes:{from:view.state.doc.length,insert:'接着写'}})
+  append()
+  const release=holdSave()
+  const first=choose('#taskPending')
+  const last=choose('#pending')
+  release()
+  await Promise.all([first,last])
+  assert(!dialog.open && !q('#review').hidden && document.activeElement===q('#comparison'))
+  assert(!requests.some(r=>r.route==='./taskreview'))
+  q('#done').click()
+  append()
+  const finish=holdSave()
+  const pending=choose('#pending')
+  view.focus()
+  finish()
+  await pending
+  assert(q('#review').hidden && view.hasFocus)
+  assert.equal(doc.text,initial+'接着写接着写')
+})
+
+test('本篇审阅轮询替换或清空建议，不打断评论或文件菜单，Esc 每次只退一层',async t=>{
+  const window=workbenchWindow()
+  const {doc,edit}=mockService(t)
+  doc.suggestions=[edit('一级标题','新版')]
+  t.mock.method(globalThis,'setInterval',()=>0)
+  const q=s=>document.querySelector(s)
+  await import('../../web/app.js?pollFocus')
+  if (!q('#imageViewer')) await import('../../web/zoom.js?pollFocus')
+  await wait(0)
+  const {EditorView}=await import('../../web/vendor.js')
+  const view=EditorView.findFromDOM(q('.cm-content'))
+  t.after(()=>{view.destroy();window.close()})
+  const escape=()=>document.activeElement.dispatchEvent(new KeyboardEvent('keydown',
+    {key:'Escape',bubbles:true,cancelable:true}))
+  const poll=async()=>{ document.dispatchEvent(new Event('visibilitychange')); await wait(0) }
+  await q('#pending').onclick()
+  q('#commentsToggle').click()
+  q('#save').focus()
+  assert(q('#commentsPanel').hidden)
+  q('#commentsToggle').click()
+  doc.suggestions=[edit('次级标题','第二版')]
+  await poll()
+  assert(!q('#commentsPanel').hidden && document.activeElement===q('#commentsClose'))
+  assert.equal(q('#proposed').textContent,'第二版')
+  assert.equal(escape(),false)
+  assert(q('#commentsPanel').hidden && !q('#review').hidden && document.activeElement===q('#commentsToggle'))
+  assert.equal(escape(),false)
+  assert(q('#review').hidden && view.hasFocus)
+  await q('#pending').onclick()
+  q('#filesButton').click()
+  await wait(0)
+  const file=document.activeElement
+  assert(file.matches('#fileList button'))
+  doc.suggestions=[]
+  await poll()
+  assert(q('#review').hidden && !q('#filesPanel').hidden && document.activeElement===file)
 })
 
 function checkWorkbenchMode(view, doc, mode) {
@@ -3931,6 +4200,7 @@ test('点文件名转到所选批次的本篇建议，再打开恢复勾选、�
   await button.onclick(new Event('click'))
   assert.ok(dialog.open && !button.closest('details').open)
   assert.match(q('#trStatus').textContent,/建议已变化/)
+  assert(q('#trStatus.warning'))
   assert.equal(doc.id,'A')
   doc.openReview=body=>{
     assert.deepEqual(body,{id:'B',name:target.name,version:'v2',scope:'task',suggestionId:'y',documentId:'A'})
@@ -4281,6 +4551,9 @@ test('按决策复核只预告仍有效的关键决策，出处折叠，索引�
   q('#trAll').click()
   await q('#trAccept').onclick()
   assert.equal(q('#trStatus').textContent,'已接受 3 条。 '+warning)
+  assert(q('#trStatus.warning'))
+  await q('#trRefresh').onclick()
+  assert(!q('#trStatus.warning'))
 })
 
 test('技术贡献只随有效的工程依据在明细中出现，沿用原决策且无需额外选择',async t=>{
@@ -4370,6 +4643,7 @@ test('按决策复核先展示同批体验用例，保存和改选不改变勾�
   fail=true
   await button('保存反馈').onclick()
   assert.match(q('#trStatus').textContent,/未保存/)
+  assert(q('#trStatus.warning'))
   assert.equal(document.activeElement,q('.tr-cases textarea'))
   assert.equal(q('.tr-cases textarea').value,note)
   assert.equal(q('.tr-edit-feedback').hidden,false)
@@ -4384,6 +4658,7 @@ test('按决策复核先展示同批体验用例，保存和改选不改变勾�
   assert.equal(q('.tr-cases img,.tr-cases script'),null)
   assert.match(q('.tr-cases summary').textContent,/1 条需要调整/)
   assert.match(q('#trStatus').textContent,/原会话/)
+  assert(!q('#trStatus.warning'))
   await button('跳过',1).onclick()
   assert.equal(feedback[1].result,'skip')
   change('batch')
@@ -4407,6 +4682,171 @@ test('按决策复核先展示同批体验用例，保存和改选不改变勾�
   assert.match(q('.tr-cases summary').textContent,/历史体验用例/)
   assert.equal(q('.tr-cases button'),null)
   assert.equal(submit.mock.callCount(),0)
+})
+
+test('未保存的调整说明按条找回，关闭、切篇和处理建议须等保存或取消',async t=>{
+  const window=workbenchWindow('?surface=files')
+  t.mock.method(globalThis,'setInterval',()=>0)
+  const {doc,requests}=mockService(t)
+  const q=s=>document.querySelector(s)
+  const cases=[1,2].map(n=>({action:'体验 '+n,expected:'预期 '+n}))
+  const spec={group:'g',feature:'查阅',decision:'show',title:'显示',requests:['查阅'],cases}
+  const item={id:'1',spec,batch:'g',before:'原文',after:'建议',conflict:true}
+  doc.review={scope:'task',documents:[{id:'B',name:'B.md',items:[item]}],unavailable:[]}
+  doc.openReview=()=>Response.json({native:true})
+  doc.local=true
+  doc.taskPendingCount=1
+  const result=Promise.withResolvers()
+  doc.feedback=()=>result.promise
+  await import('../../web/app.js?unsavedFeedback')
+  await wait(0)
+  const {EditorView}=await import('../../web/vendor.js')
+  const view=EditorView.findFromDOM(q('#editor .cm-content'))
+  t.after(()=>{view.destroy();window.close()})
+  const dialog=q('#taskReview'), mode=q('#trMode')
+  dialog.showModal=()=>{dialog.open=true}
+  dialog.close=()=>{dialog.open=false}
+  const regroup=value=>{mode.value=value;mode.dispatchEvent(new Event('change'))}
+  const cancel=()=>dialog.dispatchEvent(new Event('cancel',{cancelable:true}))
+  const note=index=>document.querySelectorAll('.tr-cases textarea')[index]
+  const action=(label,index=0)=>[...document.querySelectorAll('.tr-cases button')].filter(b=>b.textContent===label)[index]
+  await q('#taskPending').onclick()
+  regroup('spec')
+  for (const index of [0,1]) {
+    action('需要调整',index).click()
+    note(index).value='请调整第 '+(index+1)+' 处'
+    note(index).dispatchEvent(new Event('input'))
+  }
+  q('#trAll').click()
+  regroup('path')
+  await q('.tr-file').onclick(new Event('click'))
+  assert.ok(dialog.open)
+  assert.equal(mode.value,'spec')
+  assert.equal(document.activeElement,note(0))
+  assert.equal(note(0).value,'请调整第 1 处')
+  assert.match(q('#trStatus').textContent,/保存.*取消/)
+  assert.equal(q('#trCount').textContent,'已选 0 条')
+  const pending=action('保存反馈').onclick()
+  assert.equal(cancel(),false)
+  q('#trClose').click()
+  assert.ok(dialog.open)
+  result.resolve(Response.json({error:'用例已变化，请刷新。'},{status:409}))
+  await pending
+  assert.match(q('#trStatus').textContent,/未保存/)
+  action('取消').click()
+  assert.equal(q('#trStatus').textContent,'')
+  q('#trToggleAll').click()
+  q('#trToggleAll').click()
+  assert.equal(cancel(),false)
+  assert.ok(q('.tr-feature').open && q('.tr-cases').open)
+  assert.equal(document.activeElement,note(1))
+  assert.equal(note(1).value,'请调整第 2 处')
+  assert.match(await window.formaSaveFile(),/反馈|调整说明/)
+  assert.equal(window.dispatchEvent(new Event('beforeunload',{cancelable:true})),false)
+  q('#trAll').click()
+  await q('#trRefresh').onclick()
+  await q('#trAccept').onclick()
+  await q('#trRetry').onclick()
+  q('#trClose').click()
+  assert.ok(dialog.open)
+  assert.deepEqual(requests.map(r=>r.route),['./taskreview','./taskfeedback'])
+  assert.equal(note(1).value,'请调整第 2 处')
+  doc.feedback=()=>Response.json({feedback:[null,{result:'adjust',note:note(1).value}]})
+  await action('保存反馈',1).onclick()
+  action('需要调整',1).click()
+  assert.equal(cancel(),true,'只查看已保存的说明无需再次保存')
+  action('取消',1).click()
+  assert.match(q('#trStatus').textContent,/反馈已保存/)
+  assert.equal(await window.formaSaveFile(),'')
+  assert.equal(window.dispatchEvent(new Event('beforeunload',{cancelable:true})),true)
+  q('#trAll').click()
+  q('#trClose').click()
+  assert.ok(!dialog.open)
+  spec.casesStale=true
+  await q('#taskPending').onclick()
+  assert.ok(q('#trAll').checked)
+  assert.ok(!q('.tr-cases textarea'))
+  doc.review=null
+  await q('#trRefresh').onclick()
+  assert.ok(q('#trStatus.warning'))
+  assert.equal(cancel(),true)
+  q('#trClose').click()
+  assert.ok(!dialog.open)
+})
+
+test('反馈保存和跳转失败后只在用户没有移走焦点时返回原操作',async t=>{
+  const window=workbenchWindow()
+  t.after(()=>window.close())
+  const {setupTaskReview}=await import('../../web/taskreview.js')
+  const q=s=>document.querySelector(s)
+  const dialog=q('#taskReview'), mode=q('#trMode')
+  dialog.showModal=()=>{dialog.open=true}
+  const spec={group:'g',feature:'查阅',decision:'show',title:'显示',requests:['查阅'],cases:[{action:'试用',expected:'原稿还在'}]}
+  const data={scope:'task',documents:[{id:'B',name:'B.md',items:[{id:'1',spec}]}],unavailable:[]}
+  const waitFor=Promise.withResolvers()
+  setupTaskReview(async route=>route==='taskreview' ? data : waitFor.promise,async()=>true,null,
+    async()=>{ throw Error('打开失败') })
+  await q('#taskPending').onclick()
+  mode.value='spec'
+  mode.dispatchEvent(new Event('change'))
+  const ok=q('.tr-responses button')
+  ok.focus()
+  const saving=ok.onclick()
+  assert(document.activeElement===q('#trStatus'))
+  const summary=q('.tr-decision summary')
+  summary.focus()
+  waitFor.resolve({feedback:[{result:'ok'}]})
+  await saving
+  assert.equal(ok.getAttribute('aria-pressed'),'true')
+  assert(document.activeElement===summary)
+  q('.tr-evidence').open=true
+  const file=q('.tr-file')
+  file.focus()
+  const jump=file.onclick(new Event('click'))
+  assert(document.activeElement===q('#trStatus'))
+  await jump
+  assert.match(q('#trStatus').textContent,/打开失败/)
+  assert(document.activeElement===file)
+})
+
+test('批量审阅加载中关闭后可立即重开，旧结果不覆盖新选择',async t=>{
+  const window=workbenchWindow()
+  t.after(()=>window.close())
+  const {setupTaskReview}=await import('../../web/taskreview.js')
+  const q=s=>document.querySelector(s)
+  const dialog=q('#taskReview')
+  dialog.showModal=()=>{dialog.open=true}
+  dialog.close=()=>{dialog.open=false}
+  const started=Promise.withResolvers(),first=Promise.withResolvers(),refresh=Promise.withResolvers()
+  const data={scope:'task',documents:[{id:'A',name:'A.md',version:'v2',items:[{id:'a'},{id:'b'}]}],unavailable:[]}
+  const pending=[first.promise,data,refresh.promise]
+  const decisions=[]
+  setupTaskReview(async()=>{
+    started.resolve()
+    return pending.shift() ?? data
+  },async()=>true,async body=>{
+    decisions.push(body)
+    return {processed:1,failed:[]}
+  })
+  const old=q('#taskPending').onclick()
+  await started.promise
+  q('#trClose').click()
+  await q('#taskPending').onclick()
+  assert(dialog.open && q('#trAll').checked)
+  const stale=q('#trRefresh').onclick()
+  q('#trClose').click()
+  await q('#taskPending').onclick()
+  q('#trToggleAll').click()
+  q('.tr-change input').click()
+  refresh.reject(Error('上次刷新失败'))
+  await stale
+  first.resolve({...data,documents:[]})
+  await old
+  assert.equal(q('#trStatus').textContent,'')
+  assert(q('#trAll').indeterminate && !q('#trAccept').disabled)
+  await q('#trAccept').onclick()
+  assert.deepEqual(decisions,[{scope:'task',decision:'accept',individual:false,
+    selection:[{id:'A',name:'A.md',version:'v2',ids:['b']}]}])
 })
 
 test('按决策复核提示过期意见，跳转后分别恢复同篇不同决策、冲突和原话的展开状态',async t=>{
@@ -4493,14 +4933,43 @@ test('评论面板按正文区定位和限高，给页签和换行的底栏留�
   assert.equal(style.overflow,'auto')
 })
 
+test('正文和文件预览的表内大图给相邻说明留出空间，同时受手动列宽限制', t => {
+  styledWorkbench(t)
+  for (const parent of [document.getElementById('editor'),document.getElementById('fileReader')]) {
+    parent.innerHTML='<span class="md-image"></span><div class="md-table-preview"><table><tr><td><span class="md-image"><img alt="图例"></span></td></tr></table></div>'
+    const [inline,cell]=parent.querySelectorAll('.md-image')
+    assert.equal(getComputedStyle(inline).maxWidth,'100%')
+    assert.match(getComputedStyle(cell).maxWidth,/min\(14em,\s*50vw\)/)
+    assert.equal(getComputedStyle(cell.querySelector('img')).maxWidth,'100%')
+  }
+})
+
+test('底栏按评论和审阅计数占用后的剩余空间显示保存文字与字符数', t => {
+  styledWorkbench(t)
+  const status=document.querySelector('footer .file-status')
+  assert(status.contains(document.getElementById('save')) && status.contains(document.getElementById('count')))
+  assert.equal(getComputedStyle(status).containerType,'inline-size')
+})
+
+test('评论保存失败时，短窗允许列表先滚动，重试操作保留完整高度', t => {
+  styledWorkbench(t)
+  const retry=document.querySelector('#commentRetry')
+  retry.hidden=false
+  assert.equal(getComputedStyle(retry.parentElement).flexShrink,'0')
+  assert.equal(getComputedStyle(document.getElementById('commentList')).overflow,'auto')
+})
+
 test('任务和文档菜单允许长路径换行，顶栏保持单行', t => {
   styledWorkbench(t)
   document.getElementById('folderList').innerHTML=
     '<button><span class="folder-path"><span class="folder-parent">资料/第一组</span>/<span class="file-name">春季面试</span></span></button>'
   document.getElementById('fileList').innerHTML='<button><span class="file-name">会议纪要第一期.md</span></button>'
+  const directory=document.getElementById('documentDirectory')
+  directory.className='folder-path'
+  directory.innerHTML='<span class="folder-parent">资料/第一组</span>/<span class="file-name">归档</span>'
   const path=document.querySelector('#folderList .folder-path')
   assert.equal(getComputedStyle(path).display,'block')
-  for (const element of [path,path.querySelector('.file-name'),document.querySelector('#fileList .file-name')]) {
+  for (const element of [path,path.querySelector('.file-name'),directory,directory.querySelector('.file-name'),document.querySelector('#fileList .file-name')]) {
     const label=getComputedStyle(element)
     assert.equal(label.whiteSpace,'normal')
     assert.equal(label.overflowWrap,'anywhere')

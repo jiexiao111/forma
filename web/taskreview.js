@@ -50,7 +50,7 @@ function decisionDetails(parent,group,fileCount) {
 
 // Experience feedback belongs to the pending feature. It never changes the
 // selection or submits an edit, and a user can continue without answering.
-function experience(group,expanded,drafts,save) {
+function experience(group,expanded,drafts,save,cancel) {
   const spec=group[0].spec
   const stale=group.some(s=>s.spec.casesStale || s.spec.stale)
   const section=node('details',undefined,'tr-cases')
@@ -80,6 +80,7 @@ function experience(group,expanded,drafts,save) {
     const actions=node('div',undefined,'tr-responses')
     const editor=node('div',undefined,'tr-edit-feedback')
     const note=node('textarea')
+    note.dataset.draft=draft
     note.rows=2
     note.maxLength=500
     note.placeholder='哪里和预期不同？（选填，最多 500 字）'
@@ -107,9 +108,10 @@ function experience(group,expanded,drafts,save) {
       const message=value==='adjust' ? note.value.trim() : ''
       const answer={result:value,...(message ? {note:message} : {})}
       const updated=await save(index,answer)
-      const active=section.closest('dialog[open]') && section.open
+      const active=document.activeElement===el('trStatus') && section.closest('dialog[open]') &&
+        !section.closest('details:not([open])')
       if (!updated) {
-        if (value==='adjust') drafts.set(draft,note.value)
+        if (value==='adjust') Object.assign(drafts.get(draft),{text:note.value,failed:true})
         if (active) (value==='adjust' ? note : controls.get(value)).focus()
         return
       }
@@ -122,22 +124,24 @@ function experience(group,expanded,drafts,save) {
       if (active) controls.get(value).focus({preventScroll:true})
     }
     controls.set('ok',button(actions,'符合预期',()=>record('ok')))
-    function startEdit(value) {
+    function startEdit() {
       actions.hidden=true
       editor.hidden=false
       comment.hidden=true
-      note.value=value
-      drafts.set(draft,value)
+      const initial=answers[index]?.note || ''
+      if (!drafts.has(draft)) drafts.set(draft,{initial,text:initial})
+      note.value=drafts.get(draft).text
     }
-    note.oninput=()=>drafts.set(draft,note.value)
+    note.oninput=()=>{ drafts.get(draft).text=note.value }
     controls.set('adjust',button(actions,'需要调整',()=>{
-      startEdit(answers[index]?.note || '')
+      startEdit()
       note.focus()
     }))
     controls.set('skip',button(actions,'跳过',()=>record('skip')))
     button(editor,'保存反馈',()=>record('adjust'))
     button(editor,'取消',()=>{
       drafts.delete(draft)
+      cancel(draft)
       editor.hidden=true
       actions.hidden=false
       display()
@@ -147,7 +151,7 @@ function experience(group,expanded,drafts,save) {
     refresh.push(display)
     display()
     if (drafts.has(draft)) {
-      startEdit(drafts.get(draft))
+      startEdit()
       section.open=true
     }
   }
@@ -179,22 +183,57 @@ export function setupTaskReview(request,ready,submit,openDocument,restore) {
       .map(s=>s.latestId||s.id))
     return items.filter(s=>ids.has(s.id))
   }
-  let data,lastScope,busy=false,checks=[]
+  let data,lastScope,loading,busy=false,checks=[]
   const picked=new Set()
   // Keep unsaved text while regrouping in this dialog, never across tasks.
   const drafts=new Map()
   const scroller=list.parentElement
-  let jumping=false
-  dialog.addEventListener('cancel',event=>{ if (jumping) event.preventDefault() })
-  async function jump(item) {
-    if (busy || !data) return
+  let feedbackNotice
+  function report(text,warning=false,draft) {
+    feedbackNotice=draft
+    status.classList.toggle('warning',warning)
+    status.textContent=text
+  }
+  // Disabled buttons lose focus. Park it on the progress message until the
+  // action finishes or the user moves to another part of the dialog.
+  function progress(text) {
+    report(text)
+    status.tabIndex=-1
+    status.focus({preventScroll:true})
+    update()
+  }
+  function cancelFeedback(draft) {
+    if (feedbackNotice===draft) report('')
+  }
+  let jumping=false,savingFeedback=false
+  function unsavedDraft() {
+    for (const [key,edit] of drafts) if (edit.failed || edit.text!==edit.initial) return key
+  }
+  // A jump replaces the whole web view in Files. Resolve notes here, before
+  // navigation or a decision can invalidate their original submission.
+  function feedbackWarning() {
+    if (savingFeedback) return '正在保存体验反馈，请稍后重试。'
+    const key=unsavedDraft()
+    if (!key) return ''
+    if (mode.value!=='spec') {
+      mode.value='spec'
+      render()
+    }
+    const note=[...list.querySelectorAll('textarea')].find(field=>field.dataset.draft===key)
+    for (let row=note.closest('details');row;row=row.parentElement.closest('details')) row.open=true
+    const message='调整说明尚未保存。请点「保存反馈」，或点「取消」放弃本次编辑。'
+    report(message,true,key)
+    note.focus()
+    return message
+  }
+  dialog.addEventListener('cancel',event=>{ if (jumping || feedbackWarning()) event.preventDefault() })
+  async function jump(item,button) {
+    if (busy || !data || feedbackWarning()) return
     const doc=data.documents.find(doc=>doc.id===item.documentId)
     const panel={scope:data.scope,mode:mode.value,picked:[...picked],scroll:scroller.scrollTop,
       expanded:[...list.querySelectorAll('details[open]')].map(row=>row.dataset.key)}
     jumping=busy=true
-    el('trClose').disabled=true
-    update()
-    status.textContent='正在打开 '+doc.name+'…'
+    progress('正在打开 '+doc.name+'…')
     try {
       const enter=await openDocument({id:doc.id,name:doc.name,version:doc.version,
         scope:data.scope,suggestionId:item.id},panel)
@@ -202,11 +241,13 @@ export function setupTaskReview(request,ready,submit,openDocument,restore) {
       dialog.close()
       enter?.()
     } catch (error) {
-      status.textContent=error.message
+      report(error.message,true)
     } finally {
       jumping=busy=false
-      el('trClose').disabled=false
       update()
+      if (dialog.open && document.activeElement===status && !button.closest('details:not([open]) > :not(summary)')) {
+        button.focus({preventScroll:true})
+      }
     }
   }
   // Include the request history and decision details, never separate conflict actions.
@@ -230,6 +271,7 @@ export function setupTaskReview(request,ready,submit,openDocument,restore) {
     if (event.target.matches(rows) && event.target.open!==(toggleAll.getAttribute('aria-expanded')==='true')) syncExpansion()
   },true)
   function update() {
+    el('trClose').disabled=jumping || savingFeedback
     for (const [box,ids] of checks) {
       const count=ids.filter(id=>picked.has(id)).length
       box.disabled=busy || !ids.length
@@ -252,19 +294,18 @@ export function setupTaskReview(request,ready,submit,openDocument,restore) {
   }
   async function saveFeedback(group,index,answer) {
     if (busy || !data) return
-    busy=true
-    update()
-    status.textContent='正在保存体验反馈…'
+    busy=savingFeedback=true
+    progress('正在保存体验反馈…')
     try {
       const {feedback}=await request('taskfeedback',{scope:data.scope,group:group[0].spec.group,index,...answer})
       for (const item of group) item.spec.feedback=feedback
-      status.textContent=answer.result==='adjust' ? '反馈已保存。请保留待审稿，在原会话让 AI 读取反馈并调整。' :
-        '体验反馈已保存，待审建议不变。'
+      report(answer.result==='adjust' ? '反馈已保存。请保留待审稿，在原会话让 AI 读取反馈并调整。' :
+        '体验反馈已保存，待审建议不变。')
       return feedback
     } catch (error) {
-      status.textContent='反馈未保存。'+error.message
+      report('反馈未保存。'+error.message,true,group[0].spec.group+':'+index)
     } finally {
-      busy=false
+      busy=savingFeedback=false
       update()
     }
   }
@@ -323,7 +364,7 @@ export function setupTaskReview(request,ready,submit,openDocument,restore) {
       button.onclick=event=>{
         event.preventDefault()
         event.stopPropagation()
-        return jump(item)
+        return jump(item,button)
       }
       summary.append(button)
       const comparisons=[]
@@ -393,7 +434,8 @@ export function setupTaskReview(request,ready,submit,openDocument,restore) {
         const {feature,requests,constraints,cases}=group[0].spec
         const root=row(list,feature,group,'read',0,'feature:'+key,true)
         root.className='tr-feature'
-        if (cases) root.append(experience(group,expanded,drafts,(index,answer)=>saveFeedback(group,index,answer)))
+        if (cases) root.append(experience(group,expanded,drafts,
+          (index,answer)=>saveFeedback(group,index,answer),cancelFeedback))
         const history=node('details',undefined,'tr-requests')
         history.dataset.key='requests:'+key
         history.open=!!expanded?.has(history.dataset.key)
@@ -439,8 +481,10 @@ export function setupTaskReview(request,ready,submit,openDocument,restore) {
     syncExpansion()
     update()
   }
-  async function load(message='', {selectAll=false}={}) {
+  async function load(message='', {selectAll=false,warning=false}={}) {
+    const current=loading=new AbortController()
     busy=true
+    drafts.clear()
     picked.clear()
     items=[]
     checks=[]
@@ -449,9 +493,11 @@ export function setupTaskReview(request,ready,submit,openDocument,restore) {
     syncExpansion()
     bind(all,[],'全选可处理的建议')
     update()
-    status.textContent='正在加载…'
+    report('正在加载…')
     try {
-      data=await request('taskreview',{})
+      const result=await request('taskreview',{},current.signal)
+      if (current!==loading) return
+      data=result
       items=data.documents.flatMap(doc=>doc.items.map((s,i)=>({...s,documentId:doc.id,path:doc.name,number:i+1})))
       const snapshot=selectAll && restore && restore.scope===data.scope ? restore : null
       restore=null
@@ -465,13 +511,22 @@ export function setupTaskReview(request,ready,submit,openDocument,restore) {
       const files=data.documents.filter(doc=>doc.items.length).length
       el('trTotal').textContent=items.length ? files+' 篇文档 · '+items.length+' 条建议' : ''
       render(snapshot)
-      status.textContent=message
+      report(message,warning)
       if (snapshot) scroller.scrollTop=snapshot.scroll
-    } catch(e) { data=null; status.textContent=message+' '+e.message }
-    finally { busy=false; update() }
+    } catch(e) {
+      if (current!==loading) return
+      data=null
+      report(message+' '+e.message,true)
+    } finally {
+      if (current===loading) {
+        loading=null
+        busy=false
+        update()
+      }
+    }
   }
   async function regenerate(one) {
-    if (busy || !data) return
+    if (busy || !data || feedbackWarning()) return
     const chosen=targets(one)
     const groups=Object.fromEntries(chosen.filter(s=>s.olderIds).map(s=>[s.id,s.olderIds]))
     const wanted=new Set(chosen.map(s=>s.id))
@@ -487,7 +542,7 @@ export function setupTaskReview(request,ready,submit,openDocument,restore) {
     let done=0,processed=0
     const errors=[]
     for (const job of jobs) {
-      status.textContent='正在生成 '+job.name+'（已处理 '+done+' / '+total+'）'
+      report('正在生成 '+job.name+'（已处理 '+done+' / '+total+'）')
       try {
         const result=await request('regenerate',{scope:data.scope,...job})
         processed+=result.processed
@@ -495,18 +550,19 @@ export function setupTaskReview(request,ready,submit,openDocument,restore) {
       } catch(e) { errors.push(job.name+' '+e.message) }
       done+=job.ids.length
     }
-    await load('已重新生成 '+processed+' 条。'+errors.join(' '))
+    await load('已重新生成 '+processed+' 条。'+errors.join(' '),{warning:errors.length>0})
   }
   retry.onclick=()=>regenerate()
   latest.onclick=()=>keep()
   function keep(one) {
+    if (busy || !data || feedbackWarning()) return
     const groups=targets(one).filter(s=>s.olderIds)
     const ids=new Set(groups.flatMap(s=>[s.id,...s.olderIds]))
     if (!ids.size || !confirm('保留 '+groups.length+' 组中的最新建议，移除 '+(ids.size-groups.length)+' 条旧建议（含其他批次的重叠项）？最新建议仍待审，正文不变。')) return
     return decide('latest',null,ids)
   }
   async function decide(decision,one,ids=one?new Set([one.id]):picked) {
-    if (busy || !data || !ids.size) return
+    if (busy || !data || !ids.size || feedbackWarning()) return
     const selection=data.documents.map(({id,name,version,items})=>({id,name,version,
       ids:items.filter(s=>ids.has(s.id)).map(s=>s.id)})).filter(d=>d.ids.length)
     const verb=decision==='latest'?'移除旧建议':decision==='accept'?'接受':'拒绝'
@@ -515,22 +571,28 @@ export function setupTaskReview(request,ready,submit,openDocument,restore) {
     if (decision!=='latest' && !confirm('确认'+verb+' '+selection.length+' 篇文档中的 '+ids.size+' 条建议？'+note)) return
     busy=true
     update()
-    status.textContent='正在处理…'
+    report('正在处理…')
     try {
       const r=await submit({scope:data.scope,selection,decision,individual:!!one})
       await load('已'+verb+' '+r.processed+' 条。'+(r.skipped?'有 '+r.skipped+' 条冲突，请保留最新建议、重新生成或单独审阅。':'')+
-        (r.failed.length?'处理失败：'+r.failed.join('、'):'')+(r.warning?' '+r.warning:''))
-    } catch(e) { await load(e.message) }
+        (r.failed.length?'处理失败：'+r.failed.join('、'):'')+(r.warning?' '+r.warning:''),
+        {warning:!!(r.skipped || r.failed.length || r.warning)})
+    } catch(e) { await load(e.message,{warning:true}) }
   }
   el('taskPending').onclick=async()=>{
-    if (busy || dialog.open || !await ready()) return
-    drafts.clear()
+    if (dialog.open || busy && !loading || !await ready()) return
+    // A dismissed read may still be in flight. Only reads can be replaced.
+    loading?.abort()
     dialog.showModal()
     await load('',{selectAll:true})
   }
-  el('trClose').onclick=()=>dialog.close()
-  el('trRefresh').onclick=()=>load()
+  el('trClose').onclick=()=>{ if (!feedbackWarning()) dialog.close() }
+  el('trRefresh').onclick=()=>{ if (!feedbackWarning()) return load() }
   mode.onchange=()=>{if (data) render()}
   accept.onclick=()=>decide('accept')
   reject.onclick=()=>decide('reject')
+  return {
+    feedbackWarning,
+    get unsaved() { return savingFeedback || !!unsavedDraft() },
+  }
 }
