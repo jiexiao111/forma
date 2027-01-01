@@ -2729,6 +2729,17 @@ test('工作台离线交互', async t => {
     assert.equal(text(),doc.text)
   })
 
+  await t.test('最近任务返回时保留已移到「全部任务」的焦点',async t=>{
+    t.after(()=>view.focus())
+    q('#chooseFolder').focus()
+    const opening=click('#chooseFolder')
+    assert.equal(q('#folderList').children.length,0)
+    q('#allTasks').focus()
+    await opening
+    assert.equal(q('#folderList').children.length,2)
+    assert.equal(document.activeElement,q('#allTasks'))
+  })
+
   await t.test('全部任务可查找更早的任务，清空搜索或返回最近打开都不影响文稿',async()=>{
     const before=text()
     await click('#chooseFolder')

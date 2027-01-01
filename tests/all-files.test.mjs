@@ -932,6 +932,39 @@ test('slow catalog lookups cannot supersede another task or restore a stale file
   assert.deepEqual(calls,['verify'])
 })
 
+test('a delayed Files restore cannot replace a later sidebar document and chat, even after restart',async t=>{
+  const {restart,calls}=setup(t)
+  const app=await restart()
+  const task=app.library.newDocument(), history=randomUUID(), current=randomUUID()
+  task.attach(history)
+  task.attach(current)
+  await app.fromThread({action:'open',threadId:current})
+  const view=app.current, url=view.url
+  const older=join(view.workspace.folder,'提纲.md')
+  writeFileSync(older,'旧选择')
+  writeFileSync(join(view.workspace.folder,'正文.md'),'最后选择')
+  const lookup=Promise.withResolvers()
+  app.bridge.preferredThread=()=>lookup.promise
+  const file=await manage(app,older,'open')
+  const pending=app.fileSelection.pending
+  const local=app.resolveView(new URL(file.url).pathname.split('/')[2])
+  assert.equal(app.state(local).session.status,'connecting')
+  const selected=await app.pageRequest(view,view.key,'select',{documentId:view.doc.id,name:'正文.md'})
+  assert.equal(selected.text,'最后选择')
+  lookup.resolve({id:history})
+  await pending
+  assert.equal(view.doc.name,'正文.md')
+  assert.equal(task.data.current,current)
+  assert.equal(app.state(local).text,'旧选择')
+  assert.match(readFileSync(join(task.cwd,'current.md'),'utf8'),/最后选择/)
+  const next=await restart()
+  const restored=await (await fetch(url+'state?visible=1')).json()
+  assert.equal(restored.id,selected.id)
+  assert.equal(restored.text,'最后选择')
+  assert.equal(next.current.task.data.current,current)
+  assert(!calls.includes('create'))
+})
+
 test('the native editor follows its document through renames and moves until it is trashed',async t=>{
   const {app,calls,events}=setup(t)
   const doc=app.library.newDocument()

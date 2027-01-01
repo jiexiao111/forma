@@ -307,6 +307,11 @@ export class Workbench {
     if (id===v.task.data.current) clearTimeout(v.fallback)
     if (first) this.onVisible?.(v.doc.id)
   }
+  #selectedDocument(v) {
+    // Invalidate older opens still checking Codex without reordering recent tasks.
+    this.openOrder++
+    this.current=v
+  }
   async request(v,op,body) {
     let indexWarning
     if (v.local && !['save','decide','reveal','regenerate','taskreview','taskdecide','taskfeedback','taskopen','imagewindow'].includes(op)) {
@@ -372,7 +377,7 @@ export class Workbench {
           if (v.connecting || v.doc.id!==body.documentId) throw new Failure('工作台已切换，请重新确认当前文档。',409)
         }
         v.workspace.select(body.name,op==='create',body.directoryKey)
-        this.current=v
+        this.#selectedDocument(v)
         break
       case 'save': v.doc.save(body); break
       case 'regenerate': return regenerate(this,v,body)
@@ -394,7 +399,7 @@ export class Workbench {
           return {native:true}
         }
         v.workspace.activate(doc,true,v.workspace.folder)
-        this.current=v
+        this.#selectedDocument(v)
         break
       }
       case 'taskreview': case 'taskdecide': case 'taskfeedback': {

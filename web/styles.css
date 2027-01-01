@@ -159,7 +159,7 @@ button,header,footer,#reviewTop {user-select:none;-webkit-user-select:none}
 #fileList[aria-busy=true] button {cursor:progress}
 #fileList button:focus-visible,#folderList button:focus-visible {outline-offset:-2px}
 #fileList button[aria-current=true],#folderList button[aria-current=true] {background:var(--track);font-weight:550}
-#folderList button svg {color:var(--muted)}
+#folderList .item-open svg {color:var(--muted)}
 #fileList button[aria-current=true] svg,#folderList button[aria-current=true] svg {color:var(--accent)}
 .file-name {flex:1;text-align:left}
 .item-row {display:flex;align-items:center;flex-wrap:wrap;border-radius:6px}
@@ -170,7 +170,6 @@ button,header,footer,#reviewTop {user-select:none;-webkit-user-select:none}
 }
 .item-actions {flex-basis:100%;padding:2px 4px 4px 21px}
 #folderList .item-action[aria-expanded=true],#fileList .item-action[aria-expanded=true] {color:var(--ink);background:var(--hover)}
-#folderList .item-actions svg {color:inherit}
 #folderList .trashfolder,#fileList .trashdocument {color:var(--removed)}
 #folderList .trashfolder:hover,#fileList .trashdocument:hover {background:var(--rose)}
 .file-pending {flex:none;font-size:.6875rem;color:var(--accent);background:var(--tint);padding:2px 5px;border-radius:4px}

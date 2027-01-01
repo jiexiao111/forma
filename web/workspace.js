@@ -323,7 +323,10 @@ function setupFolders(request,changeDocument,report,rename) {
       if (token!==id) return
       message(e.message,true)
     }
-    if (direction) (direction<0 ? picker : list.querySelector('.item-open') ?? allTasks).focus()
+    if (direction && !panel.contains(document.activeElement)) {
+      const target=direction<0 ? picker : list.querySelector('.item-open') ?? allTasks
+      target.focus()
+    }
   }
   function showRecent() {
     if (pending) return
