@@ -69,6 +69,13 @@ function regression(root,label,files) {
   console.log(label+'通过 '+counts.pass+'/'+counts.tests)
 }
 
+export function runRegression(root,assertUnchanged=()=>{}) {
+  const files=readdirSync(join(root,'tests')).filter(name=>name.endsWith('.test.mjs')).sort()
+  regression(root,'服务与工程回归',files.map(name=>join('tests',name)))
+  assertUnchanged()
+  regression(root,'工作台界面回归',['tests/ui/workbench.mjs','tests/ui/reader.mjs'])
+}
+
 export class InputsChanged extends Error {}
 
 // The caller validates the bundle signature and pinned identity first.
@@ -99,10 +106,7 @@ export async function runUpdate(root,args,install,snapshot) {
     execFileSync(join(root,'scripts/build.sh'),['--test'],{cwd:root,stdio:'inherit'})
     isolation(root)
     assertUnchanged()
-    const files=readdirSync(join(root,'tests')).filter(name=>name.endsWith('.test.mjs')).sort()
-    regression(root,'服务与工程回归',files.map(name=>join('tests',name)))
-    assertUnchanged()
-    regression(root,'工作台界面回归',['tests/ui/workbench.mjs','tests/ui/reader.mjs'])
+    runRegression(root,assertUnchanged)
   } finally {
     // A concurrent edit can also cause a failing test; never share that result.
     assertUnchanged()
