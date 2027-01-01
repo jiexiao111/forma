@@ -163,10 +163,21 @@ export function checkSpecGroups(items,partial=false) {
 // different task or reading it from another chat must not reveal old quotes.
 export function rememberOrigins(history=[],accepted) {
   const origins=history.slice()
-  for (const {spec,specScope,author,submittedAt} of accepted) {
-    if (!spec || !author || !specScope || origins.some(o=>o.group===spec.group && o.decision===spec.decision)) continue
-    const {group,feature,requests,decision,title}=spec
-    origins.push({scope:specScope,author,submittedAt,group,feature,requests,decision,title})
+  for (const {id,spec,specScope,author,submittedAt} of accepted) {
+    if (!spec || !author || !specScope) continue
+    const {group,feature,requests,decision,title,count,caseCount}=spec
+    const i=origins.findIndex(o=>o.scope===specScope && o.author===author &&
+      o.group===group && o.decision===decision)
+    // Document.replacePending can roll back to history. Never mutate a saved
+    // object or its IDs, even on subsequent accepts of the same decision.
+    const origin=i<0 ? {scope:specScope,author,submittedAt,group,feature,requests,decision,title,
+      count,caseCount,acceptedIds:[]} : {...origins[i]}
+    // Old provenance lacks individual receipts. Do not infer them from text.
+    if (origin.acceptedIds && id && !origin.acceptedIds.includes(id)) origin.acceptedIds=[...origin.acceptedIds,id]
+    if (spec.feedback?.some(f=>f?.result==='adjust')) origin.adjustRequested=true
+    if (spec.stale || spec.casesStale) origin.stale=true
+    if (i<0) origins.push(origin)
+    else origins[i]=origin
   }
   return origins.slice(-20)
 }

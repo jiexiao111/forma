@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {runUpdate} from '../scripts/update-checks.mjs'
+import {runRegression,runUpdate} from '../scripts/update-checks.mjs'
 
 // Exercise real child exit codes and Node test reports. No production installer,
 // application, signature, document or workbench address is used in this fixture.
@@ -29,6 +29,19 @@ function fixture(t) {
   return {put,root,installs,report,steps:()=>readFileSync(join(root,'steps'),'utf8').trim().split('\n'),
     run:(args=[],install=({migrate})=>installs.push(migrate))=>runUpdate(root,args,install)}
 }
+
+test('standalone delivery runs all service and UI tests without building or installing',t=>{
+  const f=fixture(t)
+  runRegression(f.root)
+  assert.deepEqual(f.steps(),['service','ui'])
+  assert(console.log.mock.calls.some(c=>c.arguments[0]==='工作台界面回归通过 2/2'))
+  const skip="import test from 'node:test';test.skip('unavailable',()=>{})"
+  f.put('tests/ui/workbench.mjs',skip)
+  assert.throws(()=>runRegression(f.root),/工作台界面回归未全部通过/)
+  f.put('tests/another.test.mjs',skip)
+  assert.throws(()=>runRegression(f.root),/服务与工程回归未全部通过/)
+  assert.deepEqual(f.steps(),['service','ui','service','ui','service'])
+})
 
 test('update verifies freshly on each run, including signing migration, and check never installs',async t=>{
   const f=fixture(t)
