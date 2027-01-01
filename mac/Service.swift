@@ -326,7 +326,7 @@ final class LocalService {
         sidebarQueue.async { [weak self] in
             guard process.isRunning else { return }
             let reply = ProcessInfo.processInfo.systemUptime - started < 2
-                ? check.identify() : (result: "timeout", threadId: "")
+                ? check.check() : (result: "timeout", threadId: "")
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.child === process, self.input === pipe else { return }
                 do {

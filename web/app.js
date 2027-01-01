@@ -729,7 +729,8 @@ function receive(state, cause = 'poll', reviewIndex = 0) {
       byId('starting').hidden = true
       byId('connection').disabled = !!state.local
       document.body.classList.toggle('local-file',!!state.local)
-      editor = createEditor(byId('editor'), draft, edited, state.images, state.id, initialMode, filePosition, {request:commentRequest,inform,save})
+      editor = createEditor(byId('editor'), draft, edited, state.images, state.id, initialMode, filePosition,
+        {request:commentRequest,inform,save,waitForSidebar:!sidebar})
       renderModeButtons()
       if (surface !== 'files' && !state.empty && !window.matchMedia?.('(pointer: coarse)').matches) editor.focus()
     } else if (changedFile) {
@@ -792,8 +793,10 @@ function receive(state, cause = 'poll', reviewIndex = 0) {
 
 function commentTarget() {
   const s=saved?.session
-  return !saved?.local && !saved?.empty && !pageExpired && !offline && !external &&
-    !s?.needsSelection && !s?.detached && s?.status==='connected' && s.pageId===s.currentId ? s.pageId : null
+  if (saved?.empty || pageExpired || offline || external || s?.needsSelection || s?.detached ||
+      s?.status!=='connected') return null
+  if (saved.local) return surface==='files' && s.bound ? s.commentToken : null
+  return s.pageId===s.currentId ? s.pageId : null
 }
 
 async function commentRequest(route,data,id) {
@@ -895,6 +898,13 @@ async function poll() {
     offline = false
     availableBuild = remote.buildId !== pageBuild ? remote.buildId : undefined
     receive(remote)
+    if (sidebar && remote.commentProbe && !document.hidden && !saved.local &&
+        saved.id===remote.id && saved.version===remote.version && commentTarget()===remote.session.pageId &&
+        remote.session.pageId) {
+      // Only a visible, connected sidebar can acknowledge this attempt. A
+      // dropped reply can be acknowledged by the next poll without resending.
+      void request('commentready',{currentId:remote.session.pageId,probe:remote.commentProbe}).catch(()=>{})
+    }
     void detectSession()
   } catch (e) {
     if (version !== revision) return

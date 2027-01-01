@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os'
 import {join,resolve} from 'node:path'
 import {spawnSync,execFileSync} from 'node:child_process'
 import {configure,script} from '../scripts/configure-cleanup.mjs'
-import {removeProject} from '../scripts/live-project.mjs'
+import {removeProject,sideRegistration} from '../scripts/live-project.mjs'
 
 test('cleanup configuration preserves setup and actions, and does not replace a custom cleanup',()=>{
   const old="[setup]\nscript = 'echo setup'\n[[actions]]\nname = 'Run'"
@@ -92,7 +92,7 @@ test('missing and damaged registration cannot authorize deleting files',t=>{
 
 function scenario(options={}) {
   const project={id:'p',name:'Temporary',roots:[{path:'/test'}],metadata:{formaTest:'token'}}
-  const thread={id:'t',projectId:'p',threadSource:'forma-doc:copy',cwd:'/test'}
+  const thread={id:'t',projectId:'p',threadSource:'forma-doc:copy',cwd:'/test',ephemeral:false}
   const record={id:'p',name:project.name,roots:['/test'],token:'token',threads:[{id:'t',source:thread.threadSource}]}
   const changes=[]
   let archived=false
@@ -118,6 +118,72 @@ test('archive must be verified before deleting the registered project, even for 
     const {run,changes}=scenario({empty})
     await run()
     assert.deepEqual(changes,['thread/archive','project/delete'])
+  }
+})
+
+test('register only the explicit native side chat forked from the registered read-only main chat',async()=>{
+  const main={id:'main',source:'forma-doc:copy'}, cwd='/test'
+  const source={id:main.id,threadSource:main.source,projectId:'p',cwd,ephemeral:false}
+  const side={...source,id:'side',threadSource:'user',attachedToThreadId:main.id,forkedFromId:main.id}
+  const reads=[]
+  const client={async call(method,{threadId,includeTurns}){
+    assert.equal(method,'thread/read')
+    assert.equal(includeTurns,false)
+    reads.push(threadId)
+    return {thread:threadId===main.id ? source : side}
+  }}
+  const threads=[main]
+  const register=(parent=main.id,id=side.id)=>sideRegistration(client,'p',[cwd,'/other'],threads,parent,id)
+  await assert.rejects(register('unknown'),/登记/)
+  await assert.rejects(register(main.id,main.id),/登记/)
+  assert.deepEqual(reads,[])
+  const entry=await register()
+  assert.deepEqual(entry,{id:side.id,source:'user',cwd,parent:main.id})
+  assert.deepEqual(reads,[main.id,side.id])
+  for (const change of [{attachedToThreadId:'other'},{forkedFromId:null},{forkedFromId:'other'},
+      {threadSource:main.source},{ephemeral:true},{cwd:'/other'},{projectId:'other'}]) {
+    const before={...side}
+    Object.assign(side,change)
+    await assert.rejects(register(),/归属/)
+    Object.assign(side,before)
+  }
+  source.threadSource='user'
+  await assert.rejects(register(),/归属/)
+  threads.push(entry)
+  await assert.rejects(register(side.id,'third'),/登记/)
+})
+
+test('only registered side chats with the original main chat can be archived, before their parent',async()=>{
+  const source='forma-doc:copy', cwd='/test'
+  const project={id:'p',name:'Temporary',roots:[{path:cwd}],metadata:{formaTest:'token'}}
+  const main={id:'main',source}, side={id:'side',source:'user',parent:main.id,cwd}
+  const record={id:project.id,name:project.name,roots:[cwd],token:'token',threads:[main,side]}
+  for (const change of [{attachedToThreadId:'other'},{threadSource:'other'},{ephemeral:true},
+      {cwd:'/outside'},{projectId:'other'},{forkedFromId:'other'},{forkedFromId:null},null]) {
+    const changes=[]
+    const indexed=()=>record.threads.map(({id,source})=>({id,source,cwd,archived:Number(changes.includes(id))}))
+    const client={async call(method,{threadId}){
+      if (method==='project/read') return {project}
+      if (method==='thread/list' || method==='thread/turns/list') return {data:[]}
+      if (method==='thread/read') return {thread:{id:threadId,projectId:project.id,threadSource:source,cwd,
+        ephemeral:false,...(threadId===side.id && {threadSource:side.source,attachedToThreadId:main.id,forkedFromId:main.id,...change})}}
+      if (method==='thread/archive') return changes.push(threadId)
+      assert.equal(method,'project/delete')
+      changes.push(method)
+    }}
+    if (change) {
+      await assert.rejects(removeProject(client,record,indexed),/归属/)
+      assert.deepEqual(changes,[])
+    } else {
+      await assert.rejects(removeProject(client,{...record,threads:[side]},indexed),/登记/)
+      await assert.rejects(removeProject(client,{...record,threads:[main]},indexed),/另有会话/)
+      await removeProject(client,record,indexed)
+      assert.deepEqual(changes,['side','main','project/delete'])
+      changes.length=0
+      side.source=main.source
+      await removeProject(client,record,indexed)
+      assert.deepEqual(changes,['side','main','project/delete'])
+    }
   }
 })
 

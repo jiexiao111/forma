@@ -837,11 +837,16 @@ test('评论按文档独立保存，重启恢复，旧页面和错误文档不�
   assert.equal(restored.version,before.version)
 })
 
-test('批量投递使用页面绑定的主聊或它的侧聊，忙碌不打断，不切换，不向陌生目标发送',async t=>{
-  const {pages,post,bridge,legacy,recent}=await setup(t,{busyPage:1})
+test('专属页批量投递到本页主聊或已打开的侧聊，忙碌不打断，不改绑，不向陌生目标发送',async t=>{
+  const {pages,post,bridge,legacy,recent,workbench}=await setup(t,{busyPage:1})
   const [a,b]=pages
   await read(a)
   const before=recent(), sideId=randomUUID(), wrong=randomUUID(), sent=[], wakes=[]
+  const checks=[]
+  workbench().detectSession=async request=>{
+    checks.push(request)
+    return {threadId:sideId}
+  }
   bridge.wakeComment=async batch=>{
     wakes.push({...batch,bound:batch.stillBound()})
     throw Error('control unavailable')
@@ -862,15 +867,18 @@ test('批量投递使用页面绑定的主聊或它的侧聊，忙碌不打断�
   let result=await post(a,'commentsave',{revision:0,items})
   const options=await post(a,'commenttargets',{revision:result.revision})
   assert.deepEqual(options.sides.map(t=>t.id),[sideId])
-  for (const [page,data] of [[a,{currentId:b.id}],[legacy,{}],[a,{target:'side',sideId:wrong}],[a,{target:'side'}]]) {
+  for (const [page,data] of [[a,{currentId:b.id}],[legacy,{}],[a,{target:'side',sideId:wrong}],[a,{target:'side'}],
+    [a,{target:'side',sideId,currentId:b.id}],[legacy,{target:'side',sideId}],[a,{createSide:true}]]) {
     await post(page,'commentsend',{revision:1,target:'main',...data},409)
   }
   assert.equal(sent.length,0)
+  assert.deepEqual(checks,[])
   for (const target of ['main','side']) {
     const data={revision:result.revision,target,sideId:target==='side' ? sideId : undefined}
     const receipt=await post(a,'commentsend',data)
     assert.deepEqual(receipt.items,[])
     await post(a,'commentsend',data,409)
+    assert.equal(checks.length,target==='main' ? 0 : 1)
     assert.equal(sent.at(-1).threadId,target==='side' ? sideId : a.id)
     const wake=wakes.at(-1)
     assert.equal(wake.threadId,sent.at(-1).threadId)
@@ -886,6 +894,9 @@ test('批量投递使用页面绑定的主聊或它的侧聊，忙碌不打断�
   }
   assert.equal(sent.length,2)
   assert.equal(wakes.length,2)
+  assert.equal(checks[0].sideChat.parent,a.id)
+  assert.equal(checks[0].url,a.url)
+  assert.deepEqual(checks[0].choices.map(c=>c.id),[sideId])
   assert.deepEqual(recent(),before)
 })
 
@@ -1027,8 +1038,9 @@ test('恢复前核对迟到回执，旧核对结果不能清空后来恢复和�
 })
 
 test('失去侧聊或核对服务后仍能明确恢复，新建主聊未被索引时不投递',async t=>{
-  const {pages,post,bridge}=await setup(t)
+  const {pages,post,bridge,workbench}=await setup(t)
   const [page]=pages, sideId=randomUUID(),items=[sample()]
+  workbench().detectSession=async()=>({threadId:sideId})
   await read(page)
   let active=false,listed=true,sends=0
   bridge.activeThreadIds=async()=>new Set(active?[page.id]:[])
@@ -1085,4 +1097,324 @@ test('同名同选文按任务相对路径和文档版本区分，不泄露目�
     assert.match(msg,/3\. 原文已变化，需重新定位/)
   }
   assert.notEqual(sent[0],sent[1])
+})
+
+async function fileComments(t) {
+  const ctx=await setup(t)
+  const {pages,post,bridge,workbench,docId,events}=ctx
+  const app=workbench(), [other,,bound]=pages
+  const {url}=await app.command({action:'manageFile',file:{
+    operation:'open',folder:false,path:app.current.doc.path,docId
+  }})
+  await app.fileSelection.pending
+  const fileState=async()=> (await fetch(url+'state?visible=1')).json()
+  const state=await fileState()
+  const file={url,id:state.session.commentToken}
+  assert(file.id && !JSON.stringify(state).includes(bound.id))
+  const items=[sample('周三改成周四')]
+  const saved=await post(file,'commentsave',{revision:0,items})
+  const data={target:'main',revision:saved.revision}
+  const opened=Promise.withResolvers(), sent=[], side=randomUUID()
+  const listed=[{id:side,name:'讨论稿',attachedToThreadId:bound.id}]
+  events.length=0
+  app.notify=event=>{
+    events.push(event)
+    if (event.event==='openWorkbench') opened.resolve(event)
+  }
+  bridge.commentClient=async()=>({async call(method,params) {
+    if (method==='thread/list') {
+      assert.equal(params.attachedToThreadId,bound.id)
+      return {data:[...listed,{id:randomUUID(),attachedToThreadId:other.id}]}
+    }
+    assert.equal(method,'thread/queue/add')
+    sent.push(params)
+    return {queuedSubmission:{id:randomUUID(),clientUserMessageId:params.clientUserMessageId}}
+  }})
+  async function probe(page=bound) {
+    for (let i=0;i<10;i++) {
+      const {commentProbe}=await read(page)
+      if (commentProbe) return commentProbe
+    }
+    assert.fail('未收到本次发送的侧栏就绪请求')
+  }
+  return {...ctx,app,file,fileState,other,bound,opened:opened.promise,probe,saved,data,sent,side,listed}
+}
+
+for (const mode of ['已打开','未打开','显示其他会话']) {
+  test('所有文件发送评论，侧栏'+mode+'，仅向绑定主聊入队一次',async t=>{
+    const {app,post,file,bound,other,data,events,sent,opened,probe,recent}=await fileComments(t)
+    const before=recent()
+    assert.equal(before.current,bound.id)
+    let shown=mode==='已打开'
+    app.detectSession=async request=>{
+      assert.equal(request.fileLaunch,true)
+      assert.equal(request.url,bound.url)
+      assert.deepEqual(request.choices.map(c=>c.id),[bound.id])
+      return shown ? {threadId:bound.id} : {reason:'panel'}
+    }
+    if (mode!=='未打开') {
+      // Both pages keep reporting visible, including the background one.
+      await read(bound)
+      await read(other)
+    }
+    const sending=post(file,'commentsend',data)
+    if (mode==='显示其他会话') {
+      const old=await probe()
+      await post(bound,'commentready',{probe:old})
+      await opened
+      assert.notEqual(await probe(),old)
+      await post(bound,'commentready',{probe:old})
+      await post(bound,'commentready',{probe:await probe()})
+      assert.equal(sent.length,0)
+    }
+    if (mode!=='已打开') {
+      const event=await opened
+      assert.equal(browserUrl(event.url,bound.id),bound.url)
+      assert.equal(event.url,(await read(bound,false)).session.url)
+    }
+    assert.equal((await read(bound,false)).commentProbe,undefined)
+    assert.equal((await read(other)).commentProbe,undefined)
+    const ready={probe:await probe()}
+    await post(other,'commentready',ready)
+    await post(bound,'commentready',{...ready,documentId:'另一篇'})
+    await post(bound,'commentready',{probe:'旧请求'})
+    await post(file,'commentsend',data,409)
+    await post(other,'commentsend',data,409)
+    assert.equal(sent.length,0)
+    shown=true
+    await Promise.all([post(bound,'commentready',ready),post(bound,'commentready',ready)])
+    assert.deepEqual((await sending).items,[])
+    await post(file,'commentsend',data,409)
+    assert.deepEqual(sent.map(s=>s.threadId),[bound.id])
+    assert.match(sent[0].input[0].text,/周三改成周四/)
+    assert.equal(events.filter(e=>e.event==='openWorkbench').length,mode==='已打开'?0:1)
+    assert.deepEqual(recent(),before)
+  })
+}
+
+for (const otherVisible of [false,true]) {
+  test('未授权窗口识别，'+(otherVisible?'两页':'仅绑定页')+'轮询时先打开一次，再等新回报',async t=>{
+    const {app,post,file,bound,other,data,events,sent,opened,probe}=await fileComments(t)
+    app.detectSession=async()=>({reason:'permission'})
+    await read(bound)
+    if (otherVisible) await read(other)
+    const sending=post(file,'commentsend',data)
+    const old=await probe()
+    await post(bound,'commentready',{probe:old})
+    assert.equal(browserUrl((await opened).url,bound.id),bound.url)
+    await post(bound,'commentready',{probe:old})
+    assert.deepEqual(sent,[])
+    await post(bound,'commentready',{probe:await probe()})
+    assert.deepEqual((await sending).items,[])
+    assert.deepEqual(sent.map(s=>s.threadId),[bound.id])
+    assert.equal(events.filter(e=>e.event==='openWorkbench').length,1)
+  })
+}
+
+test('侧栏超时保留草稿，旧回报不能完成重试，等待期间换绑不投递',async t=>{
+  const {app,post,file,fileState,bound,other,data,saved,opened,probe,sent}=await fileComments(t)
+  app.timeout=150
+  const first=post(file,'commentsend',data,409)
+  await opened
+  const old=await probe()
+  assert.match((await first).error,/尚未就绪/)
+  assert.deepEqual((await fileState()).comments,saved)
+  app.timeout=5000
+  const next=post(file,'commentsend',data,409)
+  const current=await probe()
+  assert.notEqual(current,old)
+  await post(bound,'commentready',{probe:old})
+  await post(bound,'session',{action:'restore',threadId:other.id})
+  await post(bound,'commentready',{probe:current})
+  await next
+  const state=await fileState()
+  assert.deepEqual(state.comments,saved)
+  assert.notEqual(state.session.commentToken,file.id)
+  await post(file,'commentsend',data,409)
+  assert.deepEqual(sent,[])
+})
+
+test('主窗口只接收临时编号，多个侧聊切到所选项并确认前不投递，不等待 Forma 页面回报',async t=>{
+  const {app,bridge,post,file,other,bound,side,listed,data,sent,events,saved,fileState}=await fileComments(t)
+  const previous=randomUUID()
+  listed.unshift({id:previous,name:'另一侧聊',attachedToThreadId:bound.id})
+  const checks=[], opening=Promise.withResolvers(), ready=Promise.withResolvers()
+  app.detectSession=async request=>{ checks.push(request); return {reason:'panel'} }
+  await post(file,'commentsend',{...data,currentId:other.id},409)
+  await post(file,'commentsend',{...data,currentId:bound.id},409)
+  const {sides}=await post(file,'commenttargets',{revision:data.revision})
+  assert.equal(sides.length,2)
+  assert(!JSON.stringify(sides).includes(side) && !JSON.stringify(sides).includes(previous))
+  await post(file,'commentsend',{...data,target:'side',sideId:side},409)
+  const request={...data,target:'side',sideId:sides.find(s=>s.title.startsWith('讨论稿')).id}
+  await post(file,'commentsend',{...request,createSide:true},409)
+  assert.deepEqual(checks,[])
+  app.detectSession=async request=>{
+    checks.push(request)
+    opening.resolve()
+    return ready.promise
+  }
+  const sending=post(file,'commentsend',request)
+  try {
+    await Promise.race([opening.promise,sending])
+    assert.equal(checks.length,1)
+    assert.equal(checks[0].fileLaunch,true)
+    assert.equal(checks[0].url,bound.url)
+    assert.equal(checks[0].sideChat.parent,bound.id)
+    assert.equal(checks[0].sideChat.parentTitle,(await bridge.sessionLabels([bound]))[0].title)
+    assert.deepEqual(checks[0].choices,[{id:side,title:'讨论稿'}])
+    assert.equal((await read(bound)).commentProbe,undefined)
+    await post(file,'commentsend',request,409)
+    await post(bound,'commentsend',{...data,target:'side',sideId:side},409)
+    assert.deepEqual((await fileState()).comments,saved)
+    assert.deepEqual(sent,[])
+  } finally { ready.resolve({threadId:side}) }
+  assert.deepEqual((await sending).items,[])
+  await post(file,'commentsend',request,409)
+  assert.equal(checks.length,1)
+  assert.deepEqual(events,[])
+  assert.deepEqual(sent.map(s=>s.threadId),[side])
+})
+
+for (const fromFiles of [false,true]) {
+  test((fromFiles?'主窗口':'专属侧栏')+'仅在没有可用侧聊且明确要求创建时新建，确认后只投递一次',async t=>{
+    const {app,bridge,post,file,bound,side,listed,saved,data,sent,events,recent}=await fileComments(t)
+    const page=fromFiles ? file : bound
+    const before=recent(), checks=[]
+    const request={...data,target:'side',createSide:true}
+    const [{title}]=await bridge.sessionLabels([bound])
+    // The native input can be ready before its empty chat appears in thread/list.
+    const client=await bridge.commentClient()
+    let lookups=0
+    bridge.commentClient=async()=>({async call(method,params) {
+      if (method==='thread/list' && checks.length && ++lookups===(fromFiles ? 2 : 1)) {
+        listed.push({id:side,attachedToThreadId:bound.id})
+      }
+      return client.call(method,params)
+    }})
+    app.detectSession=async check=>{
+      checks.push(check)
+      assert.deepEqual(sent,[])
+      await post(page,'commentsend',request,409)
+      return {threadId:bound.id}
+    }
+    listed.length=0
+    assert.deepEqual((await post(page,'commenttargets',{revision:data.revision})).sides,[])
+    await post(page,'commentsend',{...data,target:'side'},409)
+    assert.deepEqual(checks,[])
+    assert.deepEqual((await read(bound)).comments,saved)
+    assert.deepEqual((await post(page,'commentsend',request)).items,[])
+    await post(page,'commentsend',request,409)
+    assert.deepEqual(checks,[{fileLaunch:true,url:bound.url,choices:[{id:bound.id,title}],
+      sideChat:{parent:bound.id,parentTitle:title,create:true}}])
+    assert(lookups>=(fromFiles ? 2 : 1))
+    assert.deepEqual(sent.map(s=>s.threadId),[side])
+    assert.match(sent[0].input[0].text,/只在本侧聊回复.*不直接送审/)
+    assert.deepEqual(events,[])
+    assert.deepEqual(recent(),before)
+  })
+}
+
+test('主聊不在前台时先打开绑定主聊，仍须确认所选原生侧聊后才投递',async t=>{
+  const {app,post,file,bound,side,data,opened,probe,sent,events}=await fileComments(t)
+  const {sides}=await post(file,'commenttargets',{revision:data.revision})
+  const checks=[]
+  app.detectSession=async request=>{
+    if (!request.sideChat) return {threadId:bound.id}
+    checks.push(request.choices[0].id)
+    return checks.length===1 ? {reason:'panel'} : {threadId:side}
+  }
+  const sending=post(file,'commentsend',{...data,target:'side',sideId:sides[0].id})
+  const event=await Promise.race([opened,sending])
+  assert.equal(browserUrl(event.url,bound.id),bound.url)
+  assert.deepEqual(sent,[])
+  await post(bound,'commentready',{probe:await probe()})
+  assert.deepEqual((await sending).items,[])
+  assert.deepEqual(checks,[side,side])
+  assert.equal(events.filter(e=>e.event==='openWorkbench').length,1)
+  assert.deepEqual(sent.map(s=>s.threadId),[side])
+})
+
+test('创建请求到达时已有侧聊，不再新建。无法确认目标侧聊时保留草稿，不改投主聊',async t=>{
+  const {app,post,bound,other,listed,side,data,sent,saved}=await fileComments(t)
+  const request={...data,target:'side'}
+  const existing=listed.pop()
+  assert.deepEqual((await post(bound,'commenttargets',{revision:data.revision})).sides,[])
+  listed.push(existing)
+  let checks=0
+  app.detectSession=async()=>{checks++; return {threadId:side}}
+  await post(bound,'commentsend',{...request,createSide:true},409)
+  assert.equal(checks,0)
+  listed.push({...existing,id:randomUUID()})
+  const duplicate=await post(bound,'commentsend',{...request,sideId:side},409)
+  assert.match(duplicate.error,/同名侧聊/)
+  listed.pop()
+  assert.equal(checks,0)
+  for (const result of [{reason:'permission'},{reason:'timeout'},{threadId:other.id}]) {
+    app.detectSession=async()=>{checks++; return result}
+    const refusal=await post(bound,'commentsend',{...request,sideId:side},409)
+    if (result.reason==='permission') assert.match(refusal.error,/辅助功能/)
+    assert.deepEqual((await read(bound)).comments,saved)
+  }
+  assert.equal(checks,3)
+  assert.deepEqual(sent,[])
+})
+
+for (const mode of ['未授权','确认了别的主聊','未查到新侧聊','并发出现两个新侧聊','入队复核时出现第二条侧聊']) {
+  test('桌面创建侧聊时'+mode+'，仅请求创建一次，保留草稿且不投递',async t=>{
+    const {app,post,bridge,bound,other,listed,data,sent,saved,events}=await fileComments(t)
+    const first=listed.pop(), checks=[]
+    const second={id:randomUUID(),name:'另一个',attachedToThreadId:bound.id}
+    if (mode==='入队复核时出现第二条侧聊') {
+      const client=await bridge.commentClient()
+      bridge.commentClient=async()=>({async call(method,params) {
+        const result=await client.call(method,params)
+        if (method==='thread/list' && listed.length===1) listed.push(second)
+        return result
+      }})
+    }
+    app.detectSession=async request=>{
+      checks.push(request)
+      if (mode==='未授权') return {reason:'permission'}
+      if (mode!=='未查到新侧聊') listed.push(first)
+      if (mode==='并发出现两个新侧聊') listed.push(second)
+      return {threadId:mode==='确认了别的主聊' ? other.id : bound.id}
+    }
+    await post(bound,'commentsend',{...data,target:'side',createSide:true},409)
+    assert.equal(checks.length,1)
+    assert.equal(checks[0].sideChat.create,true)
+    assert.deepEqual((await read(bound)).comments,saved)
+    assert.deepEqual(events,[])
+    assert.deepEqual(sent,[])
+  })
+}
+
+for (const change of ['侧聊改属其他主聊','侧聊改名','草稿被修改']) {
+  test('等待原生侧聊时'+change+'，确认也不投递，保留最新草稿',async t=>{
+    const {app,post,bound,other,listed,side,data,sent,saved}=await fileComments(t)
+    let expected=saved, checks=0
+    app.detectSession=async()=>{
+      checks++
+      if (change==='侧聊改属其他主聊') listed[0].attachedToThreadId=other.id
+      else if (change==='侧聊改名') listed[0].name='新名称'
+      else expected=await post(other,'commentsave',{revision:data.revision,items:[sample('最新建议')]})
+      return {threadId:side}
+    }
+    await post(bound,'commentsend',{...data,target:'side',sideId:side},409)
+    assert.equal(checks,1)
+    assert.deepEqual(sent,[])
+    assert.deepEqual((await read(bound)).comments,expected)
+  })
+}
+
+test('独立浏览器按专属地址打开会话，等待时评论更新则取消投递',async t=>{
+  const {post,other,opened,probe,data,sent}=await fileComments(t)
+  const sending=post(other,'commentsend',{...data,waitForSidebar:true},409)
+  assert.equal(browserUrl((await opened).url,other.id),other.url)
+  const ready={probe:await probe(other)}
+  const changed=await post(other,'commentsave',{revision:data.revision,items:[sample('新建议')]})
+  await post(other,'commentready',ready)
+  await sending
+  assert.deepEqual((await read(other)).comments,changed)
+  assert.deepEqual(sent,[])
 })

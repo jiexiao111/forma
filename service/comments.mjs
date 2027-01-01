@@ -1,13 +1,17 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { relative, isAbsolute } from 'node:path'
 import { atomicWrite, Failure } from './library.mjs'
+import { fileCommentTarget } from './all-files.mjs'
+import { waitForSidebar, showSideChat } from './comment-sidebar.mjs'
 
 // Private records live beside document metadata. Never publish comments to
 // current.md, the model's working directory, or the Markdown undo history.
 const pathFor = doc => doc.metadata + '.comments'
 // A pending record can outlive the process. An outstanding queue call cannot.
 const inFlight = new Set()
+const sending = new WeakSet()
 const stale = () => new Failure('评论或文档已变化，请核对最新内容。',409)
 const unavailable = () => new Failure('暂时无法核对绑定会话，请在 Codex 中确认连接。评论已保留。',409)
 const value = (s,max) => typeof s==='string' && s.length<=max && s.isWellFormed() && !s.includes('\0')
@@ -75,11 +79,12 @@ function message({doc,workspace},items,side) {
 }
 
 async function sideChats(client,parent) {
-  const {data}=await client.call('thread/list',{attachedToThreadId:parent,limit:100,
+  const {data,nextCursor}=await client.call('thread/list',{attachedToThreadId:parent,limit:100,
     currentAccountOnly:true,archived:false,modelProviders:[]})
+  if (nextCursor) throw unavailable()
   return data.filter(t=>t.attachedToThreadId===parent && t.id!==parent && !t.ephemeral &&
     typeof t.id==='string' && /^[a-f0-9-]{36}$/i.test(t.id))
-    .map(t=>({id:t.id,title:(t.name?.trim() || '侧聊').slice(0,64)+' · '+t.id.slice(-4)}))
+    .map(t=>({id:t.id,title:t.name?.trim() || t.preview?.trim() || ''}))
 }
 
 async function confirmed(client,{target:threadId,clientId}) {
@@ -90,6 +95,34 @@ async function confirmed(client,{target:threadId,clientId}) {
 }
 
 export async function commentRequest(app,view,key,page,op,body) {
+  const {doc}=view
+  const send=op==='commentsend'
+  // Reserve the batch across windows while opening the sidebar. Only the
+  // original sender may proceed, even if another window has the same draft.
+  if (send && sending.has(doc)) throw new Failure('评论正在发送，请稍后核对。',409)
+  if (send) sending.add(doc)
+  try {
+    if (!view.local || !['commenttargets','commentsend','commentstatus'].includes(op)) {
+      return await processComment(app,view,key,page,op,body)
+    }
+    const {view:owner,threadId,comment,stillSelected}=fileCommentTarget(app,view,key,body.currentId)
+    // Neither the main conversation nor a side chat can be nominated by ID
+    // from a file URL. Recheck membership in Codex after the sidebar opens.
+    const sideId=body.sideId && comment.sides.get(body.sideId)
+    if (body.sideId && !sideId) throw stale()
+    const result=await processComment(app,owner,owner.keyFor(threadId),{threadId,pinned:true,stillSelected},op,
+      {...body,currentId:threadId,sideId,waitForSidebar:true})
+    if (op!=='commenttargets') return result
+    comment.sides.clear()
+    return {sides:result.sides.map(({title,id})=>{
+      const token=randomUUID()
+      comment.sides.set(token,id)
+      return {title,id:token}
+    })}
+  } finally { if (send) sending.delete(doc) }
+}
+
+async function processComment(app,view,key,page,op,body) {
   const {doc,task}=view
   if (!doc.metadata || doc.empty || body.documentId!==doc.id) throw stale()
   const {items,revision,pending}=record(doc)
@@ -121,32 +154,63 @@ export async function commentRequest(app,view,key,page,op,body) {
     throw new Failure('请回到这篇文档绑定的 Codex 会话操作。',409)
   }
   const binding=task.data.sessions.find(s=>s.id===parent)
+  const version=doc.synced, path=doc.path, folder=view.workspace.folder
   const stillBound=()=>binding && !view.connecting && view.doc===doc && app.views.get(task.id)===view &&
     app.addresses.owners.get(key)===task.id && app.addresses.threads.get(key)===parent &&
+    (!page.stillSelected || page.stillSelected()) &&
     task.data.sessions.includes(binding) && app.sessionState(view,page).status==='connected'
   const verify=()=>{
-    if (!stillBound() || record(doc).revision!==revision) throw stale()
+    if (!stillBound() || record(doc).revision!==revision || doc.synced!==version ||
+        doc.path!==path || view.workspace.folder!==folder) throw stale()
   }
   verify()
-  let client
+  let client, target=parent
   try {
+    if (op==='commentsend' && body.target==='main') {
+      if (body.sideId || body.createSide) throw stale()
+      if (body.waitForSidebar===true) await waitForSidebar(app,view,key,parent,verify)
+    }
     if (!(await app.bridge.activeThreadIds([parent])).has(parent)) {
       throw new Failure('暂时无法核对主聊。若是新会话，请先在主聊发一条消息，再回来发送。评论已保留。',409)
     }
     client=await app.bridge.commentClient()
-    const sides=op==='commenttargets' || body.target==='side' || pending && pending.target!==parent
+    let sides=op==='commenttargets' || body.target==='side' || pending && pending.target!==parent
       ? await sideChats(client,parent) : []
     verify()
-    if (op==='commenttargets') return {sides}
+    if (op==='commenttargets') return {sides:sides.map(({id,title})=>({
+      id,title:(title || '侧聊').slice(0,64)+' · '+id.slice(-4)
+    }))}
     if (pending) {
       if (pending.target!==parent && !sides.some(s=>s.id===pending.target)) throw unavailable()
       if (!await confirmed(client,pending)) return publicState({revision,items,pending})
       return commit(doc,revision,[])
     }
-    if (!(body.target==='main' && !body.sideId ||
-          body.target==='side' && sides.some(s=>s.id===body.sideId))) {
-      throw new Failure('请先在当前主聊打开侧聊并发送一条消息，再选择侧聊。',409)
-    }
+    if (body.target==='side') {
+      target=body.sideId
+      if (body.createSide===true) {
+        if (target || sides.length || !app.detectSession) throw stale()
+        // The desktop owns the active writer. Only its native New side chat
+        // command can fork a loaded parent. Never issue a second creation.
+        await showSideChat(app,view,binding,null,verify)
+        for (let attempt=0;attempt<6;attempt++) {
+          verify()
+          sides=await sideChats(client,parent)
+          if (sides.length) break
+          await delay(180)
+        }
+        if (sides.length!==1) throw unavailable()
+        target=sides[0].id
+      }
+      const side=sides.find(s=>s.id===target)
+      if (!side) throw unavailable()
+      const unique=rows=>rows.filter(s=>s.title.normalize()===side.title.normalize()).length===1
+      if (!unique(sides)) throw new Failure('有同名侧聊，请先在 Codex 中区分名称。评论已保留。',409)
+      if (body.createSide!==true) await showSideChat(app,view,binding,side,verify)
+      const latest=await sideChats(client,parent)
+      if (body.createSide===true && latest.length!==1 || !latest.some(s=>s.id===target && s.title===side.title) || !unique(latest) ||
+          !(await app.bridge.activeThreadIds([parent])).has(parent)) throw unavailable()
+      verify()
+    } else if (body.target!=='main') throw stale()
   } catch (error) {
     if (error instanceof Failure) throw error
     throw unavailable()
@@ -154,7 +218,6 @@ export async function commentRequest(app,view,key,page,op,body) {
 
   // Record intent before touching the queue. A racing page must not submit
   // the same batch. After a disconnect, only look up its receipt, never retry.
-  const target=body.target==='main' ? parent : body.sideId
   const clientId=randomUUID(), text=message(view,items,target!==parent)
   const held=commit(doc,revision,items,{target,parent,clientId})
   inFlight.add(clientId)

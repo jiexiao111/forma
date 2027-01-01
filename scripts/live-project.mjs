@@ -29,10 +29,40 @@ function indexedMembers(projectId) {
         AND member.value->>'projectId'=?`)]
 }
 
+// Empty side chats can be absent from lists. Check the actual attachment,
+// source and project, never a name or a newly discovered project member.
+async function testThread(client,projectId,roots,{id,source,parent,cwd}) {
+  const {thread}=await client.call('thread/read',{threadId:id,includeTurns:false})
+  if (thread.id!==id || thread.threadSource!==source || thread.projectId!==projectId ||
+      !roots.includes(thread.cwd) || cwd!==undefined && thread.cwd!==cwd ||
+      thread.ephemeral!==false || (thread.attachedToThreadId ?? undefined)!==parent ||
+      thread.parentThreadId || (source==='user' || thread.forkedFromId) && thread.forkedFromId!==parent) {
+    throw Error('会话归属已变化。')
+  }
+  return thread
+}
+
+export async function sideRegistration(client,projectId,roots,threads,parent,id) {
+  const main=threads.find(t=>t.id===parent && !t.parent && t.source.startsWith('forma-doc:'))
+  if (!main || threads.some(t=>t.id===id)) throw Error('请核对已登记的只读主聊及本次新建的侧聊。')
+  const {cwd}=await testThread(client,projectId,roots,main)
+  const entry={id,parent,cwd,source:'user'}
+  await testThread(client,projectId,roots,entry)
+  return entry
+}
+
 export async function removeProject(client,record,indexed=indexedMembers) {
   const {id:projectId,roots,threads,name,token}=record
   if (!token || !projectId || !name || !roots.length) throw Error('工程登记不完整。')
-  const known=new Map(threads.map(t=>[t.id,t.source]))
+  const known=new Map(threads.map(t=>[t.id,t]))
+  if (known.size!==threads.length || threads.some(t=>{
+    if (t.parent===undefined) return !t.source.startsWith('forma-doc:')
+    const main=known.get(t.parent)
+    return !main || main.parent!==undefined || !roots.includes(t.cwd) ||
+      t.source!=='user' && t.source!==main.source
+  })) {
+    throw Error('测试侧聊登记不完整。')
+  }
   async function inspect() {
     const {project}=await client.call('project/read',{projectId})
     if (project.id!==projectId || project.name!==name || project.metadata.formaTest!==token ||
@@ -64,7 +94,7 @@ export async function removeProject(client,record,indexed=indexedMembers) {
     for (const row of indexed(projectId)) {
       if (!known.has(row.id)) throw Error('工程另有会话，保留现场。')
       if (row.archived===undefined) continue // desktop membership only
-      if (row.source!==known.get(row.id) || !roots.includes(row.cwd) || ![0,1].includes(row.archived)) {
+      if (row.source!==known.get(row.id).source || !roots.includes(row.cwd) || ![0,1].includes(row.archived)) {
         throw Error('测试会话索引已变化。')
       }
       const target=row.archived ? archivedIds : active
@@ -75,15 +105,16 @@ export async function removeProject(client,record,indexed=indexedMembers) {
     }
     return active
   }
-  for (const threadId of await inspect()) {
-    // List entries can omit threadSource. Read only this known chat's metadata.
-    const {thread}=await client.call('thread/read',{threadId,includeTurns:false})
-    if (thread.id!==threadId || thread.threadSource!==known.get(threadId) || thread.projectId!==projectId ||
-        !roots.includes(thread.cwd) || thread.status?.type==='active') throw Error('会话归属已变化。')
+  const active=await inspect()
+  const order=threads.filter(t=>active.has(t.id)).sort((a,b)=>Number(!!b.parent)-Number(!!a.parent))
+  for (const entry of order) {
+    const threadId=entry.id
+    const thread=await testThread(client,projectId,roots,entry)
+    if (thread.status?.type==='active') throw Error('会话尚未结束。')
     const {data}=await client.call('thread/turns/list',{threadId,limit:1,sortDirection:'desc',itemsView:'notLoaded'})
     if (!Array.isArray(data) || data[0]?.status==='inProgress') throw Error('会话尚未结束。')
-    await client.call('thread/archive',{threadId})
   }
+  for (const {id:threadId} of order) await client.call('thread/archive',{threadId})
   if ((await inspect()).size) throw Error('未确认归档，保留测试工程。')
   await client.call('project/delete',{projectId})
 }

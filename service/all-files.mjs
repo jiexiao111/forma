@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { codexLink } from './addresses.mjs'
 import { currentFileSession } from './sidebar-session.mjs'
 import { Failure, sessionKind } from './library.mjs'
@@ -152,7 +153,27 @@ export function fileConnection(app,doc) {
   if (selected && selection.failed===view.session) return state
   const {status,busy,observing}=view.session
   const binding=view.task.data.sessions.find(s=>s.id===view.task.data.current)
+  // The title bar can suggest another chat. Comments always follow the
+  // selected file's actual binding, without exposing its URL or thread ID.
+  if (selected && selection.doc===doc && view.doc===doc && !view.connecting &&
+      status==='connected' && binding?.id===id && !view.task.data.detached) {
+    if (selection.comment?.binding!==binding || selection.comment.path!==doc.path) {
+      selection.comment={binding,path:doc.path,token:randomUUID(),sides:new Map()}
+    }
+    state.commentToken=selection.comment.token
+  }
   return {...state,status:view.connecting ? 'connecting' : status,busy,observing,kind:binding && sessionKind(binding)}
+}
+
+export function fileCommentTarget(app,local,key,token) {
+  const {doc}=local
+  if (!token || fileConnection(app,doc).commentToken!==token) throw stale()
+  const {owner,comment}=app.fileSelection
+  const view=app.views.get(owner), threadId=comment.binding.id
+  const stillSelected=()=>app.fileSelection?.comment===comment && app.fileSelection.owner===owner &&
+    app.access.get(key)===local && doc.path===comment.path && view.task.data.current===threadId &&
+    !view.task.data.detached
+  return {view,comment,threadId,stillSelected}
 }
 
 const date=new Intl.DateTimeFormat('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})
@@ -219,6 +240,11 @@ async function fileSession(app,{operation,docId,choice},target) {
     kind:choice==='new-ordinary' ? 'ordinary' : choice==='new' ? 'readonly' : undefined})
   if (v.doc.id!==docId || order!==app.openOrder || selection!==app.fileSelection || doc.path!==file) throw stale()
   if (!app.link(v)) throw new Failure(v.session.message || '暂时无法打开 Codex，请稍后再试。',503)
+  if (selection?.doc===current) {
+    selection.owner=task.id
+    delete selection.archived
+    delete selection.failed
+  }
   // The editor may have saved a sibling since this task last appeared in Codex.
   v.workspace.mirror()
   return {...app.present(v,false,order),fileTarget:selected}

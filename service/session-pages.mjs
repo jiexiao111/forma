@@ -1,6 +1,7 @@
 import { Failure } from './failure.mjs'
 import { savePageProject, markConnected, isTransientConnectionError, verifyHistory } from './session-binding.mjs'
 import { commentRequest } from './comments.mjs'
+import { commentProbe, commentReady } from './comment-sidebar.mjs'
 import { detectSidebar } from './sidebar-session.mjs'
 
 const obsolete=()=>new Failure('此页面对应的会话已解绑，请从 Forma 菜单重新打开文档。',410)
@@ -101,6 +102,8 @@ export async function readPage(app,view,key,visible,displayed) {
     if (state.id===view.showDocument.id && displayed!==state.id) state.showDocument=true
     else delete view.showDocument
   }
+  const probe=visible && page.pinned && commentProbe(view,key)
+  if (probe && state.session.status==='connected') state.commentProbe=probe
   return state
 }
 
@@ -130,6 +133,7 @@ function checkTarget(view,page,op,body) {
 export async function requestFromPage(app,view,key,op,body) {
   if (op.startsWith('comment')) {
     const page=view.local ? {} : pageBinding(app,view,key)
+    if (op==='commentready') return commentReady(view,key,page,body)
     return commentRequest(app,view,key,page,op,body)
   }
   if (view.local) return app.request(view,op,body)

@@ -10,6 +10,9 @@ export function createChatMarks(parent, api, jump) {
   const check = byId('commentCheck'), retry = byId('commentRetry'), message = byId('commentMessage')
   const restore = byId('commentRestore'), latest = byId('commentLatest'), merge = byId('commentMerge')
   const conflict = byId('commentConflict'), other = byId('commentOther'), source = byId('commentSource')
+  // WebKit can focus the nearest focusable ancestor on button press. Keep
+  // that focus inside the panel until click, without adding a Tab stop.
+  panel.tabIndex=-1
   const key = 'forma-chat-mark'
   let panelVersion=0, focusFrame
   let marks = [], active, docId, current, view, revision = 0, pending, busy = false
@@ -136,7 +139,7 @@ export function createChatMarks(parent, api, jump) {
       newer ? '对照新版编辑本页草稿后合并。保留两边新增和本页改过的建议。新版已移除的评论不会恢复，本页删除请合并后重做。' :
       !marks.length ? '在正文中选中文字，点击「添加评论」。' :
       !sides.hidden ? '选择接收本篇评论的侧聊' :
-      !current ? '在绑定的 Codex 会话中打开本文，即可发送。' : '侧聊只讨论。请把选定的方案转交主聊送审。'
+      !current ? '请先确认本文已关联并连接到 Codex 会话。' : '侧聊只讨论。请把选定的方案转交主聊送审。'
     const msg = failure || feedback || hint
     message.classList.toggle('warning',warning)
     if (message.textContent !== msg) message.textContent = msg
@@ -452,10 +455,6 @@ export function createChatMarks(parent, api, jump) {
         render()
         const result=await api.request('commenttargets',params,id)
         if (id!==docId || current!==currentId) return
-        if (!result.sides.length) {
-          feedback='请在当前主聊打开侧聊并发送一条消息，再重试。'
-          return
-        }
         if (result.sides.length>1) {
           feedback=''
           if (panel.hidden || version!==panelVersion) return
@@ -469,12 +468,17 @@ export function createChatMarks(parent, api, jump) {
           sides.hidden=false
           return
         }
-        sideId=result.sides[0].id
+        if (result.sides.length) sideId=result.sides[0].id
+        else params.createSide=true
       }
       const oldTarget=pending || (target==='side'?'侧聊':'主聊')
-      feedback=target==='check' ? '核对中…' : '正在发送…'
+      if (sideId) params.sideId=sideId
+      if (target!=='check' && api.waitForSidebar) params.waitForSidebar=true
+      feedback=target==='check' ? '核对中…' :
+        target==='side' ? '正在打开侧聊，就绪后自动发送…' :
+        params.waitForSidebar ? '正在连接绑定会话，侧栏就绪后自动发送…' : '正在发送…'
       render()
-      const result=await api.request(target==='check'?'commentstatus':'commentsend',{...params,target,sideId},id)
+      const result=await api.request(target==='check'?'commentstatus':'commentsend',{...params,target},id)
       if (id!==docId) return
       feedback=result.error || ''
       load(result)
