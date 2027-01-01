@@ -3,6 +3,7 @@ import {Failure} from './library.mjs'
 import {agentScope} from './agent-documents.mjs'
 import {containsDirectory} from './task-directories.mjs'
 import {FileArea} from './workspace.mjs'
+import {latestSuggestionIds} from './review.mjs'
 import {checkSpecGroups,reviewSpec} from './spec.mjs'
 import {publishIndex} from './index-review.mjs'
 
@@ -155,10 +156,10 @@ export function taskReview(view,body,op) {
       throw new Failure('文档或建议已改变，请刷新后重新选择。',409)
     }
     const chosen=items.filter(s=>ids.has(s.id))
-    if (decision==='latest' && chosen.some(s=>!s.latestId || !ids.has(s.latestId) ||
-        s.olderIds?.some(other=>!ids.has(other)))) throw new Failure('重叠范围已改变，请刷新。',409)
+    const latest=decision==='latest' ? latestSuggestionIds(chosen,ids) : []
+    if (!latest) throw new Failure('重叠范围已改变，请刷新。',409)
     const safe=chosen.filter(s=>decision!=='accept' || body.individual===true || !s.conflict)
-    plan.push({doc,version,name,ids:safe.map(s=>s.id),kept:chosen.filter(s=>s.olderIds).length})
+    plan.push({doc,version,name,ids:safe.map(s=>s.id),kept:latest.length})
   }
   if (!apply) {
     // Partial decisions, re-generated suggestions or changed base versions
@@ -175,7 +176,7 @@ export function taskReview(view,body,op) {
     if (!ids.length) continue
     try {
       doc.decide({version,decision,ids,confirmConflict:body.individual===true})
-      processed+=decision==='latest' ? ids.length-kept : ids.length
+      processed+=ids.length-kept
     } catch { failed.push(name) }
   }
   const warning=processed && decision==='accept' && publishIndex(w,scope)

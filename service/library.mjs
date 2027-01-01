@@ -2,7 +2,8 @@ import * as fs from 'node:fs'
 import { finishWrite } from './file-sync.mjs'
 import path from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
-import { revision, snapshot, instructions, decode, proposals, reviewItems, merge, ownEdits, continueEdit, queueEdits } from './review.mjs'
+import { revision, snapshot, instructions, decode, proposals, reviewItems, latestSuggestionIds,
+  merge, ownEdits, continueEdit, queueEdits } from './review.mjs'
 import { containsDirectory } from './task-directories.mjs'
 import {rememberOrigins} from './spec.mjs'
 import {indexProgress} from './index-review.mjs'
@@ -736,10 +737,9 @@ class Document {
     const chosen = suggestions.filter(c=>wanted.has(c.id))
     if (ids.length!==chosen.length) throw new Failure('建议已处理或不属于这份文档。',409)
     if (decision==='latest') {
-      for (const s of chosen) {
-        if (!s.latestId || !wanted.has(s.latestId) || s.olderIds?.some(id=>!wanted.has(id))) conflict()
-      }
-      for (const s of chosen) if (s.olderIds) wanted.delete(s.id)
+      const latest=latestSuggestionIds(chosen,wanted)
+      if (!latest) conflict()
+      for (const id of latest) wanted.delete(id)
     }
     if (decision==='accept') {
       let result

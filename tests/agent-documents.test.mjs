@@ -921,6 +921,25 @@ test('two competing drafts per document: detect early, keep latest without apply
   for (const f of files) assert.equal(readFileSync(f,'utf8'),'初稿')
 })
 
+test('keeping the latest requires a complete group before batch or single-document removal',async t=>{
+  const {app,review,decide,files}=await versions(t)
+  const [first,second]=await review()
+  for (const item of second.items) {
+    await assert.rejects(decide([first,{...second,items:[item]}],'latest'),{status:409})
+    assert.deepEqual(new Set(await review()),new Set([first,second]))
+  }
+  const file=await openInFiles(app,join(app.current.workspace.folder,second.name))
+  const keep=items=>app.pageRequest(file,file.key,'decide',{documentId:second.id,version:second.version,
+    decision:'latest',ids:items.map(s=>s.id)})
+  for (const item of second.items) await assert.rejects(keep([item]),{status:409})
+  const state=await keep(second.items)
+  assert.deepEqual(state.suggestions.map(s=>s.after),['新版'])
+  assert.equal(state.version,second.version)
+  const {documents}=await app.pageRequest(file,file.key,'taskreview',{documentId:second.id})
+  assert.deepEqual(documents.find(d=>d.id===first.id),first)
+  for (const path of files) assert.equal(readFileSync(path,'utf8'),'初稿')
+})
+
 test('single review accepts the chosen alternative only, batch reject clears remaining conflicts',async t=>{
   const {review,decide}=await versions(t)
   const [first,second]=await review()
