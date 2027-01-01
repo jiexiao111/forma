@@ -52,7 +52,7 @@ function binding(directory, project, projectTag=!!project) {
     runtimeWorkspaceRoots:[directory],config:{project_doc_max_bytes:0}}
 }
 
-function checkIdentity(thread, expected, id, history=false) {
+function checkIdentity(thread, expected, id, directoryMode='strict') {
   if (!id || !uuid.test(id) || thread?.id !== id ||
       thread.threadSource !== expected.threadSource || !mainThread(thread) || thread.forkedFromId) {
     throw new Error('无法确认这条会话属于当前任务。请核对任务和会话，或选择其他会话。')
@@ -67,12 +67,19 @@ function checkIdentity(thread, expected, id, history=false) {
   if (thread.cwd===expected.cwd || moving && thread.cwd===moving.from) return expected
   // Only an existing task-specific tag can identify a chat independently
   // of its working directory. Never follow another move during resume or polling.
-  if (!history || moving || expected.threadSource===source || !expected.projectId ||
+  if (moving || expected.threadSource===source || !expected.projectId ||
       thread.projectId!==expected.projectId || typeof thread.cwd!=='string' ||
       !isAbsolute(thread.cwd) || thread.cwd.includes('\0')) {
     throw new Error('会话的工作目录已变化，无法确认它仍属于当前任务。请在 Codex 中核对工程和目录。')
   }
-  return {...expected,cwd:thread.cwd}
+  if (directoryMode!=='recover') {
+    const error=new Error('会话的工作目录已变化，请重新核对。')
+    if (directoryMode==='poll') error.code='CWD_CHANGED'
+    throw error
+  }
+  // The new directory was reported under the actual target project.
+  // A previous native move no longer warrants accepting its old project ID.
+  return {...expected,cwd:thread.cwd,desktop:undefined}
 }
 
 function checkPolicy(result, expected) {
@@ -577,17 +584,21 @@ export class CodexBridge {
     this.#verified.delete(threadId)
     // Verify provenance before requesting resume. Never change an unrelated chat's policy.
     const before=await this.#thread(threadId)
-    const expected=checkIdentity(before,saved,threadId,history && !current)
+    // Reattachment supplies neither flag and must match the saved directory exactly.
+    const bound=current===true && !history || history===true && !current
+    const expected=checkIdentity(before,saved,threadId,bound ? 'recover' : 'strict')
+    const moved=expected.cwd!==saved.cwd
     if (desktop?.pending && current) {
       // Do not resume the old directory or compete with the desktop writer.
       this.#verified.set(threadId,{expected,turns:[],observing:true})
       return 'observing'
     }
     // Reuse the readers, never a previous permission decision. Only an
-    // existing, task-tagged history entry may skip a full resume.
-    const candidate=before.path && expected.threadSource!==source && expected.projectId && !desktop?.pending
+    // existing, task-tagged binding may skip a full resume.
+    const tagged=expected.threadSource!==source && expected.projectId && !desktop?.pending
+    const candidate=before.path && tagged
     let reuse=false
-    if (history && !current && candidate && before.projectId===expected.projectId) {
+    if ((history || moved) && tagged && before.projectId===expected.projectId) {
       const local=await checkDesktopReadOnly(this.#codexHome,before,expected)
       if (local===false) throw new Error('会话的只读设置或文档副本与当前任务不符。请在 Codex 中核对后重试。')
       if (local) {
@@ -615,7 +626,7 @@ export class CodexBridge {
             // Only a previously verified *current* binding can already be
             // running in the desktop. Never take its writer lock, change
             // settings, or use this path to switch to a historical chat.
-            if (!current) throw error
+            if (!current || moved) throw error
             await this.#metadata(expected, threadId)
             return 'observing'
           }
@@ -637,7 +648,7 @@ export class CodexBridge {
     this.#verified.set(threadId,verified)
     const result={}
     if (verified.desktopPath) result.desktopReadOnly=true
-    if (expected.cwd!==saved.cwd) result.project={id:expected.projectId,path:expected.cwd}
+    if (moved) result.project={id:expected.projectId,path:expected.cwd}
     if (result.desktopReadOnly || result.project) return result
     return mode === 'observing' ? mode : true
   }
@@ -681,7 +692,8 @@ export class CodexBridge {
   async read(threadId) {
     const session = this.#verified.get(threadId)
     if (!session) throw new Error('请先关联会话。')
-    const meta = await this.#metadata(session.expected, threadId)
+    const meta = await this.#thread(threadId)
+    checkIdentity(meta,session.expected,threadId,'poll')
     if (session.desktopPath && !await checkDesktopReadOnly(this.#codexHome,meta,session.expected,{verifiedPath:session.desktopPath})) {
       throw new Error('无法确认会话仍为只读，已暂停读取建议。请检查 Codex 权限后重新连接。')
     }

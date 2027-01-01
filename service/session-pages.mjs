@@ -1,5 +1,5 @@
 import { Failure } from './library.mjs'
-import { desktopNote, isTransientConnectionError, verifyHistory } from './session-binding.mjs'
+import { savePageProject, desktopNote, isTransientConnectionError, verifyHistory } from './session-binding.mjs'
 import { commentRequest } from './comments.mjs'
 import { detectSidebar } from './sidebar-session.mjs'
 
@@ -35,7 +35,7 @@ const delays=[1500,3000,6000]
 
 export function restoreFailure(status,previous,binding,error) {
   const count=retries.get(previous)?.count ?? 0
-  if (binding && isTransientConnectionError(error) && count<delays.length) {
+  if (binding && (error.code==='CWD_CHANGED' || isTransientConnectionError(error)) && count<delays.length) {
     retries.set(status,{binding,count:count+1,at:Date.now()+delays[count]})
     status.retrying=true
   }
@@ -62,6 +62,7 @@ async function checkPage(app,view,key,id) {
       }
     }
     verified=await verifyHistory(app.bridge,view.task,binding)
+    if (valid()) savePageProject(app.bridge,view,binding,verified.project)
   } catch (error) {
     if (valid()) {
       const status=error.code==='DELETED' ? {status:'deleted',busy:false,message:'原会话已删除。'}

@@ -2,7 +2,7 @@ import { WorkbenchAddresses, codexLink } from './addresses.mjs'
 import { pageBinding, pageConnection, readPage, requestFromPage, restoreFailure } from './session-pages.mjs'
 import { allFiles, fileConnection, localFileView, manageFile, restoreFileTask } from './all-files.mjs'
 import { Library, Failure, isOrdinary, sessionKind } from './library.mjs'
-import { activate, bindOptions, bindSession, desktopNote, unbindSession, verifyHistory } from './session-binding.mjs'
+import { savePageProject, activate, bindOptions, bindSession, desktopNote, unbindSession, verifyHistory } from './session-binding.mjs'
 import { projectInstructions } from './review.mjs'
 import {collectReadonly} from './readonly-delivery.mjs'
 import { checkDirectory } from './desktop-move.mjs'
@@ -183,6 +183,7 @@ export class Workbench {
           const mode=await this.bridge.verify({cwd:doc.cwd,threadId:id,current,project:binding?.project,
             projectTag:binding?.projectTag,desktop:binding?.desktop})
           if (mode===false) throw new Failure('无法核对会话的只读权限，请检查 Codex 设置。')
+          savePageProject(this.bridge,view,binding,mode?.project)
           observing=mode==='observing'
           if (mode?.desktopReadOnly) message=desktopNote
         } else {
@@ -228,8 +229,15 @@ export class Workbench {
           else v.connections.set(id,status)
         }).catch(e=>{
           if (v.watching.get(id)!==watch) return
-          if (doc.data.current===id) v.session=unavailable(e)
-          else v.connections.set(id,unavailable(e))
+          let status=unavailable(e)
+          if (e.code==='CWD_CHANGED') {
+            // Stop this reader. Only a visible page may reverify its own binding.
+            v.watching.delete(id)
+            this.bridge.forget?.(id)
+            status=restoreFailure(status,null,doc.data.sessions.find(s=>s.id===id),e)
+          }
+          if (doc.data.current===id) v.session=status
+          else v.connections.set(id,status)
           watch.next=Date.now()+10000
           if (e.code==='DELETED') v.watching.delete(id)
         }).finally(()=>{watch.reading=false})

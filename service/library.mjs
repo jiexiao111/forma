@@ -42,7 +42,7 @@ function withVerifiedCurrent(data,{session,project}) {
   if (!data.sessions.includes(session) || project && project.id!==session.project?.id) {
     throw new Failure('会话已变化，请重新选择。',409)
   }
-  return withCurrent(data,project ? {...session,project} : session)
+  return withCurrent(data,project ? {...session,project,desktop:undefined} : session)
 }
 
 export function atomicWrite(file, body, mode = 0o600, check) {
@@ -612,6 +612,17 @@ class Document {
     if (Buffer.byteLength(body)>MAX_BYTES) throw new Failure('文档超过了当前支持的 8 MB。',413)
     atomicWrite(this.path,body,source.mode,()=>{if(readFile(this.path).version!==version) conflict()})
     this.sync()
+  }
+  // Refreshing a page must not select the chat or reorder its siblings.
+  rememberProject(session,project) {
+    if (!project) return
+    if (!this.data.sessions.includes(session) || !session.project || session.project.id!==project.id) {
+      throw new Failure('会话已变化，请重新选择。',409)
+    }
+    const updated={...session,project,desktop:undefined}
+    const sessions=this.data.sessions.map(s=>s===session ? updated : s)
+    atomicWrite(this.metadata,JSON.stringify({...this.data,sessions}))
+    Object.assign(session,updated)
   }
   attach(threadId,project) {
     const previous=this.data

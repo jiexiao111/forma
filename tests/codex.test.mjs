@@ -596,6 +596,34 @@ test('selecting a tagged history chat follows a changed cwd only after recheckin
   assert.equal(calls().filter(r=>r.method==='thread/resume').length,1)
 })
 
+test('current binding rechecks a moved project before reading the original turns',async t=>{
+  const {config,client,calls,dir}=fixture(t)
+  const project={id:'work',path:join(dir,'old')}
+  const thread={projectId:project.id,cwd:join(dir,'new'),threadSource:'forma-doc:'+basename(dir)}
+  const options={cwd:dir,threadId:id,project,current:true,desktop:{previousProjectId:'prior'}}
+  for (const mismatch of [{threadSource:'forma-doc:other'},{projectId:'other'},
+    {cwd:'relative'},{environments:[{runtimeWorkspaceRoots:[thread.cwd]}]}]) {
+    config({thread:{...thread,...mismatch}})
+    await assert.rejects(client.verify(options),/任务|工程|工作目录|副本/)
+  }
+  assert(!calls().some(r=>r.method==='thread/resume'))
+  for (const change of [{sandbox:'workspaceWrite'},{roots:[thread.cwd]},{policy:'on-request'},
+    {onResume:{cwd:project.path}},{onResume:{projectId:'prior'}},{fail:'thread/resume',error:'active writer'}]) {
+    config({thread,...change})
+    await assert.rejects(client.verify(options))
+    await assert.rejects(client.read(id),/请先关联/)
+  }
+  config({thread,turns:[turn(1)]})
+  assert.deepEqual(await client.verify(options),{project:{id:project.id,path:thread.cwd}})
+  assert.deepEqual((await client.read(id)).turns.map(t=>t.id),['turn-1'])
+  config({thread:{...thread,projectId:'prior'}})
+  await assert.rejects(client.read(id),/工程/)
+  config({thread:{...thread,cwd:project.path}})
+  await assert.rejects(client.read(id),{code:'CWD_CHANGED'})
+  assert.equal(calls().filter(r=>r.method==='thread/turns/list').length,1)
+  assert(!calls().some(r=>/settings\/update|metadata\/update|thread\/start|^turn\/|inject_items/.test(r.method)))
+})
+
 test('a moved chat needs both the task tag and original project before any resume',async t=>{
   const {config,client,calls,dir}=fixture(t)
   const project={id:'work',path:join(dir,'old')}
@@ -732,13 +760,16 @@ test('verified history switches reuse readers and check the current account and 
   config({thread,active})
   assert.deepEqual(await client.verify(options),{desktopReadOnly:true,project:moved})
   assert.deepEqual(await client.verify({...options,project:moved}),{desktopReadOnly:true})
+  const current={...options,current:true,history:false}
+  assert.deepEqual(await client.verify(current),{desktopReadOnly:true,project:moved})
   const lookups=calls().filter(r=>r.method==='thread/list')
-  assert.equal(lookups.length,2)
+  assert.equal(lookups.length,3)
   for (const {p} of lookups) {
     assert.deepEqual(p.includedThreadIds,[id])
     assert(p.currentAccountOnly && p.useStateDbOnly && !p.archived && !p.includeAttachedThreads)
   }
   record({access:'write'})
+  await assert.rejects(client.verify(current),/只读/)
   await assert.rejects(client.verify(options),/只读/)
   record()
   meta([thread.cwd])

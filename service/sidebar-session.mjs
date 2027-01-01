@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { verifyHistory, desktopNote, isTransientConnectionError } from './session-binding.mjs'
+import { savePageProject, verifyHistory, desktopNote, isTransientConnectionError } from './session-binding.mjs'
 
 const nativeMisses=new Set(['background','window','panel','timeout','permission','ambiguous','unavailable','inactive'])
 
@@ -118,6 +118,7 @@ export async function detectSidebar(app,view,key,page,body) {
     if (last.threadId!==id) return missed('stale')
     const connection=task.data.current===id ? view.session : view.connections.get(id)
     if (connection?.status==='archived') return missed('unverified')
+    savePageProject(app.bridge,view,binding,verified.project)
     const message=verified.desktopReadOnly ? desktopNote : undefined
     const status={status:'connected',busy:!!connection?.busy,message}
     if (task.data.current===id) view.session=status

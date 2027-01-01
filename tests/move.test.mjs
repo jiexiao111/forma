@@ -316,3 +316,70 @@ test('renaming another task requires native confirmation and never renames the c
   assert.equal(v.workspace.folder,dir)
   assert.equal(app.current,v)
 })
+
+test('moved task pages recheck only their own project without losing history or changing recency',async t=>{
+  const {app,open,restart,moveFolder,decide,destination}=setup(t)
+  const v=await open(), copy=v.task.cwd, original=v.workspace.folder
+  const project={id:'work',path:original}, moved={id:'work',path:destination}
+  app.bridge.create=async()=>randomUUID()
+  for (let i=0;i<2;i++) await app.connect(v,'new',{kind:'readonly',project})
+  const order=v.task.data.sessions.map(s=>s.id)
+  const [current,other]=order, key=v.key, otherKey=v.keyFor(other), url=v.url
+  v.task.data.sessions[0].desktop={previousProjectId:'prior'}
+  v.task.data.sessions[0].seen.push('old-turn')
+  v.task.persist()
+  await decide(await moveFolder(v))
+  assert.equal(v.workspace.folder,join(destination,v.workspace.name))
+  assert.equal(v.task.cwd,copy)
+  const checks=[]
+  app.bridge.verify=async request=>{
+    checks.push(request)
+    return {project:moved,desktopReadOnly:true}
+  }
+  app.bridge.read=async()=>{throw Object.assign(Error(),{code:'CWD_CHANGED'})}
+  t.mock.timers.enable({apis:['Date'],now:Date.now()})
+  app.poll()
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(v.session.retrying,true)
+  assert.equal(v.watching.size,0)
+  t.mock.timers.tick(1500)
+  await app.pageState(v,key,false)
+  assert.equal(checks.length,0)
+  await app.pageState(v,key,true)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(v.session.status,'connected')
+  assert.equal(v.url,url)
+  assert.deepEqual(v.task.data.sessions[1].project,project)
+  assert.equal((await app.pageState(v,otherKey,true)).session.status,'connected')
+  assert.deepEqual(checks.map(c=>[c.threadId,c.project,c.cwd,c.current]),
+    [[current,project,copy,true],[other,project,copy,false]])
+  const next=await restart()
+  const restored=next.resolveView(key)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(restored.url,url)
+  assert.equal(restored.task.data.current,current)
+  assert.deepEqual(restored.task.data.sessions.map(s=>s.id),order)
+  assert.deepEqual(restored.task.data.sessions[0].seen,['old-turn'])
+  assert.equal(restored.task.data.sessions[0].desktop,undefined)
+  assert.deepEqual(restored.task.data.sessions[1].project,moved)
+  assert.deepEqual(checks.at(-1).project,moved)
+})
+
+test('a failed directory refresh keeps the saved binding and stops the reader',async t=>{
+  const {app,open,restart}=setup(t)
+  const v=await open(), project={id:'work',path:v.workspace.folder}
+  app.bridge.create=async()=>randomUUID()
+  await app.connect(v,'new',{kind:'readonly',project})
+  const id=v.task.data.current, key=v.key, next=await restart(), forgotten=[]
+  next.bridge.forget=id=>forgotten.push(id)
+  next.bridge.verify=async()=>({project:{...project,path:'/changed'}})
+  const task=next.library.sessionOwner(v.task.id), file=task.metadata, before=read(file)
+  task.metadata=join(file,'unwritable')
+  const restored=next.resolveView(key)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(restored.session.status,'offline')
+  assert.deepEqual(forgotten,[id])
+  assert.deepEqual(task.data.sessions[0].project,project)
+  assert.equal(read(file),before)
+  assert(!restored.watching.has(id))
+})
