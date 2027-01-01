@@ -12,9 +12,11 @@ export const validName = name => typeof name==='string' && !name.startsWith('.')
 // A task can outlive its last file. Keep the workbench and materials usable
 // without making another untitled file or exposing the deleted working copy.
 function emptyDocument(owner) {
-  const id=(owner.workspace.closed ? 'closed-' : 'empty-')+owner.id
+  const {closed,single}=owner.workspace
+  const id=(closed ? 'closed-' : single ? 'start-' : 'empty-')+owner.id
   return {empty:true,id,name:'选择文档',data:{pending:[]},synced:id,sources:new Map([[id,'']]),
-    state:()=>({empty:true,id,name:'选择文档',text:'',version:id,suggestions:[]})}
+    state:()=>({empty:true,id,name:'选择文档',text:'',version:id,suggestions:[],
+      canCreateDraft:single && !closed || undefined})}
 }
 
 // Once the file and index are committed, every open task must use its new
@@ -148,12 +150,18 @@ export class Workspace extends FileArea {
     this.bound=owner.workspace ? !owner.workspace.single :
       library.isDraftRoot(this.folder) || library.isDraftTask(this.folder)
     if (this.doc.empty && !owner.workspace.closed) this.checkedFolder(this.folder)
-    if (!this.doc.empty && path.dirname(this.doc.path)!==this.folder) this.documentDirectory(this.doc)
-    if (selected && (active ?? owner.id)!==selected.id) this.remember(selected,this.folder,!this.bound)
+    if (!this.doc.empty && path.dirname(this.doc.path)!==this.folder) {
+      // A named launch may only have the previous selection's metadata.
+      // Its old directory need not exist to look up a different document.
+      if (this.doc.synced || !this.bound || library.isDraftRoot(this.folder) ||
+          !containsDirectory(this.folder,path.dirname(this.doc.path))) this.documentDirectory(this.doc)
+    }
+    if (selected && (active===undefined ? owner.id : active)!==selected.id) this.remember(selected,this.folder,!this.bound)
     this.mirror()
   }
-  get name() { return this.owner.workspace?.closed ? '选择文件夹' : path.basename(this.folder) || this.folder }
-  mirror() { this.owner.publish(this.doc) }
+  get unbound() { return !this.bound && this.doc.empty && !this.owner.workspace.closed }
+  get name() { return !this.bound && this.doc.empty ? '选择文件夹' : path.basename(this.folder) || this.folder }
+  mirror() { if (this.doc.synced) this.owner.publish(this.doc) }
   // Browsing a descendant never changes the bound task, working copy or
   // current document. Keys are scoped to this view and the directory identity.
   get directory() {
@@ -213,7 +221,7 @@ export class Workspace extends FileArea {
   list(directoryKey,browse=true) {
     if (!this.bound) {
       if (directoryKey!==undefined) throw new Failure('请先选择任务文件夹。',403)
-      return {bound:false,documents:this.doc.empty ? [] :
+      return {bound:false,...(this.unbound ? {canCreateDraft:true} : {}),documents:this.doc.empty ? [] :
         [{name:this.doc.name,current:true,pending:this.doc.data.pending.length}]}
     }
     return this.listFolder(this.resolveDirectory(directoryKey),browse)
@@ -235,6 +243,14 @@ export class Workspace extends FileArea {
     return {bound:this.bound,...navigation,documents}
   }
   bind(folder) {
+    if (this.unbound && !this.names(folder).length) {
+      this.library.select(this.owner,{folder,activeId:null,members:[]})
+      this.folder=folder
+      this.bound=true
+      this.doc=emptyDocument(this.owner)
+      this.mirror()
+      return
+    }
     return this.#choose(staged=>this.folderDocument(folder,staged))
   }
   // Only after Codex confirms the move, publish the destination, membership
@@ -301,7 +317,7 @@ export class Workspace extends FileArea {
     return this.openDocument(path.dirname(file),path.basename(file),false,staged)
   }
   select(name,create=false,directoryKey) {
-    const folder=this.resolveDirectory(directoryKey)
+    const folder=create && this.unbound && directoryKey===undefined ? this.folder : this.resolveDirectory(directoryKey)
     if (create && typeof name==='string') {
       name=name.trim()
       if (!name) throw new Failure('请输入文档名称。')
@@ -309,6 +325,11 @@ export class Workspace extends FileArea {
       if (this.library.isDraftRoot(this.folder)) return this.#choose(staged=>this.startDraft(name,staged))
     }
     return this.#choose(staged=>this.openDocument(folder,name,create,staged),this.folder)
+  }
+  selectExisting(file) {
+    const folder=path.dirname(file)
+    if (!this.bound || !containsDirectory(this.folder,folder)) throw new Failure('文档不在当前任务中。',403)
+    return this.#choose(staged=>this.openDocument(folder,path.basename(file),false,staged),this.folder)
   }
   // The new file and working copy must both be ready before the index
   // announces a new selection. A failed choice can be retried by name.

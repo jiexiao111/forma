@@ -435,14 +435,27 @@ export class Library {
     if (text===undefined || revision(id,text)!==version) conflict()
     return {version,pendingEdits:ownEdits(record.pending,sources,text,threadId)}
   }
-  ordinaryDocument(threadId,create=false) {
-    const known=this.ordinaryOwner(threadId)
-    if (!known) {
-      if (create) return this.newDocument(threadId)
-      throw new Failure('请先在当前会话中打开 Forma 工作台。',404)
+  // A first open needs a stable sidebar address and a conversation owner,
+  // but grants no folder access and has no Markdown file or draft task.
+  startConversation(threadId) {
+    this.requireCurrentIndex()
+    const workspace={folder:this.localDraftsPath,single:true,activeId:null,members:[]}
+    const task={id:randomUUID(),ordinaryThreadId:threadId,threadIds:[threadId],workspace}
+    try {
+      const owner=this.record(task)
+      owner.attach(threadId)
+      this.select(owner,workspace,[task])
+      return owner
+    } catch (error) {
+      this.discardStaged([task])
+      throw error
     }
+  }
+  ordinaryDocument(threadId,{opening,named}) {
+    const known=this.ordinaryOwner(threadId)
+    if (!known) throw new Failure('请先在当前会话中打开 Forma 工作台。',404)
     // Missing drafts must not be silently replaced with a new blank document.
-    const doc=create ? this.sessionOwner(known.id) : this.opened.get(known.id) ?? this.sessionOwner(known.id)
+    const doc=opening ? this.sessionOwner(known.id,named) : this.opened.get(known.id) ?? this.sessionOwner(known.id)
     if (!doc.data.sessions.some(s=>s.id===threadId && s.kind==='ordinary')) {
       throw new Failure('无法核对当前任务的会话关联。')
     }
@@ -554,8 +567,11 @@ export class Library {
   }
   // Retain the original session directory and identity even if the first
   // document was removed after the user switched to another file.
-  sessionOwner(id) {
+  sessionOwner(id,named=false) {
     const info=this.index.find(item=>item.id===id)
+    // The caller may be replacing a missing selection. Resolve the task
+    // independently and check the requested file instead of reopening it.
+    if (named && info) return this.record(info)
     if (!info?.workspace || info.workspace.activeId===id) return this.open({docId:id,background:true})
     return this.record(info)
   }

@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameS
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Workbench } from '../service/workbench.mjs'
-import { bind } from './folder-actions.mjs'
+import { bind, openDraft } from './folder-actions.mjs'
 import { snapshot } from '../service/review.mjs'
 
 function setup(t) {
@@ -59,7 +59,7 @@ test('browsing is passive and a selection restores the nested document, chat and
   const nested=join(folder,'专题','第 2 章')
   mkdirSync(nested,{recursive:true})
   writeFileSync(join(nested,'A.md'),'子目录初稿')
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   await bind(app,folder)
   const root=app.state(app.current)
   const parent=(await documents(app)).directories[0]
@@ -106,7 +106,7 @@ test('browsing is passive and a selection restores the nested document, chat and
 
 test('an empty subdirectory accepts a new draft without splitting the inbox task',async t=>{
   const {app,ordinary,restart}=setup(t)
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   const folder=app.current.workspace.folder
   mkdirSync(join(folder,'访谈'))
   assert.deepEqual((await documents(app)).directories,[])
@@ -138,7 +138,7 @@ test('directories exclude material folders and links, reject paths and invalidat
   const foreign=join(root,'外部')
   mkdirSync(foreign)
   symlinkSync(foreign,join(folder,'目录链接'))
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   await bind(app,folder)
   const {directories}=await documents(app)
   assert.deepEqual(directories.map(d=>d.name),['第 2 章','第 11 章'])
@@ -163,7 +163,7 @@ test('directories exclude material folders and links, reject paths and invalidat
 test('the last intentional folder open wins for every file even after passive activity or restart',async t=>{
   const {app,folder,ordinary,created,restart}=setup(t)
   app.addresses.pin(12345)
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   await bind(app,folder)
   const first=app.current
   await choose(app,'B.md')
@@ -196,7 +196,7 @@ test('the last intentional folder open wins for every file even after passive ac
 
 test('menu opens prefer the latest unarchived binding in the selected folder only',async t=>{
   const {app,folder,ordinary,created,restart}=setup(t)
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   await bind(app,folder)
   await app.command({action:'newDraft'})
   addLegacyBinding(app,folder)
@@ -219,7 +219,7 @@ test('menu opens prefer the latest unarchived binding in the selected folder onl
 
 test('recent document links match the visible current chat, even when it is not the newest binding',async t=>{
   const {app,ordinary,restart,created}=setup(t)
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   await choose(app,'第二篇','create')
   app.bridge.ordinaryProject=async()=>undefined
   await app.request(app.current,'session',{action:'new'})
@@ -244,7 +244,7 @@ test('recent document links match the visible current chat, even when it is not 
 
 test('opening by document ID checks historical sessions before changing the binding',async t=>{
   const {app,folder,ordinary,created,restart}=setup(t)
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   await bind(app,folder)
   app.bridge.ordinaryProject=async()=>undefined
   await app.request(app.current,'session',{action:'new'})
@@ -266,7 +266,7 @@ test('opening by document ID checks historical sessions before changing the bind
 
 test('all archived folder bindings start one chat on the same task and reuse it after restart',async t=>{
   const {app,folder,ordinary,created,restart}=setup(t)
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   await bind(app,folder)
   await app.command({action:'newDraft'})
   addLegacyBinding(app,folder)
@@ -296,7 +296,7 @@ test('all archived folder bindings start one chat on the same task and reuse it 
 
 test('a late archive lookup cannot start a second chat after an overlapping open',async t=>{
   const {app,folder,ordinary,created}=setup(t)
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   await bind(app,folder)
   const pending=Promise.withResolvers()
   app.bridge.preferredThread=()=>pending.promise
@@ -312,7 +312,7 @@ test('a late archive lookup cannot start a second chat after an overlapping open
 
 test('if replacement creation fails, open offline and keep the original binding for retry',async t=>{
   const {app,folder,ordinary}=setup(t)
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   await bind(app,folder)
   app.bridge.preferredThread=async ()=>({allArchived:true})
   const create=app.bridge.create
@@ -329,7 +329,7 @@ test('if replacement creation fails, open offline and keep the original binding 
 
 test('the preference follows a folder rename and falls back to the next bound chat on reassignment',async t=>{
   const {app,folder,ordinary,created,root,restart}=setup(t)
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   await bind(app,folder)
   await app.command({action:'newDraft'})
   addLegacyBinding(app,folder)
@@ -352,7 +352,7 @@ test('the preference follows a folder rename and falls back to the next bound ch
 
 test('the draft menu shows the selected file of the most recently opened chat for a shared draft folder',async t=>{
   const {app,ordinary,restart}=setup(t)
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   const folder=app.current.workspace.folder
   const a=app.current.doc.path
   await app.command({action:'newDraft'})
@@ -371,7 +371,7 @@ test('the draft menu shows the selected file of the most recently opened chat fo
 
 test('failed attempts and a slower, earlier open cannot replace a later explicit choice',async t=>{
   const {app,folder,ordinary,restart}=setup(t)
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   await bind(app,folder)
   await app.command({action:'newDraft'})
   addLegacyBinding(app,folder)
@@ -396,7 +396,7 @@ test('failed attempts and a slower, earlier open cannot replace a later explicit
 
 test('a new chat on an existing task becomes the folder default, without losing either previous chat',async t=>{
   const {app,folder,ordinary,created,restart}=setup(t)
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   await bind(app,folder)
   const first=app.current
   await app.command({action:'newDraft'})
@@ -417,7 +417,7 @@ test('a new chat on an existing task becomes the folder default, without losing 
 
 test('an older delayed request cannot switch the active chat of the same task back',async t=>{
   const {app,folder,ordinary}=setup(t)
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   await bind(app,folder)
   app.bridge.ordinaryProject=async()=>undefined
   await app.request(app.current,'session',{action:'new'})
@@ -433,7 +433,7 @@ test('an older delayed request cannot switch the active chat of the same task ba
 
 test('one ordinary thread follows the selected file and retains a late edit for the first file after restart',async t=>{
   const {app,folder,ordinary,created,restart}=setup(t)
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   const view=app.current, anchor=view.doc.id
   await bind(app,folder)
   const a=await choose(app,'A.md')
@@ -471,7 +471,7 @@ test('one ordinary thread follows the selected file and retains a late edit for 
 
 for (const kind of ['ordinary','readonly']) test(kind+' late edits after restart load only the matched member and keep the working copy',async t=>{
   const {app,folder,ordinary,replies,restart}=setup(t)
-  if (kind==='ordinary') await open(app,ordinary)
+  if (kind==='ordinary') await openDraft(app,ordinary)
   else await app.command({action:'new'})
   await bind(app,folder)
   const id=app.current.task.data.current
@@ -509,7 +509,7 @@ for (const kind of ['ordinary','readonly']) test(kind+' late edits after restart
 
 test('a damaged sibling cannot block a late edit, and a changed target remains a conflict',async t=>{
   const {app,folder,ordinary,restart}=setup(t)
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   await bind(app,folder)
   await choose(app,'B.md')
   const damaged=app.current.doc.metadata
@@ -664,7 +664,7 @@ test('folder actions cannot escape the chosen directory, follow links or overwri
   const outside=join(root,'外部.md')
   writeFileSync(outside,'保留')
   symlinkSync(outside,join(folder,'链接.md'))
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   await bind(app,folder)
   const current=app.current.doc.id
   assert(!(await documents(app)).documents.some(d=>d.name==='链接.md'))
@@ -682,7 +682,7 @@ test('folder actions cannot escape the chosen directory, follow links or overwri
 
 test('a failed foreground creation restores the original selection and releases only its own empty file',async t=>{
   const {app,folder,ordinary,restart}=setup(t)
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   await bind(app,folder)
   const before=app.current.doc, copy=join(app.current.task.cwd,'current.md')
   const snapshot=()=>[app.library.indexPath,copy].map(file=>readFileSync(file,'utf8'))
@@ -710,7 +710,7 @@ test('a failed foreground creation restores the original selection and releases 
 test('a stale save for A cannot overwrite B even when both files contain identical text',async t=>{
   const {app,folder,ordinary}=setup(t)
   writeFileSync(join(folder,'B.md'),'第一篇')
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   await bind(app,folder)
   const a=await choose(app,'A.md')
   const b=await choose(app,'B.md')
@@ -726,7 +726,7 @@ test('a stale save for A cannot overwrite B even when both files contain identic
 
 test('menu opens other files in the bound task and never redirects the original draft to a different folder',async t=>{
   const {app,ordinary,created,folder,restart}=setup(t)
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   const draft=app.current.doc.id
   await bind(app,folder)
   const other=await app.command({action:'open',path:join(folder,'B.md')})
@@ -749,7 +749,7 @@ test('empty folder gets one document and reopens it without creating another dra
   const {app,ordinary,root,restart}=setup(t)
   const empty=join(root,'空目录')
   mkdirSync(empty)
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   await bind(app,empty)
   assert.equal((await documents(app)).documents.length,1)
   const created=await choose(app,'正文','create')
@@ -774,7 +774,7 @@ test('task menu hides branches without eligible Markdown while agent listing ret
   writeFileSync(join(dir,'.hidden.md'),'')
   symlinkSync(folder,join(dir,'循环'))
   symlinkSync(join(folder,'A.md'),join(dir,'链接.md'))
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   await bind(app,folder)
   assert.deepEqual((await documents(app)).directories,[])
   const listing=await app.fromThread({action:'documents',threadId:ordinary})
@@ -790,7 +790,7 @@ test('task menu hides branches without eligible Markdown while agent listing ret
 
 test('a menu open that finishes verification late cannot replace the next task',async t=>{
   const {app,ordinary}=setup(t)
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   const docId=app.current.doc.id
   const pending=Promise.withResolvers()
   app.bridge.checkOrdinary=()=>pending.promise
@@ -803,7 +803,7 @@ test('a menu open that finishes verification late cannot replace the next task',
 
 test('a document choice invalidates an earlier ordinary chat activation on the same task',async t=>{
   const {app,ordinary,folder,restart}=setup(t)
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   await bind(app,folder)
   app.bridge.ordinaryProject=async()=>undefined
   await app.request(app.current,'session',{action:'new'})

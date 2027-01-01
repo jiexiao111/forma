@@ -34,7 +34,7 @@ async function setup(t,{single=false}={}) {
     const path=join(root,'独立.md')
     writeFileSync(path,'单篇')
     app.library.open({path},threadId)
-  }
+  } else app.library.newDocument(threadId)
   await request('open')
   const cli=async (args,body)=>{
     if (!server) {

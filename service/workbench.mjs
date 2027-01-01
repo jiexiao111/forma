@@ -9,6 +9,7 @@ import { checkDirectory } from './desktop-move.mjs'
 import {regenerate} from './regenerate.mjs'
 import { reviewContext, taskReview, taskPendingCount, openReviewDocument } from './task-review.mjs'
 import { Workspace } from './workspace.mjs'
+import { missingDocument, openingDocument } from './open-document.mjs'
 import { containsDirectory } from './task-directories.mjs'
 import { agentMaterial, imageName, imageReferences, invalidateMaterials, readTaskMaterial, materialDirectory, materialScope } from './materials.mjs'
 import { agentScope, listAgentDocuments, readNamedDocuments, submitDocuments } from './agent-documents.mjs'
@@ -278,7 +279,7 @@ export class Workbench {
       ...(page?.needsSelection ? {needsSelection:true,canDetect:!!this.detectSession && !!this.bridge.sessionLabels,
         foregroundEpoch:this.foregroundEpoch} : {})}
   }
-  pageState(v,key,visible) { return readPage(this,v,key,visible) }
+  pageState(v,key,visible,displayed) { return readPage(this,v,key,visible,displayed) }
   async pageRequest(v,key,op,body) {
     try { return await requestFromPage(this,v,key,op,body) }
     catch (error) {
@@ -311,7 +312,7 @@ export class Workbench {
       taskPendingCount:v.workspace.bound ? taskPendingCount(v) : undefined,
       materialRevision:v.materialRevision,
       images:imageReferences(v,state.version),imageWindow:!!this.notify,
-      folderParent:v.task.workspace?.closed ? undefined : folderParent(v.workspace.folder,this.recentRoots,this.library),
+      folderParent:v.doc.empty && !v.workspace.bound ? undefined : folderParent(v.workspace.folder,this.recentRoots,this.library),
       canRenameFolder:canRenameFolder(v.workspace),
       session}
   }
@@ -385,7 +386,8 @@ export class Workbench {
         requestRelocation(this,v,op,body)
         break
       case 'choose':
-        this.notify?.({event:'chooseFolder',docId:v.task.id,path:v.task.workspace?.closed ? undefined : v.workspace.folder})
+        this.notify?.({event:'chooseFolder',docId:v.task.id,path:v.doc.empty && !v.workspace.bound ? undefined : v.workspace.folder,
+          ...(v.workspace.unbound ? {message:'选择空文件夹后，可以在工作台手动新建文档。'} : {})})
         return {ok:true}
       case 'reveal':
         if (body.scope!==undefined && body.scope!==materialScope(v)) throw new Failure('素材库已切换，请刷新列表。',409)
@@ -616,6 +618,7 @@ export class Workbench {
     }
     if (typeof threadId!=='string' || !threadId) throw new Failure('会话编号无效。')
     const opening=action==='open'
+    const targeted=opening && name!==undefined
     const order=opening ? ++this.openOrder : undefined
     const managedId=this.library.managedBinding(threadId)
     let doc
@@ -625,7 +628,7 @@ export class Workbench {
       // A managed chat can reopen its UI. It still uses the read-only
       // working copy and diff protocol, never the ordinary editing channel.
       if (!opening && action!=='status') throw new Failure('请在当前会话中使用文档工作副本提交修改建议。',403)
-      doc=opening ? this.library.sessionOwner(managedId) : this.library.opened.get(managedId)
+      doc=opening ? this.library.sessionOwner(managedId,targeted) : this.library.opened.get(managedId)
       if (!doc || doc.id!==managedId || !doc.data.sessions.some(s=>s.id===threadId && s.kind!=='ordinary')) {
         throw new Failure('无法核对会话关联，请从 Forma 菜单打开原文档。',409)
       }
@@ -633,25 +636,43 @@ export class Workbench {
       const owner=this.library.ordinaryOwner(threadId)
       try { await verifyOrdinary(this.bridge,threadId) }
       catch(e) { throw new Failure(unavailable(e).message,503) }
-      // Simultaneous first opens can share one draft. Other requests must
+      // Simultaneous first opens can share one sidebar. Other requests must
       // never inherit a binding granted while verification was in flight.
       if ((!opening || owner) && this.library.ordinaryOwner(threadId)!==owner) {
         throw new Failure(owner ? '会话已解绑，请重新打开工作台。' : '会话关联已变化，请重新读取任务。',409)
       }
-      if (opening && !this.library.ordinaryOwner(threadId)) await this.prepareDrafts()
-      doc=this.library.ordinaryDocument(threadId,opening)
+      if (opening && !this.library.ordinaryOwner(threadId)) {
+        if (name!==undefined) throw missingDocument(name)
+        doc=this.library.startConversation(threadId)
+      } else doc=this.library.ordinaryDocument(threadId,{opening,named:targeted})
     }
-    const v=this.view(doc)
+    // On a cold start even the previous document may no longer exist. Its
+    // record identifies the selection, but must not block a different one.
+    let previous
+    const binding=doc.workspace
+    if (targeted && binding?.activeId && !this.views.has(doc.id)) {
+      const active=this.library.index.find(item=>item.id===binding.activeId)
+      if (!active?.path || !binding.members.includes(active.id)) throw new Failure('请核对当前任务的文档关联。',409)
+      previous=this.library.record(active)
+    }
+    const v=this.view(doc,previous)
     if (v.connecting) throw new Failure('正在切换会话，请稍后重试。',409)
-    const info={document:v.doc.name,kind:managedId?'readonly':'ordinary'}
-    if (v.workspace.directory) info.directory=v.workspace.directory
+    const selection=()=>({document:v.doc.name,kind:managedId?'readonly':'ordinary',...(v.doc.empty ? {empty:true} : {}),
+      ...(v.workspace.directory ? {directory:v.workspace.directory} : {})})
     if (opening) {
       if (order!==this.openOrder) {
-        if (doc.data.current===threadId) return {...info,opening:false}
+        if (doc.data.current===threadId) return {...selection(),opening:false}
         throw new Failure('工作台已在另一个会话中打开。请重新选择要使用的会话。',409)
       }
-      if (!v.doc.empty) v.doc.sync()
-      v.workspace.mirror()
+      // Resolve a named request before activating a chat or focusing its tab.
+      // A miss must leave even an empty sidebar untouched.
+      const before=v.doc, folder=v.workspace.folder
+      const select=targeted || before.empty && v.workspace.bound
+        ? await openingDocument(v.workspace,name) : undefined
+      const changed=()=>order!==this.openOrder || v.doc!==before || v.workspace.folder!==folder || v.connecting ||
+        !doc.data.sessions.some(session=>session.id===threadId)
+      if (changed()) return {...selection(),opening:false}
+      if (!select && !before.empty) before.sync()
       if (managedId) {
         if (doc.data.current!==threadId) await this.connect(v,'restore',{chosen:threadId})
         else if (!v.watching.has(threadId) || v.session.status!=='connected') await this.connect(v)
@@ -660,17 +681,24 @@ export class Workbench {
         if (doc.data.current!==threadId) doc.attach(threadId)
         markConnected(v,{id:threadId,kind:'ordinary'})
       }
+      if (changed()) return {...selection(),opening:false}
+      if (select) select()
+      else v.workspace.mirror()
       const launch=this.present(v,false,order)
-      if (launch.cancelled) return {...info,opening:false}
+      if (launch.cancelled) return {...selection(),opening:false}
+      if (before!==v.doc) v.seenPages.delete(threadId)
+      if (targeted || select) v.showDocument={threadId,id:v.doc.id}
+      else if (v.showDocument?.threadId===threadId && v.showDocument.id!==v.doc.id) delete v.showDocument
       v.lastVisible=0
       this.notify?.({event:'openWorkbench',...launch})
-      return {...info,opening:true}
+      return {...selection(),opening:true}
     }
+    const info=selection()
     const visible=Date.now()-v.seenPages.get(threadId)<5000
     if (doc.data.current!==threadId && !(visible && v.connectionFor(threadId).status==='connected')) {
       throw new Failure('文档已切换会话，请在这里重新打开工作台。',409)
     }
-    if (action==='status') return {...info,visible,pending:v.doc.data.pending.length}
+    if (action==='status') return {...info,visible:visible && v.showDocument?.threadId!==threadId,pending:v.doc.data.pending.length}
     const scope=agentScope(v.workspace)
     if (action==='documents') {
       // Named CLI operations stay relative to the task root. A browser's

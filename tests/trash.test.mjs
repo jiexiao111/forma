@@ -6,6 +6,7 @@ import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {Workbench} from '../service/workbench.mjs'
 import {listMaterials} from '../service/materials.mjs'
+import {openDraft} from './folder-actions.mjs'
 
 async function setup(t) {
   const root=fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(),'forma-remove-')))
@@ -23,7 +24,7 @@ async function setup(t) {
     await app.fromThread({action:'open',threadId:id})
     return app.current
   }
-  const first=await open()
+  const first=await openDraft(app,threadId)
   const restart=async()=>{await app.close();app=start();return app}
   t.after(async()=>{await app.close();fs.rmSync(root,{recursive:true,force:true})})
   const ask=async(v,op,body={})=>{
@@ -39,7 +40,7 @@ async function setup(t) {
 
 test('removing a recent folder survives restart, preserving its files, drafts and binding until reopened',async t=>{
   const {app,first,open,folders,restart,threadId}=await setup(t)
-  const second=await open(randomUUID()), id=second.doc.id
+  const second=await openDraft(app), id=second.doc.id
   const entry=(await folders(second)).find(f=>!f.current)
   const remove=folderKey=>app.request(second,'removerecent',{folderKey,documentId:id})
   await assert.rejects(remove(first.workspace.folder),{status:409})
@@ -112,7 +113,7 @@ test('folder trash targets the exact recent choice, preserves other tasks and re
   const folder=v.workspace.folder, id=v.doc.id, thread=v.task.data.current
   fs.mkdirSync(join(folder,'assets'))
   fs.writeFileSync(join(folder,'assets','file.txt'),'共享')
-  const second=await open(randomUUID())
+  const second=await openDraft(app)
   const key=(await folders(second)).find(f=>!f.current).key
   await assert.rejects(ask(second,'trashfolder',{folderKey:folder}))
   const prompt=await ask(second,'trashfolder',{folderKey:key})
@@ -140,8 +141,8 @@ test('folder trash targets the exact recent choice, preserves other tasks and re
 })
 
 test('all tasks can trash a non-recent folder only after native confirmation for that exact row',async t=>{
-  const {app,first,open,folders,ask,decide,bin}=await setup(t)
-  const source=await open(randomUUID()), active=source.doc, thread=source.task.data.current
+  const {app,first,folders,ask,decide,bin}=await setup(t)
+  const source=await openDraft(app), active=source.doc, thread=source.task.data.current
   const folder=first.workspace.folder
   const entry=(await folders(source)).find(f=>!f.current)
   await app.request(source,'removerecent',{documentId:active.id,folderKey:entry.key})
@@ -234,8 +235,8 @@ test('a lost Trash acknowledgement never reconnects a replacement file to the ol
   assert.throws(()=>app.library.requireCurrentIndex(),/重启/)
   assert.throws(()=>app.state(first),/重启/)
   const next=await restart(), restored=await open()
-  assert(next.state(restored).empty)
-  const fresh=restored.workspace.select(original.name)
+  const fresh=restored.doc
+  assert.equal(next.state(restored).name,original.name)
   assert.notEqual(fresh.id,original.id)
   assert.equal(fresh.state().text,'外部新建')
   assert.deepEqual(fresh.state().suggestions,[])

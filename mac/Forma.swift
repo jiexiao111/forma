@@ -399,7 +399,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSM
                 alert("无法选择任务文件夹", "请重新打开工作台后再试。")
                 return
             }
-            chooseFolder(for: id, path: response.path)
+            chooseFolder(for: id, path: response.path, message: response.message)
             return
         }
         if response.event == "revealMaterials" {
@@ -671,11 +671,12 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSM
         request(.resolveRename, decision: FolderDecision(token: prompt.token, choice: choice))
     }
 
-    private func chooseFolder(for docId: String, path: String?) {
+    private func chooseFolder(for docId: String, path: String?, message: String?) {
         guard ready, !pending.values.contains(.bindFolder), !pending.values.contains(.resolveFolder) else { return }
         let picker = directoryPicker()
         picker.title = "选择任务文件夹"
-        picker.message = "已关联的文件夹会恢复最近使用的会话和上次打开的文档。首次打开没有 Markdown 文档的文件夹时，Forma 会新建一篇。"
+        picker.message = "已关联的文件夹会恢复最近使用的会话和上次打开的文档。" +
+            (message ?? "首次打开没有 Markdown 文档的文件夹时，Forma 会新建一篇。")
         picker.prompt = "打开"
         if let path, path.hasPrefix("/") {
             picker.directoryURL = URL(fileURLWithPath: path, isDirectory: true)

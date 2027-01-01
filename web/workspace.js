@@ -454,6 +454,7 @@ export function setupWorkspace({request, changeDocument, setPage, report}) {
       const data = await request('documents',key ? {directoryKey:key} : {})
       if (token!==id) return
       const {directory,directories=[],documents,bound,parentKey}=data
+      const canCreate=bound || data.canCreateDraft
       if (directory && !data.directoryKey) throw new Error('子目录已变化，请重新打开文档列表。')
       directoryTarget={id:current,scope,directoryKey:data.directoryKey ?? (activeDirectory ? 'root' : undefined)}
       form.hidden = true
@@ -468,17 +469,18 @@ export function setupWorkspace({request, changeDocument, setPage, report}) {
       const children=directories.map(directoryEntry)
       list.replaceChildren(...children,...documents.map(entry))
       list.scrollTop=0
-      create.hidden=!bound
-      message(!bound ? '点击顶栏的文件夹名选定任务文件夹后，即可切换和新建文档。' :
+      create.hidden=!canCreate
+      message(data.canCreateDraft ? '新文档将保存在草稿箱。' :
+        !bound ? '点击顶栏的文件夹名选定任务文件夹后，即可切换和新建文档。' :
         !list.childElementCount ? '此目录暂无文档。' : '')
       const selected=list.querySelector('[aria-current]')
       const previous=children.find(row=>row.title===returnTo)
       if (direction) {
-        const target=direction<0 && bound ? create : previous || selected || list.querySelector('button') || create
+        const target=direction<0 && canCreate ? create : previous || selected || list.querySelector('button') || create
         target.focus()
       }
       else selected?.scrollIntoView?.({block:'nearest'})
-      return bound
+      return canCreate
     } catch(e) { if (id===token) message(e.message,true) }
     finally { if (id===token) list.removeAttribute('aria-busy') }
   }

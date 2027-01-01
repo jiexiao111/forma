@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Workbench } from '../service/workbench.mjs'
-import { bind } from './folder-actions.mjs'
+import { bind, openDraft } from './folder-actions.mjs'
 import { serve } from '../service/http.mjs'
 import { listMaterials } from '../service/materials.mjs'
 
@@ -39,7 +39,7 @@ const rejected=promise=>assert.rejects(promise,error=>error.status>=400 && error
 
 test('draft folder and document can be renamed independently without losing review, save or session state',async t=>{
   const {app,ordinary,restart,created}=setup(t)
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   const start=await save(app,app.state(app.current),'初稿')
   const {version}=await app.fromThread({action:'read',threadId:ordinary})
   await app.fromThread({action:'suggest',threadId:ordinary,version,edits:[{before:'初稿',after:'修改稿'}]})
@@ -81,7 +81,7 @@ test('folder rename moves sibling files and shared assets and keeps both active 
   const link='[采访](assets/采访.txt)'
   writeFileSync(join(folder,'A.md'),'提纲\n'+link)
   writeFileSync(join(folder,'B.markdown'),'正文\n'+link)
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   await bind(app,folder)
   const first=app.current
   await app.command({action:'newDraft'})
@@ -113,7 +113,7 @@ test('folder rename moves sibling files and shared assets and keeps both active 
 
 test('invalid, occupied and stale rename requests leave existing files and folders untouched',async t=>{
   const {app,ordinary}=setup(t)
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   const old=await save(app,app.state(app.current),'原稿')
   const draft=app.current.doc.path, owner=app.current.workspace.folder
   const other=join(owner,'已有.md'), busy=join(app.library.draftsPath,'已有任务')
@@ -160,7 +160,7 @@ test('standalone rename leaves linked legacy materials accessible, even after re
 
 test('failure to persist the library restores the original file and folder',async t=>{
   const {app,root,ordinary}=setup(t)
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   const original=app.current.doc.path
   const previous=app.library.indexPath
   app.library.indexPath=join(root,'missing','library.json')
@@ -177,7 +177,7 @@ test('HTTP rename rejects old revisions and preserves the workspace URL',async t
   const {app,ordinary}=setup(t)
   const server=await serve(app)
   t.after(()=>{server.close();server.closeAllConnections()})
-  await open(app,ordinary)
+  await openDraft(app,ordinary)
   const original=app.state(app.current), url=app.current.url
   const post=(op,body)=>fetch(url+op,{method:'POST',headers:{origin:app.origin,'content-type':'application/json'},
     body:JSON.stringify({documentId:original.id,...body})})

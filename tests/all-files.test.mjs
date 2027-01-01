@@ -8,6 +8,7 @@ import {promises as fs} from 'node:fs'
 import {dirname, join} from 'node:path'
 import {Workbench} from '../service/workbench.mjs'
 import {serve} from '../service/http.mjs'
+import { openDraft } from './folder-actions.mjs'
 
 function setup(t) {
   const root=realpathSync(mkdtempSync(join(tmpdir(),'forma-catalog-')))
@@ -897,7 +898,7 @@ test('the file window restores the task on restart and switches only the documen
   const {restart,calls,events}=setup(t)
   const app=await restart()
   const threadId=randomUUID()
-  await app.fromThread({action:'open',threadId})
+  await openDraft(app,threadId)
   const original=app.current, first=original.doc
   const second=join(original.workspace.folder,'第二篇.md')
   writeFileSync(second,'# 正文')
@@ -952,12 +953,12 @@ test('the file window restores the task on restart and switches only the documen
 test('reloading the Files editor after a new selection cannot retake the menu or reorder tasks',async t=>{
   const {restart,calls}=setup(t)
   const app=await restart()
-  await app.fromThread({action:'open',threadId:randomUUID()})
+  await openDraft(app)
   const first=app.current
   const {url}=await manage(app,first.doc.path,'open')
   await app.fileSelection.pending
   const second=randomUUID()
-  await app.fromThread({action:'open',threadId:second})
+  await openDraft(app,second)
   const next=await restart()
   await next.fromThread({action:'open',threadId:second})
   const order=next.openOrder, target=next.current.doc.id
@@ -983,7 +984,7 @@ test('a passive Files reload leaves an archived chat in place and cannot cancel 
   const {url}=await manage(app,task.path,'open')
   await app.fileSelection.pending
   const second=randomUUID()
-  await app.fromThread({action:'open',threadId:second})
+  await openDraft(app,second)
   const next=await restart()
   const check=Promise.withResolvers()
   next.bridge.checkOrdinary=()=>check.promise

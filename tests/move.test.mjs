@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { Workbench } from '../service/workbench.mjs'
 import { Failure } from '../service/library.mjs'
 import { listMaterials } from '../service/materials.mjs'
+import { openDraft } from './folder-actions.mjs'
 
 function setup(t) {
   const root=fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(),'forma-move-')))
@@ -22,7 +23,8 @@ function setup(t) {
   }
   let app=start()
   t.after(async()=>{await app.close();fs.rmSync(root,{recursive:true,force:true})})
-  async function open(threadId=randomUUID()) {
+  async function open(threadId) {
+    if (!threadId) return openDraft(app)
     await app.fromThread({action:'open',threadId})
     return app.current
   }
@@ -111,7 +113,8 @@ test('moving a nested task retires only the outer selections and transfers previ
   assert(!app.library.index.some(d=>d.name==='C.md'))
   const next=await restart()
   const restored=await open(parent)
-  assert(next.state(restored).empty)
+  // The only remaining file in the outer task is selected on explicit reopen.
+  assert.equal(next.state(restored).id,original.id)
   assert.equal((await request(restored,'select',{name:original.name})).id,original.id)
   for (const thread of [child,second]) await verify(await open(thread))
 })

@@ -75,7 +75,7 @@ async function checkPage(app,view,key,id) {
   markConnected(view,binding,verified)
 }
 
-export async function readPage(app,view,key,visible) {
+export async function readPage(app,view,key,visible,displayed) {
   if (view.local) return app.state(view)
   const page=pageBinding(app,view,key), id=page.threadId
   if (visible) app.visible(view,id)
@@ -94,7 +94,14 @@ export async function readPage(app,view,key,visible) {
     }
     await check
   }
-  return app.state(view,pageBinding(app,view,key))
+  const state=app.state(view,pageBinding(app,view,key))
+  // The editor can retain unsaved input when the service has already
+  // switched. Only the visible page reporting the target confirms it.
+  if (visible && id && view.showDocument?.threadId===id) {
+    if (state.id===view.showDocument.id && displayed!==state.id) state.showDocument=true
+    else delete view.showDocument
+  }
+  return state
 }
 
 function checkTarget(view,page,op,body) {

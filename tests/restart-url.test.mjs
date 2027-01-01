@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Workbench } from '../service/workbench.mjs'
 import { serve } from '../service/http.mjs'
+import { openDraft } from './folder-actions.mjs'
 
 async function setup(t) {
   const home=realpathSync(mkdtempSync(join(tmpdir(),'forma-restart-')))
@@ -49,7 +50,7 @@ async function refresh(url) {
 
 test('refreshing the same two URLs after restart restores their own documents and chats without opening either again',async t=>{
   const {app,restart,ordinary,created}=await setup(t)
-  await app.fromThread({action:'open',threadId:ordinary})
+  await openDraft(app,ordinary)
   const first=app.current.url
   const sibling=await app.request(app.current,'create',{documentId:app.current.doc.id,name:'正文'})
   await app.request(app.current,'save',{documentId:sibling.id,version:sibling.version,text:'第一项任务'})
@@ -79,7 +80,7 @@ test('refreshing the same two URLs after restart restores their own documents an
 
 test('old sidebar and browser pages can recover without reordering recent files after restart',async t=>{
   const {app,ordinary,restart}=await setup(t)
-  await app.fromThread({action:'open',threadId:ordinary})
+  await openDraft(app,ordinary)
   const task=app.current
   const sibling=await app.request(task,'create',{documentId:task.doc.id,name:'另一篇'})
   const older=await app.command({action:'newDraft'})
@@ -116,7 +117,7 @@ test('concurrent profiles stay separate and reject foreign and unknown workbench
 
 test('refresh never falls back to the original task document or a new draft if the selected sibling disappeared',async t=>{
   const {app,restart,ordinary,created}=await setup(t)
-  await app.fromThread({action:'open',threadId:ordinary})
+  await openDraft(app,ordinary)
   const url=app.current.url, original=app.current.doc.path
   await app.request(app.current,'create',{documentId:app.current.doc.id,name:'已移走'})
   const selected=app.current.doc.path
@@ -146,7 +147,7 @@ test('refreshing an offline workbench does not create a chat when Codex becomes 
 
 test('a tab left open during restart can save without first reloading and cannot overwrite newer edits',async t=>{
   const {app,restart,ordinary}=await setup(t)
-  await app.fromThread({action:'open',threadId:ordinary})
+  await openDraft(app,ordinary)
   const v=app.current, url=v.url
   await app.request(v,'renamefolder',{previous:v.workspace.name,documentId:v.doc.id,name:'周报'})
   const before=await app.request(v,'renamedocument',{previous:v.doc.name,documentId:v.doc.id,name:'正文'})

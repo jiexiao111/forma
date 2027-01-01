@@ -113,7 +113,7 @@ export async function serve(app,preferredPort=0) {
         ? {...state,comments:pageComments(view.doc)} : state
       if (req.method==='GET'&&route==='state') {
         const visible=new URL(req.url,app.origin).searchParams.get('visible')==='1'
-        return send(res,200,{...withComments(await app.pageState(view,key,visible)),buildId})
+        return send(res,200,{...withComments(await app.pageState(view,key,visible,req.headers['x-forma-document'])),buildId})
       }
       if (req.method==='GET'&&route==='image') {
         const dest=req.headers['sec-fetch-dest']

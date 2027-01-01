@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { Workbench } from '../service/workbench.mjs'
+import { openDraft } from './folder-actions.mjs'
 
 function setup(t) {
   const root=realpathSync(mkdtempSync(join(tmpdir(),'forma-draft-folders-')))
@@ -72,13 +73,16 @@ test('an unavailable index leaves no new task, empty draft, or chat registration
   app.library.indexPath=index
   const next=await restart()
   await next.fromThread({action:'open',threadId:ordinary})
+  assert.equal(next.state(next.current).empty,true)
+  assert.deepEqual(readdirSync(drafts),[])
+  await next.request(next.current,'create',{documentId:next.current.doc.id,name:'未命名'})
   assert.equal(checkDraft(next,drafts).state.name,'未命名.md')
 })
 
 test('an ordinary chat restores its draft folder and selected sibling without duplicating the menu entry',async t=>{
   const {app,drafts,ordinary,created,events,restart}=setup(t)
   const open=client=>client.fromThread({action:'open',threadId:ordinary})
-  await open(app)
+  await openDraft(app,ordinary)
   const {folder,state}=checkDraft(app,drafts)
   const second=await app.request(app.current,'create',{documentId:state.id,name:'提纲'})
   assert.equal(app.current.doc.path,join(folder,'提纲.md'))

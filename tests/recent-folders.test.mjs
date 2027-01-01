@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Workbench } from '../service/workbench.mjs'
 import { serve } from '../service/http.mjs'
-import { bind, decideFolder } from './folder-actions.mjs'
+import { bind, decideFolder, openDraft } from './folder-actions.mjs'
 
 async function setup(t) {
   const root=realpathSync(mkdtempSync(join(tmpdir(),'forma-recent-')))
@@ -94,7 +94,7 @@ test('cancel leaves an empty destination untouched and the original chat and doc
 test('new chat opens only the destination, keeping the original ordinary chat, document and materials',async t=>{
   const {app,root,events,created,restart}=await setup(t)
   const original=randomUUID()
-  await app.fromThread({action:'open',threadId:original})
+  await openDraft(app,original)
   const source=app.current, old=source.workspace.folder
   await app.request(source,'create',{documentId:source.doc.id,name:'原稿'})
   const id=source.doc.id
@@ -285,7 +285,7 @@ test('a recent selection launches the preferred chat and its own last document, 
   const first=await draft(app)
   await bind(app,shared)
   const ordinary=randomUUID()
-  await app.fromThread({action:'open',threadId:ordinary})
+  await openDraft(app,ordinary)
   const target=app.current
   // Simulate the second binding left by an older version of the picker.
   target.workspace.bind(shared)

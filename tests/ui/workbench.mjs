@@ -3635,6 +3635,57 @@ test('工作台离线交互', async t => {
     assert.equal(q('.md-image img').getAttribute('src'),'./image?id=accepted')
     delete doc.images
   })
+  await t.test('从会话指定文档时离开素材页，普通轮询不切换页签',async()=>{
+    await click('#assetsTab')
+    await poll()
+    assert(!q('#materials').hidden)
+    Object.assign(doc,{showDocument:true,id:'named',name:'B.md',text:'指定打开 B'})
+    await poll()
+    delete doc.showDocument
+    assert(q('#materials').hidden && !q('#writingPane').hidden)
+    assert.equal(text(),'指定打开 B')
+    const displayed=()=>fetch.mock.calls.findLast(c=>c.arguments[0]==='./state?visible=1').arguments[1].headers['X-Forma-Document']
+    assert.equal(displayed(),undefined)
+    const dialog=q('#taskReview')
+    dialog.open=true
+    await poll()
+    assert.equal(displayed(),undefined)
+    assert(dialog.open)
+    dialog.open=false
+    await poll()
+    assert.equal(displayed(),'named')
+  })
+  await t.test('首次空页可以选择文件夹，取消命名不新建，确认只提交一次',async t=>{
+    Object.assign(doc,{empty:true,id:'start',folder:'选择文件夹',folderBound:false,canCreateDraft:true,
+      materialScope:'start',name:'选择文档',text:'',suggestions:[]})
+    const count=()=>requests.filter(r=>r.route==='./create').length
+    const before=count()
+    service.setPicker((route,body)=>{
+      if (route==='./documents') return Response.json({bound:false,canCreateDraft:true,documents:[]})
+      assert.equal(route,'./create')
+      assert.equal(body.documentId,'start')
+      assert.equal(body.name,'旅行')
+      Object.assign(doc,{id:'first',empty:false,folderBound:true,folder:'旅行',name:'旅行.md',materialScope:'first'})
+      delete doc.canCreateDraft
+      return Response.json(doc)
+    })
+    t.after(()=>service.setPicker())
+    await poll()
+    assert(!q('#noDocument').hidden && !q('#startDocument').hidden && !q('#startFolder').hidden)
+    assert(q('#assetsTab').disabled)
+    await click('#startDocument')
+    assert.equal(document.activeElement,q('#newFileName'))
+    await click('#cancelFile')
+    assert.equal(count(),before)
+    await click('#newFile')
+    q('#newFileName').value='旅行'
+    q('#newFileForm [type=submit]').click()
+    q('#newFileForm [type=submit]').click()
+    await wait(0)
+    assert.equal(count(),before+1)
+    assert.equal(q('#filename').textContent,'旅行.md')
+    assert(q('#noDocument').hidden && !q('#writingPane').hidden)
+  })
   await t.test('最后一篇移走后可以新建文档，整夹移走后可以重新选择任务',async()=>{
     Object.assign(doc,{empty:true,id:'empty',name:'选择文档',text:'',suggestions:[]})
     await poll()
