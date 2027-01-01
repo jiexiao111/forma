@@ -133,6 +133,10 @@ test('反查不同场景的旧入口，其他窗口、注释、示例和计划�
   appendFileSync(join(root,batch),'\n切换到「按决策复核」。点「需要调整」。\n')
   appendFileSync(join(root,batch),'\n点击「拒绝所选」。\n说「示例要求」。\n## 后续计划\n点「未来按钮」。\n')
   change('web/index.html','id="reconnect"','id="removedReconnect"')
+  change('web/index.html','id="newThread"','id="removedNewThread"')
+  change('mac/FilesWindow.swift','menu.addItem(withTitle: "新建会话"','menu.addItem(withTitle: "新对话"')
+  for (const page of ['管理任务与文件/浏览所有文件','管理会话/更新与恢复'])
+    appendFileSync(join(root,'docs/guide/'+page+'.md'),'\n点「新建会话」。\n')
   change('web/index.html','id="overwrite"','id="removedOverwrite"')
   change('web/materials.js','class="mat-add"','class="retired"')
   change('web/taskreview.js',"'全部折叠'","'收起所有'")
@@ -154,6 +158,7 @@ test('反查不同场景的旧入口，其他窗口、注释、示例和计划�
     [batch,'按决策复核'],[batch,'批量拒绝'],[batch,'需要调整'],['design/审阅改稿/批量审阅','批量拒绝'],['design-spec/审阅改稿/批量审阅','全部折叠'],
     ['product/AI 协作/协作改稿/批量审阅','全部折叠'],['更新与恢复','重新连接'],
     ['切换模式与快捷键','用我的内容覆盖'],['引用素材','添加素材'],['绑定已有会话','确认改绑'],
+    ['浏览所有文件','新建会话'],['更新与恢复','新建会话'],
     ['浏览所有文件','适应窗口'],['整理与删除','拷贝文件路径'],['开始写作/README','打开文档…'],
     ['整理与删除','移动到'],['编辑表格','左对齐'],
   ]) assert(reverse.some(e=>e.includes(file) && e.includes('「'+name)),file+' '+name+'\n'+errors.join('\n'))

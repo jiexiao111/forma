@@ -96,7 +96,8 @@ async function request(route, data, signal) {
   let res
   const body = data ? JSON.stringify({...data, documentId:saved?.id}) : undefined
   // Leave time for a one-time native project choice before Codex connects.
-  const mayPrompt=['switchfolder','sessionarchive','reconnect'].includes(route)
+  const mayPrompt=['switchfolder','sessionarchive','reconnect'].includes(route) ||
+    route==='session' && data?.action==='new' && saved.session.needsSelection
   const timeout=AbortSignal.timeout(mayPrompt ? 155000 : route==='regenerate' ? 145000 : data && route!=='sessiondetect' ? 35000 : 10000)
   try {
     res = await fetch('./' + route, {
@@ -532,7 +533,7 @@ function detectionHint(reason) {
     case 'unavailable': return '暂时无法连接 Codex，稍后会自动重试。也可以手动选择会话。'
     case 'ambiguous': return '无法唯一确定当前会话，请核对名称和工程后手动选择。'
     case 'unverified': return '未能核实会话归属或权限，请在 Codex 中检查后手动选择。'
-    default: return '此页面由多个会话共用。请选择要打开的会话，查看它的权限。'
+    default: return '此页面由多个会话共用。请选择历史会话或新建会话。'
   }
 }
 
@@ -610,10 +611,12 @@ function renderSession(labelsChanged = false) {
   else open.removeAttribute('href')
   const selectionOnly = !!s.needsSelection || pageExpired
   byId('reconnect').hidden = selectionOnly || online || status === 'deleted' || !!s.detached
-  byId('newThread').hidden = byId('bindThread').hidden = selectionOnly
+  byId('bindThread').hidden = selectionOnly
+  byId('newThread').hidden = pageExpired
   const disabled = !!sessionPending || offline || status === 'connecting' || !!external
   binding.update(selectionOnly || disabled || deciding || switching,sessionPending)
-  byId('newThread').disabled = byId('reconnect').disabled = selectionOnly || disabled || deciding || switching
+  byId('newThread').disabled = pageExpired || disabled || deciding || switching
+  byId('reconnect').disabled = selectionOnly || byId('newThread').disabled
   if (creatingThread && (creatingThread.documentId !== saved.id || creatingThread.scope !== saved.materialScope ||
       creatingThread.currentId !== s.currentId)) {
     closeNewThreadPicker()
@@ -819,7 +822,7 @@ function canDetectSession() {
   return s?.needsSelection && s.canDetect && !s.pageId && !s.currentId &&
     sidebar && !['browser','files'].includes(new URLSearchParams(location.search).get('surface')) &&
     !document.hidden && !pageExpired && !offline && !external && !refreshingApp &&
-    !writing && !switching && !deciding && !sessionPending
+    !writing && !switching && !deciding && !sessionPending && !creatingThread
 }
 
 function cancelDetection() {
@@ -1025,6 +1028,9 @@ async function session(action,choice) {
       action === 'reconnect' ? await request('reconnect', {}) :
       await request('session', {action,...choice})
     if (fresh.cancelled) return
+    // The picker and sessionPending pause detection. Keep the previous retry
+    // policy on cancellation or failure, including a denied verification.
+    if (action==='new' && saved.session.needsSelection && fresh.openUrl) nextDetection=Infinity
     updatePageSession(fresh.session)
     error()
     if (!fresh.openUrl && !fresh.browserUrl && fresh.session.status !== 'connected') {
@@ -1287,6 +1293,7 @@ byId('openThread').onclick = () => {
 }
 byId('reconnect').onclick = () => session('reconnect')
 byId('newThread').onclick = () => {
+  if (saved.session.needsSelection) cancelDetection()
   creatingThread = {documentId:saved.id,scope:saved.materialScope,currentId:saved.session.currentId}
   panel.classList.add('creating')
   byId('newThread').setAttribute('aria-expanded','true')

@@ -177,7 +177,7 @@ export function fileCommentTarget(app,local,key,token) {
 }
 
 const date=new Intl.DateTimeFormat('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})
-async function fileSession(app,{operation,docId,choice},target) {
+async function fileSession(app,{operation,docId,choice,hasFileSessions=false},target) {
   const {library}=app, doc=library.opened.get(docId)
   const file=target()
   if (!doc || doc.path!==file) throw stale()
@@ -190,10 +190,12 @@ async function fileSession(app,{operation,docId,choice},target) {
   const preview=operation==='preview'
   const lookup=operation==='sessions' || preview
   const automatic=preview || (operation==='launch' && choice==='recent')
-  const create=choice==='new' || choice==='new-ordinary'
-  if (!lookup) {
-    if (create !== (owners.size===0)) throw stale()
-    if (!create && choice!=='recent' && !owners.has(choice)) throw stale()
+  const kind=choice==='new-ordinary' ? 'ordinary' : choice==='new' ? 'readonly' : undefined
+  if (kind && !lookup) {
+    // A first-chat menu must not silently become an add-chat menu (or vice versa).
+    if (hasFileSessions!==(owners.size>0) || app.fileSelection && app.fileSelection.doc!==doc) throw stale()
+  } else if (!lookup && (!owners.size || !automatic && !owners.has(choice))) {
+    throw stale()
   }
   const selection=app.fileSelection, order=lookup ? app.openOrder : ++app.openOrder
   const sessions=[...owners].map(([id,owner])=>{
@@ -202,7 +204,7 @@ async function fileSession(app,{operation,docId,choice},target) {
     return entry
   })
   const labels=new Map()
-  if (sessions.length) {
+  if (sessions.length && !kind) {
     try {
       for (const item of await app.bridge.sessionLabels(sessions)) labels.set(item.id,item)
     } catch { /* Local timestamps still identify chats while Codex is offline. */ }
@@ -236,8 +238,8 @@ async function fileSession(app,{operation,docId,choice},target) {
   const fileLaunch={docId,validate() {
     if (order!==app.openOrder || selection!==app.fileSelection || doc.path!==target()) throw stale()
   }}
-  const v=await app.openSelection(current,task,{id:selected?.id,allArchived:!!choices.length && !selected,fileLaunch,
-    kind:choice==='new-ordinary' ? 'ordinary' : choice==='new' ? 'readonly' : undefined})
+  const v=await app.openSelection(current,task,{id:selected?.id,allArchived:automatic && !selected,
+    startNew:!!kind && hasFileSessions,fileLaunch,kind})
   if (v.doc.id!==docId || order!==app.openOrder || selection!==app.fileSelection || doc.path!==file) throw stale()
   if (!app.link(v)) throw new Failure(v.session.message || '暂时无法打开 Codex，请稍后再试。',503)
   if (selection?.doc===current) {

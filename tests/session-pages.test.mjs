@@ -347,6 +347,33 @@ test('a legacy task URL cannot assume or mutate the most recent chat and can exp
   assert.equal((await read(legacy)).session.currentId,null)
 })
 
+test('a shared URL can start a separate chat on the saved document without assuming a source chat',async t=>{
+  const {pages,legacy,post,bridge,recent}=await setup(t)
+  const original=pages.at(-1), before=recent()
+  const {version}=await read(legacy)
+  await post(legacy,'save',{version,text:'周六上午在湖边集合。'})
+  for (const fields of [{},{kind:'readonly',currentId:original.id},{kind:'ordinary',threadId:original.id},
+    {kind:'ordinary',currentId:undefined},{kind:'readonly',documentId:randomUUID()}]) {
+    await post(legacy,'session',{action:'new',...fields},409)
+  }
+  assert.deepEqual(recent(),before)
+  bridge.ordinaryProject=async()=>assert.fail('must not inherit the most recent conversation’s project')
+  for (const kind of ['readonly','ordinary']) {
+    const count=pages.length
+    const result=await post(legacy,'session',{action:'new',kind})
+    assert.equal(pages.length,count+1)
+    const fresh=pages.at(-1)
+    assert.equal(fresh.kind,kind)
+    fresh.url=browserUrl(result.openUrl,fresh.id)
+    assert.equal(result.session.currentId,null)
+    assert.equal(result.session.needsSelection,true)
+    assert.equal((await state(fresh,pages.slice(0,-1))).text,'周六上午在湖边集合。')
+    assert.equal((await post(legacy,'session',{action:'restore',threadId:original.id})).browserUrl,original.url)
+    assert.equal(pages.length,count+1)
+    assert.equal(recent().current,original.id)
+  }
+})
+
 const marker=()=>randomUUID().replaceAll('-','')
 
 function matched(result,page) {

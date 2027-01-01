@@ -90,6 +90,7 @@ struct FileRequest: Encodable, Equatable {
     let name: String?
     var docId: String?
     var choice: String?
+    var hasFileSessions: Bool?
     var previewID: UUID?
 }
 

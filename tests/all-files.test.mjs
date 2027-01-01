@@ -6,6 +6,7 @@ import {existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync
 import {tmpdir} from 'node:os'
 import {promises as fs} from 'node:fs'
 import {dirname, join} from 'node:path'
+import {setImmediate} from 'node:timers/promises'
 import {Workbench} from '../service/workbench.mjs'
 import {serve} from '../service/http.mjs'
 import { openDraft } from './folder-actions.mjs'
@@ -42,8 +43,8 @@ function setup(t) {
 
 const list=async app=>(await app.command({action:'allFiles'})).folders
 const manage=(app,path,operation,folder=false,name)=>app.command({action:'manageFile',file:{path,operation,folder,name}})
-const session=(app,doc,choice)=>app.command({action:'manageFile',file:{
-  path:doc.path,docId:doc.id,folder:false,operation:choice ? 'launch' : 'sessions',choice
+const session=(app,doc,choice,options)=>app.command({action:'manageFile',file:{
+  path:doc.path,docId:doc.id,folder:false,operation:choice ? 'launch' : 'sessions',choice,...options
 }})
 const preview=(app,doc)=>app.command({action:'manageFile',file:{
   path:doc.path,docId:doc.id,folder:false,operation:'preview'
@@ -321,6 +322,56 @@ test('Files uses the matching default to break a tie between primary roots witho
 })
 
 for (const [choice,kind] of [['new','readonly'],['new-ordinary','ordinary']]) {
+  test('Files starts a fresh '+kind+' chat on the selected sibling and can resume the original draft',async t=>{
+    const {app,calls}=setup(t)
+    app.origin='http://127.0.0.1:12345'
+    const original=randomUUID()
+    await openDraft(app,original)
+    const {task,workspace}=app.current, path=join(workspace.folder,'第二篇.md')
+    const text='开头\n结尾'
+    writeFileSync(path,text)
+    const {docId,hasFileSessions}=await manage(app,path,'open')
+    assert.equal(hasFileSessions,true)
+    const doc={path,id:docId}
+    const first=await session(app,doc,original,{hasFileSessions})
+    const read=threadId=>app.fromThread({action:'read',threadId})
+    const {version}=await read(original)
+    await app.fromThread({action:'suggest',threadId:original,version,edits:[{before:'开头',after:'原会话的开头'}]})
+    const [prior]=(await read(original)).pendingEdits
+
+    const opened=await session(app,doc,choice,{hasFileSessions})
+    const id=new URL(opened.url).pathname.slice(1)
+    assert.notEqual(id,original)
+    assert.notEqual(opened.browserUrl,first.browserUrl)
+    assert.equal(opened.docId,docId)
+    assert.equal(app.current.task,task)
+    assert.equal(app.current.doc.path,path)
+    assert.equal(app.state(app.current).session.kind,kind)
+    assert.deepEqual((await session(app,doc)).fileSessions.map(s=>s.id),[id,original])
+    if (kind==='ordinary') {
+      const next=await read(id)
+      assert.equal(next.text,text)
+      assert.deepEqual(next.pendingEdits,[])
+      await app.fromThread({action:'suggest',threadId:id,version:next.version,edits:[{before:'结尾',after:'新结尾'}]})
+    } else {
+      assert.equal(readFileSync(join(task.cwd,'current.md'),'utf8'),'VERSION '+version+'\n'+text)
+      const reply={id:'reply',text:'```diff\n@@ '+version+' @@\n-结尾\n+新结尾\n```'}
+      app.bridge.read=async threadId=>({turns:threadId===id ? [reply] : []})
+      app.poll()
+      await setImmediate()
+    }
+    assert.deepEqual(app.current.doc.pendingEdits(id).map(e=>e.after),['新结尾'])
+
+    assert.equal((await session(app,doc,original,{hasFileSessions})).url,first.url)
+    assert.equal(task.data.current,original)
+    assert.deepEqual((await read(original)).pendingEdits,[prior])
+    await app.fromThread({action:'suggest',threadId:original,version,
+      edits:[{pendingId:prior.id,before:prior.after,after:'接着原会话改的开头'}]})
+    assert.equal((await read(original)).pendingEdits[0].after,'接着原会话改的开头')
+    assert.equal(calls.filter(c=>c==='create').length,1)
+    assert.equal(readFileSync(path,'utf8'),text)
+  })
+
   test('Files keeps comments through picker cancellation and only sends after an explicit request in '+kind,async t=>{
     const {app,doc,projects,created}=await sharedProjectFile(t)
     const [extra,primary]=projects, other={...primary,id:randomUUID()}
@@ -368,6 +419,25 @@ for (const [choice,kind] of [['new','readonly'],['new-ordinary','ordinary']]) {
     assert.equal(readFileSync(doc.path,'utf8'),'原稿')
   })
 }
+
+test('Files keeps the existing chat when a new one is cancelled or fails and rejects a stale create menu',async t=>{
+  const {app,doc,projects,created}=await sharedProjectFile(t)
+  const create=()=>session(app,doc,'new-ordinary',{hasFileSessions:true})
+  await assert.rejects(create(),/已变化/)
+  const first=await session(app,doc,'new',{hasFileSessions:false})
+  const id=app.current.task.data.current
+  projects.push({...projects[1],id:randomUUID()})
+  app.chooseProject=async()=>undefined
+  assert.deepEqual(await create(),{cancelled:true})
+  assert.equal(created.length,1)
+  app.chooseProject=async()=>projects[1].id
+  app.bridge.create=async()=>{throw Error('创建失败')}
+  await assert.rejects(create(),/创建失败/)
+  assert.equal(app.current.task.data.current,id)
+  assert.equal(app.current.session.status,'connected')
+  assert.deepEqual((await session(app,doc)).fileSessions.map(s=>s.id),[id])
+  assert.equal((await session(app,doc,id)).url,first.url)
+})
 
 test('Files refuses a project removed while the picker is open without silently choosing the remaining project',async t=>{
   const {app,doc,projects,created}=await sharedProjectFile(t)
