@@ -33,10 +33,10 @@ node scripts/deliver.mjs run spec-receipts
 
 - `pending` 退出码 2，仍有待审或已取消等待。
 - `needs-ai` 退出码 1，交给 AI 查看阶段、原因和已完成步骤。要求调整、旧版缺回执、文件或基线变化、检查有待判断项及网络异常均停止。脚本不会自行上传诊断或启动模型。
-- `awaiting-approval` 返回提交、分支和链接。等用户明确批准当前 PR 后再合并。重跑只复用已核对的提交和同一 PR。GitHub 明确拒绝创建时可在恢复权限后重跑。结果不明时只查远端，不重复请求创建。
+- `awaiting-approval` 返回提交、分支和链接。用户批准当前版本并实际合入后才[同步本地 main](合并后同步.md)。交付时加 `--watch-merge` 可接续等待。重跑复用已核对的提交和 PR。GitHub 明确拒绝创建时可在恢复权限后重跑。结果不明时只查远端，不重复请求创建。
 
 若已调整需求，停止旧等待。尚未提交的改稿重新送审后用新功能名登记，若已提交或已有 PR，交给 AI 沿用原分支和 PR。不要手改登记记录。
 
-`tests/deliver.test.mjs` 用临时 Forma 数据和本地 Git 远端验证隔离、等待重读、失败中止和重跑。嵌套回归用替身。`tests/delivery-github.test.mjs` 模拟 GitHub 响应，未向真实仓库发布。
+`tests/deliver.test.mjs` 用临时 Forma 数据和本地 Git 远端验证隔离、等待重读、失败中止和重跑。嵌套回归用替身。`tests/delivery-github.test.mjs` 模拟 GitHub 响应。实际交付 PR #12 时，脚本创建了 PR，未自动合并。
 
 [审阅边界](../../architecture/Codex%20协作/改稿与审阅.md) · [返回开发与测试](README.md)

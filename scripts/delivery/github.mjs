@@ -74,14 +74,31 @@ export function github(repo,{cwd,fetchImpl=globalThis.fetch,env=process.env}={})
     throw Error('GitHub PR 请求未成功。')
   }
 
-  function normalize(pr,branch) {
-    if (!Number.isSafeInteger(pr?.number) || pr.number<=0 ||
+  function normalize(pr,branch,number) {
+    if (!Number.isSafeInteger(pr?.number) || pr.number<=0 || number!==undefined && pr.number!==number ||
         !matches(pr.head?.repo?.full_name) || !matches(pr.base?.repo?.full_name) ||
         pr.head.ref!==branch || pr.base.ref!=='main' ||
         typeof pr.head.sha!=='string' || !/^[a-f0-9]{40}$/.test(pr.head.sha) ||
         pr.html_url!=='https://github.com/'+pr.base.repo.full_name+'/pull/'+pr.number ||
         !['open','closed'].includes(pr.state)) throw Error('GitHub PR 的仓库、分支或记录不符。')
-    return {number:pr.number,url:pr.html_url,sha:pr.head.sha,state:pr.merged_at || pr.merged ? 'merged' : pr.state}
+    const result={number:pr.number,url:pr.html_url,sha:pr.head.sha,state:pr.state}
+    // An open PR can already have a test merge SHA. The list endpoint
+    // reports merged_at, while a single PR also carries a merged boolean.
+    const merged=pr.merged_at!=null
+    if ((number!==undefined || pr.merged!==undefined) && pr.merged!==merged)
+      throw Error('GitHub PR 的合并状态不完整或不一致。')
+    if (!merged) return result
+    if (pr.state!=='closed' || typeof pr.merged_at!=='string' ||
+        !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(pr.merged_at) ||
+        !Number.isFinite(Date.parse(pr.merged_at)) ||
+        typeof pr.merge_commit_sha!=='string' || !/^[a-f0-9]{40}$/.test(pr.merge_commit_sha))
+      throw Error('无法核实 GitHub PR 的合并时间或提交。')
+    return {...result,state:'merged',mergeSha:pr.merge_commit_sha}
+  }
+  async function get(branch,number) {
+    checkBranch(branch)
+    if (!Number.isSafeInteger(number) || number<=0) throw Error('请核对 GitHub PR 编号。')
+    return normalize(await request('/'+number),branch,number)
   }
   async function find(branch) {
     checkBranch(branch)
@@ -102,5 +119,5 @@ export function github(repo,{cwd,fetchImpl=globalThis.fetch,env=process.env}={})
     if (pr.sha!==sha || pr.state!=='open') throw Error('GitHub PR 的提交或状态已变化。')
     return pr
   }
-  return {find,create}
+  return {find,get,create}
 }

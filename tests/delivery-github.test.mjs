@@ -11,6 +11,8 @@ const input={branch,sha,title:'工程选择',body:'验证结果'}
 const url=origin+'/pull/42',open={number:42,url,sha,state:'open'}
 const raw={number:42,html_url:url,state:'open',merged_at:null,
   head:{ref:branch,repo:{full_name:repo},sha},base:{ref:'main',repo:{full_name:repo}}}
+const mergeSha='b'.repeat(40)
+const merged={...raw,state:'closed',merged_at:'2027-01-01T00:00:00Z',merge_commit_sha:mergeSha}
 
 // Every request uses a local stub and explicit synthetic credentials.
 function fixture(replies,{env={GH_TOKEN:'mock-token'},cwd}={}) {
@@ -50,9 +52,51 @@ test('GitHub checks exact identity in all PR states and only creates against mai
   assert.deepEqual(Object.fromEntries(calls[0].url.searchParams),
     {head:'sample:'+branch,base:'main',state:'all',per_page:'2'})
   assert.deepEqual(JSON.parse(calls[1].body),{base:'main',head:branch,title:input.title,body:input.body})
-  for (const [state,merged_at] of [['open',null],['closed',null],['closed','2027-01-01T00:00:00Z']]) {
-    const {api}=fixture([Response.json([{...raw,state,merged_at}])])
-    assert.deepEqual(await api.find(branch),{...open,state:merged_at ? 'merged' : state})
+})
+
+test('GitHub verifies merged PRs by number or unique list result without looking up a live branch',async()=>{
+  const {api,calls}=fixture([Response.json([merged]),Response.json({...merged,merged:true})])
+  const expected={...open,state:'merged',mergeSha}
+  assert.deepEqual(await api.find(branch),expected)
+  assert.deepEqual(await api.get(branch,42),expected)
+  assert.deepEqual(calls.map(c=>c.method),['GET','GET'])
+  assert.equal(calls[1].url.href,'https://api.github.com/repos/'+repo+'/pulls/42')
+  assert.equal(calls[1].redirect,'error')
+  for (const state of ['open','closed']) {
+    const item={...raw,state,merge_commit_sha:mergeSha}
+    const {api}=fixture([Response.json([item]),Response.json({...item,merged:false})])
+    assert.deepEqual(await api.find(branch),{...open,state})
+    assert.deepEqual(await api.get(branch,42),{...open,state})
+  }
+})
+
+test('GitHub refuses incomplete or contradictory merge evidence',async()=>{
+  for (const item of [{...merged,state:'open'},{...merged,merged_at:'not-a-date'},
+    {...merged,merged:false},{...merged,merged:'true'},{...merged,merged:true,merged_at:null},
+    ...[null,undefined,42,'short',mergeSha.toUpperCase()].map(merge_commit_sha=>({...merged,merge_commit_sha}))]) {
+    const {api}=fixture([Response.json([item]),Response.json({merged:true,...item})])
+    await assert.rejects(api.find(branch))
+    await assert.rejects(api.get(branch,42))
+  }
+  await assert.rejects(fixture([Response.json(merged)]).api.get(branch,42))
+})
+
+test('GitHub lookup binds the PR number, head and base and keeps failure details private',async()=>{
+  const {api,calls}=fixture([])
+  for (const n of ['42','../42',null,0,-1,1.5,Number.MAX_SAFE_INTEGER+1])
+    await assert.rejects(api.get(branch,n))
+  await assert.rejects(api.get('main',42))
+  assert.equal(calls.length,0)
+  for (const changed of [{number:43,html_url:origin+'/pull/43'}, {html_url:'https://other.example/pull/42'},
+    {head:{...raw.head,ref:'other'}},{head:{...raw.head,sha:'secret'}},{head:{...raw.head,repo:null}},
+    {base:{...raw.base,ref:'other'}},{base:{...raw.base,repo:{full_name:'fork/forma'}}}]) {
+    const reply=Response.json({...merged,merged:true,...changed})
+    await assert.rejects(fixture([reply]).api.get(branch,42),e=>!e.message.includes('secret'))
+  }
+  for (const reply of [new Response('mock-token',{status:404}),new Error('mock-token')]) {
+    const {api,calls}=fixture([reply])
+    await assert.rejects(api.get(branch,42),e=>!e.message.includes('mock-token'))
+    assert.equal(calls.length,1)
   }
 })
 
