@@ -20,8 +20,8 @@
 - [文档检查](文档检查.md)　检查正文和待审稿，区分脚本结果、实际验证和未验证项。
 - [开发与交付](开发与交付.md)　隔离验证、提 PR、合并后同步与[贡献](技术贡献.md)追溯。
 
-## 周期整理
+## 产品与工程治理
 
-[按编号选择专项](maintenance-prompts.md)或直接进入[界面与体验](maintenance-prompts.md#01-核对界面一致性)、[写作与数据](maintenance-prompts.md#05-检查保存与审阅冲突)、[工程质量](maintenance-prompts.md#08-理清一条业务规则的归属)。
+[选择治理专项](maintenance-prompts.md)或直接进入[产品与体验](maintenance-prompts.md#01-审视视觉层次与界面一致性)、[写作与数据](maintenance-prompts.md#05-检查保存与审阅冲突)、[工程质量](maintenance-prompts.md#08-评估架构合理性与模块职责)。
 
 [返回协作约定](../../AGENTS.md)
