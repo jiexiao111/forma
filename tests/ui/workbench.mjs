@@ -68,6 +68,7 @@ function mockService(t) {
       kind:'markdown', name:'说明.md', id:'preview', text:'# 文件内容',
     })
     if (route === './choose' || route === './openincodex' || route === './imagewindow') return Response.json({ok:true})
+    if (route === './session' && body.action==='new' && doc.destination) return Response.json({...doc,...doc.destination})
     if (route === './session' && body.action==='restore') {
       const item=doc.session.history.find(s=>s.id===body.threadId)
       if (!item || item.unavailable || body.currentId!==doc.session.currentId) {
@@ -919,7 +920,7 @@ test('工作台离线交互', async t => {
     }
   })
 
-  await t.test('旧版共享页面明确选择目标前，只允许从历史列表进入，不显示错误的当前权限',async t=>{
+  await t.test('旧版共用页可以新建或手选历史，不显示错误的当前权限',async t=>{
     trackSessionChange(t)
     t.after(()=>{delete doc.destination})
     const id='01234567-89ab-cdef-0123-456789abcdef'
@@ -933,7 +934,8 @@ test('工作台离线交互', async t => {
     await click('#connection')
     assert(q('#currentSession').hidden)
     assert.match(q('#sessionDesc').textContent,/请选择/)
-    for(const selector of ['#newThread','#bindThread','#reconnect','#historyButtons .session-more']) {
+    assert(!q('#newThread').hidden && !q('#newThread').disabled)
+    for(const selector of ['#bindThread','#reconnect','#historyButtons .session-more']) {
       assert(q(selector).hidden && q(selector).disabled)
     }
     assert.equal(q('#historyButtons a').getAttribute('aria-disabled'),'false')
@@ -1250,6 +1252,69 @@ test('工作台离线交互', async t => {
     assert.equal(attempts().length,3)
     assert.equal(location.pathname,matched.sessionPath)
   })
+
+  await t.test('共用页新建先保存当前篇，选权限时不被迟到的识别打断',async t=>{
+    const {shared,matched,attempts}=sharedSidebar(t)
+    const pending=Promise.withResolvers()
+    let signal
+    doc.detect=s=>{signal=s;return pending.promise}
+    doc.destination={openUrl:'codex://threads/01234567-89ab-cdef-0123-456789abcde9'}
+    await poll()
+    append('补充说明')
+    await click('#connection')
+    await click('#newThread')
+    assert(signal.aborted)
+    pending.resolve(matched)
+    await wait(0)
+    assert.equal(location.pathname,shared)
+    const mode='#newThreadPicker [data-kind="readonly"]'
+    assert.equal(document.activeElement,q(mode))
+    globalThis.location=new URL(window.location.href)
+    await click(mode)
+    assert.equal(requests.at(-2).route,'./save')
+    assert.deepEqual(requests.at(-1),{route:'./session',action:'new',kind:'readonly',currentId:null,documentId:doc.id})
+    assert.equal(location.href,doc.destination.openUrl)
+    assert.equal(q('#connectionText').textContent,'选择会话')
+    assert(q('#currentSession').hidden)
+    doc.session.foregroundEpoch=1
+    await poll()
+    assert.equal(attempts().length,1)
+  })
+
+  for (const reason of ['取消工程选择','创建失败','核验被拒','保存失败']) {
+    await t.test('共用页新建未完成时保留自动识别策略：'+reason,async t=>{
+      const {shared,matched,attempts}=sharedSidebar(t)
+      const denied=reason==='核验被拒'
+      const saveFails=reason==='保存失败'
+      const fetchState=globalThis.fetch
+      let sent=0, rejectSave=saveFails
+      t.mock.method(globalThis,'fetch',async (route,options)=>{
+        if (route==='./save' && rejectSave) {
+          rejectSave=false
+          return Response.json({error:reason},{status:503})
+        }
+        if (route!=='./session') return fetchState(route,options)
+        sent++
+        if (reason==='取消工程选择') return Response.json({cancelled:true})
+        return Response.json({error:reason},{status:503})
+      })
+      doc.detect=()=>({matched:false,reason:denied ? 'unverified' : 'background'})
+      await poll()
+      if (saveFails) append('补充')
+      await click('#connection')
+      await click('#newThread')
+      await click('#newThreadPicker [data-kind="readonly"]')
+      assert(!rejectSave)
+      assert.equal(sent,saveFails ? 0 : 1)
+      if (!q('#sessionPanel').hidden) await click('#connection')
+      assert.equal(location.pathname,shared)
+      doc.detect=()=>matched
+      doc.session.foregroundEpoch=1
+      await poll()
+      assert.equal(attempts().length,denied ? 1 : 2)
+      assert.equal(location.pathname,denied ? shared : matched.sessionPath)
+    })
+  }
 
   await t.test('隐藏、切换文档或手选会话取消识别，迟到结果不改变页面归属',async t=>{
     const {shared,matched,hide}=sharedSidebar(t)

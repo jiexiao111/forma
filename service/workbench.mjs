@@ -507,13 +507,14 @@ export class Workbench {
         if (body.kind!==undefined && (op!=='session' || body.action!=='new' ||
             !['readonly','ordinary'].includes(body.kind))) throw new Failure('请选择新会话的权限模式。')
         const restore=op==='session' && body.action==='restore'
-        if (op==='session' && body.currentId!==undefined && body.currentId!==(v.task.data.current ?? null)) {
+        const sharedNew=op==='session' && body.action==='new' && pageKey && pageBinding(this,v,pageKey).needsSelection
+        if (op==='session' && !sharedNew && body.currentId!==undefined && body.currentId!==(v.task.data.current ?? null)) {
           throw new Failure('当前会话已变化，请重新选择。',409)
         }
         const order=++this.openOrder
         await this.connect(v,op==='reconnect' ? op : body.action,{chosen:body.threadId,kind:body.kind,
           order:restore ? order : undefined,
-          openFolder:op==='reconnect' ? v.workspace.folder : undefined})
+          openFolder:op==='reconnect' || sharedNew ? v.workspace.folder : undefined})
         if (order!==this.openOrder) return {cancelled:true}
         if (v.session.status==='connected') this.current=v
         // Browser user activation may have expired during verification. Use
@@ -592,6 +593,8 @@ export class Workbench {
     }
   }
   async projectForCreation(doc,action,openFolder,docId) {
+    // An explicit choice without a source chat belongs to the selected folder.
+    if (action==='new' && openFolder) return this.projectForFolder(openFolder,docId)
     if (action!=='new') {
       // Opening an existing file uses only a containing project. The menu
       // default applies to new drafts and explicit new-chat actions.
@@ -834,7 +837,7 @@ export class Workbench {
   async openSelection(doc,task,preferred,useBrowser=false,creating=false) {
     const v=this.selectDocument(doc,task)
     if (!useBrowser || v.task.data.current && !v.watching.has(v.task.data.current)) {
-      await this.connect(v,'resume',{chosen:preferred?.id,allArchived:preferred?.allArchived,kind:preferred?.kind,
+      await this.connect(v,preferred?.startNew ? 'new' : 'resume',{chosen:preferred?.id,allArchived:preferred?.allArchived,kind:preferred?.kind,
         fileLaunch:preferred?.fileLaunch,openFolder:creating ? undefined : v.workspace.folder})
     }
     return v

@@ -109,7 +109,9 @@ export async function readPage(app,view,key,visible,displayed) {
 
 function checkTarget(view,page,op,body) {
   const restore=op==='session' && body.action==='restore'
-  if (page.needsSelection && !restore) throw stale()
+  const create=op==='session' && body.action==='new' && body.currentId===null &&
+    body.threadId===undefined && ['readonly','ordinary'].includes(body.kind)
+  if (page.needsSelection && !restore && !create) throw stale()
   if (restore && !view.task.data.sessions.some(s=>s.id===body.threadId)) {
     throw new Failure('只能恢复当前任务曾使用的会话。',403)
   }

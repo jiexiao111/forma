@@ -341,8 +341,8 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
         codex.imagePosition = .imageTrailing
         history.action = #selector(showSessions)
         history.imagePosition = .imageOnly
-        history.toolTip = "选择历史会话"
-        history.setAccessibilityLabel("选择历史会话")
+        history.toolTip = "新建会话或选择历史会话"
+        history.setAccessibilityLabel("选择会话")
         let accessory = NSTitlebarAccessoryViewController()
         accessory.layoutAttribute = .right
         sessionTitle.font = .systemFont(ofSize: 12, weight: .medium)
@@ -424,17 +424,22 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
     @objc private func openCodex() {
         if linked { launch("recent"); return }
         guard let id = documentID, let path = activePath else { return }
+        let menu = newSessionMenu(id: id, path: path, linked: false)
+        menu.popUp(positioning: nil, at: NSPoint(x: codex.bounds.maxX - menu.size.width, y: codex.bounds.maxY + 4), in: codex)
+    }
+
+    private func newSessionMenu(id: String, path: String, linked: Bool) -> NSMenu {
         let menu = NSMenu(title: "新建会话")
         for mode in SessionMode.allCases {
             let entry = menu.addItem(withTitle: mode.title, action: #selector(runItem(_:)), keyEquivalent: "")
             entry.target = self
             mode.configure(entry)
             entry.representedObject = { [weak self] in
-                guard let self, !self.linked, self.documentID == id, self.activePath == path else { return }
+                guard let self, self.linked == linked, self.documentID == id, self.activePath == path else { return }
                 self.launch(mode == .readonly ? "new" : "new-ordinary")
             } as () -> Void
         }
-        menu.popUp(positioning: nil, at: NSPoint(x: codex.bounds.maxX - menu.size.width, y: codex.bounds.maxY + 4), in: codex)
+        return menu
     }
 
     @objc private func showSessions() {
@@ -447,7 +452,8 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
     private func launch(_ choice: String) {
         guard codex.isEnabled, let path = activePath, let id = documentID else { return }
         previewRequest = nil
-        let request = FileRequest(operation: .launch, path: path, folder: false, name: nil, docId: id, choice: choice)
+        let request = FileRequest(operation: .launch, path: path, folder: false, name: nil,
+                                  docId: id, choice: choice, hasFileSessions: linked)
         sessionRequest = request
         Task {
             let saved = await editor.save()
@@ -472,7 +478,13 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
     }
 
     func sessionMenu(_ items: [FileSession], for request: FileRequest) -> NSMenu {
-        let menu = NSMenu(title: "历史会话")
+        let menu = NSMenu(title: "选择会话")
+        if let id = request.docId {
+            let create = menu.addItem(withTitle: "新建会话", action: nil, keyEquivalent: "")
+            create.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
+            create.submenu = newSessionMenu(id: id, path: request.path, linked: true)
+            menu.addItem(.separator())
+        }
         menu.addItem(withTitle: "历史会话", action: nil, keyEquivalent: "")
         for session in items {
             let title = session.title.count > 40 ? String(session.title.prefix(39)) + "…" : session.title
