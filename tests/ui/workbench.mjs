@@ -2410,6 +2410,26 @@ test('工作台离线交互', async t => {
     assert(doc.text.endsWith('第一段第二段'))
     assert.equal(requests.length - count, 2)
   })
+  await t.test('保存期间续写并再次保存，首次保存冲突时保留续写和磁盘改稿', async () => {
+    const before = text()
+    const release = service.holdSave()
+    append('第一段')
+    shortcut()
+    assert.equal(q('#save span').textContent, '保存中…')
+    append('续写')
+    const queued = q('#save').onclick()
+    service.external()
+    const disk = doc.text
+    release()
+    await queued
+    assert.equal(text(), before + '第一段续写')
+    assert.equal(doc.text, disk)
+    assert(!q('#changed').hidden)
+    assert.equal(q('#save span').textContent, '冲突')
+    assert.equal(q('#diskText').textContent, disk)
+    q('#reload').click()
+    assert.equal(text(), disk)
+  })
   await t.test('外部变更时暂停自动保存，明确覆盖或放弃后恢复', async () => {
     append('未保存内容')
     service.external()

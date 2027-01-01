@@ -313,7 +313,7 @@ export class Workbench {
     this.current=v
   }
   async request(v,op,body) {
-    let indexWarning
+    let indexWarning, savedVersion
     if (v.local && !['save','decide','reveal','regenerate','taskreview','taskdecide','taskfeedback','taskopen','imagewindow'].includes(op)) {
       throw new Failure('请在菜单栏的「所有文件」中管理文档。',403)
     }
@@ -379,7 +379,7 @@ export class Workbench {
         v.workspace.select(body.name,op==='create',body.directoryKey)
         this.#selectedDocument(v)
         break
-      case 'save': v.doc.save(body); break
+      case 'save': savedVersion=v.doc.save(body); break
       case 'regenerate': return regenerate(this,v,body)
       case 'taskopen': {
         const review=reviewContext(this,v)
@@ -506,6 +506,9 @@ export class Workbench {
       default: throw new Failure('没有这个操作。',404)
     }
     const state=this.state(v)
+    // A save response becomes the editor's base for any typing queued during
+    // the write. Never acknowledge a different version reread from disk.
+    if (op==='save' && state.version!==savedVersion) throw new Failure('保存期间文档已变化，请先核对最新内容。',409)
     if (indexWarning) state.warning=indexWarning
     if (op==='session'||op==='reconnect'||op==='bindsession'||
         op==='unbind' && body.threadId===body.currentId && state.session.currentId) state.openUrl=this.link(v)

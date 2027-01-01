@@ -1,4 +1,5 @@
 import * as fs from 'node:fs'
+import { isUtf8 } from 'node:buffer'
 import { finishWrite } from './file-sync.mjs'
 import path from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
@@ -66,6 +67,10 @@ function readJson(file, initial) {
   catch (e) { if (e.code === 'ENOENT') return initial; throw new Failure('文档关联信息无法读取，请保留原文件并检查本地数据。') }
 }
 
+function diskVersion(body) {
+  return createHash('sha256').update(body).digest('hex')
+}
+
 export function readFile(file,{rejectLinks=false}={}) {
   let fd
   try {
@@ -80,10 +85,10 @@ export function readFile(file,{rejectLinks=false}={}) {
     if (stat.size > MAX_BYTES) throw new Failure('这份文档超过了当前支持的 8 MB。')
     const bytes = fs.readFileSync(fd)
     if (bytes.includes(0)) throw new Failure('请选择 UTF-8 编码的 Markdown 文件。')
+    if (!isUtf8(bytes)) throw new Failure('这份文档不是有效的 UTF-8 文本。')
     const raw = bytes.toString('utf8')
-    if (!Buffer.from(raw).equals(bytes)) throw new Failure('这份文档不是有效的 UTF-8 文本。')
     const text = raw.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n')
-    const version = createHash('sha256').update(bytes).digest('hex')
+    const version = diskVersion(bytes)
     return { text, version, crlf:raw.includes('\r\n'), bom:raw.startsWith('\uFEFF'), mode:stat.mode }
   } catch(e) {
     if (e instanceof Failure) throw e
@@ -607,12 +612,13 @@ class Document {
     if (typeof text!=='string' || text.includes('\0') || !text.isWellFormed()) throw new Failure('正文包含无法保存的字符。')
     const source = readFile(this.path)
     if (source.version!==version) conflict()
-    if (text===source.text) return
+    if (text===source.text) return version
     if (!(source.mode & 0o222)) throw new Failure('原文档为只读，无法保存。',403)
     const body = (source.bom?'\uFEFF':'') + (source.crlf?text.replaceAll('\n','\r\n'):text)
     if (Buffer.byteLength(body)>MAX_BYTES) throw new Failure('文档超过了当前支持的 8 MB。',413)
     atomicWrite(this.path,body,source.mode,()=>{if(readFile(this.path).version!==version) conflict()})
     this.sync()
+    return diskVersion(body)
   }
   // Refreshing a page must not select the chat or reorder its siblings.
   rememberProject(session,project) {
