@@ -1,5 +1,5 @@
 import { Failure } from './failure.mjs'
-import { savePageProject, desktopNote, isTransientConnectionError, verifyHistory } from './session-binding.mjs'
+import { savePageProject, markConnected, isTransientConnectionError, verifyHistory } from './session-binding.mjs'
 import { commentRequest } from './comments.mjs'
 import { detectSidebar } from './sidebar-session.mjs'
 
@@ -52,7 +52,7 @@ async function checkPage(app,view,key,id) {
       const result=await app.bridge.preferredThread?.([id])
       if (!valid()) return
       if (result?.allArchived) {
-        view.setConnection(id,{status:'archived',busy:false})
+        view.connections.set(id,{status:'archived',busy:false})
         return
       }
     }
@@ -62,7 +62,7 @@ async function checkPage(app,view,key,id) {
     if (valid()) {
       const status=error.code==='DELETED' ? {status:'deleted',busy:false,message:'原会话已删除。'}
         : {status:'offline',busy:false,message:'暂时无法核对这条会话，请重新连接。'}
-      view.setConnection(id,restoreFailure(status,previous,binding,error))
+      view.connections.set(id,restoreFailure(status,previous,binding,error))
     }
     return
   }
@@ -72,11 +72,7 @@ async function checkPage(app,view,key,id) {
     }
     return
   }
-  const message=verified.desktopReadOnly ? desktopNote : undefined
-  if (binding.kind!=='ordinary') {
-    view.watching.set(id,{next:0,reading:false,until:Date.now()+90000,message})
-  }
-  view.setConnection(id,{status:'connected',busy:false,message})
+  markConnected(view,binding,verified)
 }
 
 export async function readPage(app,view,key,visible) {
@@ -148,7 +144,7 @@ export async function requestFromPage(app,view,key,op,body) {
       checkTarget(view,pageBinding(app,view,key),op,body)
     }
   }
-  const result=await app.request(view,op,body)
+  const result=await app.request(view,op,body,key)
   if (!result?.session) return result
   if (restore && app.notify && result.session.currentId===body.threadId) {
     result.browserUrl=view.urlFor(body.threadId)

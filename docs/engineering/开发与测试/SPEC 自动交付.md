@@ -25,7 +25,7 @@ node scripts/deliver.mjs run spec-receipts
 
 `check` 可选，只验证。通常直接执行 `run`。也可提前启动 `run spec-receipts --wait`，每五秒查本机回执，遇到分步写入会短暂重读一次，收齐后自动交付。待审期间按 Ctrl+C 取消等待。无需再发起对话。
 
-1. `scripts/delivery/receipts.mjs` 对照任务、会话和每条接受记录。逐篇比对正式正文、实现和测试，索引只允许预告的变化。拒绝后手工补字无法证明接受。
+1. `scripts/delivery/receipts.mjs` 对照任务、会话和每条接受记录。逐篇比对正式正文、实现和测试，索引只允许预告的变化。拒绝后手工补字无法证明接受。登记稿、分次核对与保存共用 UTF-8 编码规则。`tests/delivery-receipts.test.mjs` 验证 BOM 和 CRLF 保留。模拟最后一条写入后中断，独立检查不补回执，服务重开文档核实后才通过。
 2. `scripts/delivery/git.mjs` 在独立工作树核对暂存内容，运行影响分析、文档检查和服务与界面回归。涉及应用输入时运行 `node scripts/update.mjs --check`，包含三轮隔离验证。只豁免两张自动索引的篇幅提醒。保留原工作树、暂存区和其他会话改动。
 3. 核对远端基线和同名分支。通过后提交，复核[技术贡献](技术贡献归档.md)的 Git 关联，仅在远端分支不存在时新建 `codex/<功能名>`。`scripts/delivery/github.mjs` 向同一 GitHub 仓库的 `main` 提 PR。Git 需要推送权限，PR 接口使用 `GH_TOKEN`、`GITHUB_TOKEN` 或 Git 的 HTTPS 凭据。
 

@@ -188,6 +188,8 @@ test('a deleted thread is not silently replaced',async t=>{
   await app.command({action:'new'})
   const v=app.current
   const id=v.doc.data.current
+  const forgotten=[]
+  bridge.forget=threadId=>forgotten.push(threadId)
   bridge.read=async()=>{throw Object.assign(Error(),{code:'DELETED'})}
   app.poll()
   await delay(15)
@@ -195,4 +197,5 @@ test('a deleted thread is not silently replaced',async t=>{
   assert.equal(app.state(v).session.message,'原会话已删除，你可以新建会话。')
   assert.equal(v.doc.data.current,id)
   assert.equal(v.doc.data.sessions.length,1)
+  assert.deepEqual(forgotten,[id])
 })

@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto'
 import {lstatSync,readFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {merge,proposals} from '../../service/review.mjs'
+import {documentBody,documentSource} from '../../service/library.mjs'
 import {indexPath,parseIndex} from '../../service/decision-index.mjs'
 import {contributionPath,parseContributions} from '../../service/contribution-index.mjs'
 
@@ -69,8 +70,8 @@ export function sealBatch(names,{scope,authorHash,docs},snapshot) {
     const original=snapshot(name)
     // Forma's version is scoped to the document ID, not a Git blob ID or
     // the SHA of the bytes. Compare the exact normalized source instead.
-    const raw=original?.bytes.toString('utf8')
-    check(raw?.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n')===text,'Forma 与本工作树的原稿不同。')
+    const source=original && documentSource(original.bytes.toString('utf8'))
+    check(source && source.text===text,'Forma 与本工作树的原稿不同。')
     const edits=pendingEdits.map(({id,spec,conflict})=>{
       group??=spec?.group
       check(group && spec?.group===group && !ids.has(id) && !conflict && !spec.stale && !spec.incomplete &&
@@ -91,7 +92,7 @@ export function sealBatch(names,{scope,authorHash,docs},snapshot) {
     check(new Set(edits.map(e=>e.decision)).size<=20,'单篇决策超出回执保留范围。')
     const changes=proposals(pendingEdits.map(({before,after})=>({key:version,before,after})),new Map([[version,text]]))
     const next=merge(text,changes.map(c=>({...c,start:c.offset,end:c.offset+c.before.length,current:c.before})))
-    const bytes=(raw.startsWith('\uFEFF')?'\uFEFF':'')+(raw.includes('\r\n') ? next.replaceAll('\n','\r\n') : next)
+    const bytes=documentBody(next,source)
     check(next!==text && next.trim(),'拟稿为空或未改变正文。')
     return {name,edits,hash:digest(bytes),mode:original.mode}
   })

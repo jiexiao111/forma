@@ -4,6 +4,8 @@ import { codexLink } from './addresses.mjs'
 import { currentFileSession } from './sidebar-session.mjs'
 import { Failure, sessionKind } from './library.mjs'
 import { FileArea } from './workspace.mjs'
+import { reviewContext } from './task-review.mjs'
+import { containsDirectory } from './task-directories.mjs'
 import { changeVisibility, fileVisibility } from './file-visibility.mjs'
 import { folderParent, hideFolder, taskFolders } from './recent-folders.mjs'
 import { canRenameFolder } from './rename.mjs'
@@ -71,7 +73,7 @@ export function restoreFileTask(app,doc,reload=false) {
   const previous=app.fileSelection
   const selection=app.fileSelection={doc,owner:primary?.id}
   if (!owners.size) return false
-  const order=++app.openOrder
+  const order=reload ? app.openOrder : ++app.openOrder
   const file=doc.path
   const stillSelected=()=>app.fileSelection===selection && order===app.openOrder && doc.path===file
 
@@ -87,7 +89,15 @@ export function restoreFileTask(app,doc,reload=false) {
     let chosen=current
     const live=app.views.get(task.id)
     const sameTask=previous?.owner===task.id && live?.session.status==='connected' && !previous.archived
-    if (!sameTask) {
+    if (reload) {
+      // Restoring the native editor is passive. Only check its existing
+      // binding, never choose a replacement or publish a newer selection.
+      if (!current) return
+      if ((await app.bridge.preferredThread?.([current]))?.allArchived) {
+        selection.archived=current
+        return
+      }
+    } else if (!sameTask) {
       // Use the same archive and fallback rules as a normal task open,
       // without the menu's option to create a replacement conversation.
       const others=[...new Set(owners.values())].filter(item=>item.id!==task.id)
@@ -111,11 +121,11 @@ export function restoreFileTask(app,doc,reload=false) {
     const target=app.library.record(owner)
     if (target.data.current!==chosen && !target.data.sessions.some(s=>s.id===chosen)) return
     const view=app.selectDocument(doc,target)
-    app.current=view
+    if (!reload || !app.current) app.current=view
     if (view.session.status!=='connected' || target.data.current!==chosen) {
       await app.connect(view,'resume',{chosen})
     }
-    if (app.fileSelection===selection && order===app.openOrder && view.doc===doc) {
+    if (!reload && stillSelected() && view.doc===doc) {
       view.workspace.recordOpen(order,view.session.status==='connected')
     }
   }
@@ -284,7 +294,7 @@ export async function allFiles(app,docId) {
   const revision=app.visibilityRevision, ignored=fileVisibility(app)
   const {roots,files}=await projectFiles(app,ignored)
   // The native window coalesces refreshes. Do not publish a scan that was
-  // already in progress when an ignore/restore command completed.
+  // already in progress when an ignore, restore or file operation completed.
   if (revision!==app.visibilityRevision) return allFiles(app,docId)
   const {library}=app, rows=new Map(), known=groups(library)
   for (const folder of new Set([...known.keys(),...files.keys()])) {
@@ -377,7 +387,7 @@ export function localFileView(app,key,id) {
   const {library}=app
   let view=app.access.get(key)
   if (!view) {
-    const doc=library.open({docId:id})
+    const doc=library.open({docId:id,background:true})
     view={local:true,doc,key,url:app.origin+'/d/'+key+'/',workspace:new FileArea(library)}
     app.access.set(key,view)
   }
@@ -387,5 +397,16 @@ export function localFileView(app,key,id) {
   workspace.folder=folder
   workspace.bound=library.isDraftTask(folder) || library.index.some(item=>
     item.workspace?.folder===folder && !item.workspace.single && !item.workspace.closed)
+  // A catalog path alone cannot authorize a parent. Only the selected,
+  // registered member can use the same task as review. Ambiguous roots
+  // stay file-only. Keep this FileArea stable for preview IDs.
+  if (!workspace.bound && app.fileSelection?.doc===doc) {
+    const root=reviewContext(app,view)?.workspace.folder
+    if (root && !library.index.some(({workspace:w})=>w && !w.single && !w.closed && w.folder!==root &&
+        w.members.includes(id) && containsDirectory(w.folder,folder))) {
+      workspace.folder=root
+      workspace.bound=true
+    }
+  }
   return view
 }

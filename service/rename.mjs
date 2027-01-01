@@ -3,6 +3,7 @@ import path from 'node:path'
 import {homedir} from 'node:os'
 import {Failure} from './failure.mjs'
 import {containsDirectory} from './task-directories.mjs'
+import {applyFileChanges} from './workspace.mjs'
 
 const stat=file=>fs.lstatSync(file,{throwIfNoEntry:false})
 const within=(file,root)=>file===root || file?.startsWith(root+path.sep)
@@ -45,6 +46,8 @@ export function renameTarget(library,{source,folder},input) {
 // replace a pre-existing file or even an empty directory. A case-only rename
 // on a case-insensitive volume already resolves to the same directory entry.
 function move(from,to,isDirectory) {
+  const parent=path.dirname(to)
+  if (fs.realpathSync.native(parent)!==parent) throw new Failure('目标目录已变化，请重新选择。',409)
   const existing=stat(to)
   if (existing) {
     if (!same(stat(from),existing) || existing.isSymbolicLink()) throw occupied()
@@ -121,6 +124,39 @@ function transferDocument(view,source,target,patches,staged,switches) {
   }
 }
 
+// An outer task may have selected files in a separately bound subtree.
+// Once that subtree leaves its scope, keep the outer chat but never let
+// it follow the selected document. Only registered files join the moved task.
+function transferSubtree(library,source,target,patches,switches) {
+  const leaving=new Map()
+  for (const [record,patch] of patches) if (patch.path) leaving.set(record.id,record.path)
+  const transferred=new Map()
+  for (const owner of library.index) {
+    const w=owner.workspace
+    if (!w || w.single || w.closed || within(w.folder,source) ||
+        !containsDirectory(w.folder,source) || containsDirectory(w.folder,target)) continue
+    const members=w.members.filter(id=>!leaving.has(id))
+    if (members.length===w.members.length) continue
+    const workspace={...w,members}
+    if (leaving.has(w.activeId)) {
+      workspace.activeId=null
+      switches.set(owner.id,null)
+    }
+    patches.set(owner,{...patches.get(owner),workspace})
+    for (const id of w.members) {
+      if (!leaving.has(id)) continue
+      const root=destinationTaskFolder(library,path.dirname(leaving.get(id)))
+      if (!within(root,source)) continue
+      if (!transferred.has(root)) transferred.set(root,new Set())
+      transferred.get(root).add(id)
+    }
+  }
+  for (const [owner,patch] of patches) {
+    const w=patch.workspace, ids=transferred.get(owner.workspace?.folder)
+    if (ids && w && !w.single && !w.closed) w.members=[...new Set([...w.members,...ids])]
+  }
+}
+
 export function relocate(app,view,{source,folder,dev,ino,ctimeNs},target) {
   if (target===source) return
   const {library}=app, name=path.basename(target)
@@ -158,7 +194,8 @@ export function relocate(app,view,{source,folder,dev,ino,ctimeNs},target) {
     }
   }
   try {
-    if (moving && !folder) transferDocument(view,source,target,patches,staged,switches)
+    if (folder) transferSubtree(library,source,target,patches,switches)
+    else if (moving) transferDocument(view,source,target,patches,staged,switches)
   } catch (error) {
     library.discardStaged(staged)
     throw error
@@ -177,14 +214,5 @@ export function relocate(app,view,{source,folder,dev,ino,ctimeNs},target) {
       throw error
     }
   },()=>move(target,source,folder))
-  for (const [record,patch] of patches) {
-    if (patch.workspace) {
-      const other=app.views.get(record.id)
-      if (other) {
-        other.workspace.folder=patch.workspace.folder
-        other.workspace.bound=!patch.workspace.single
-      }
-    }
-  }
-  for (const [id,next] of switches) app.views.get(id)?.workspace.afterRemoval(next)
+  applyFileChanges(app,patches,switches)
 }

@@ -157,7 +157,7 @@ async function rebind(app,source,folder,{project,changed},owner) {
     throw new Failure('无法核对当前会话，已保留原文件夹关联。',409)
   }
   if (source.session.busy) throw new Failure('会话仍在执行任务，已保留原文件夹关联。请等待任务结束后重试。',409)
-  source.connecting=true
+  source.sessionOperation='rebind'
   try {
     await app.bridge.rebind({cwd:task.cwd,session,project,folder,url:source.url},route=>{
       const latest=app.library.folderOwners().get(folder)
@@ -179,7 +179,7 @@ async function rebind(app,source,folder,{project,changed},owner) {
     }
     const reason=error instanceof Failure ? error.message : '无法确认工程切换，请在 Codex 中核对会话后重试。'
     throw new Failure(reason+' 已保留原文件夹关联。',error.status ?? 503)
-  } finally { source.connecting=false }
+  } finally { source.sessionOperation=undefined }
 }
 
 // Only a validated menu choice or the native picker may supply this path.

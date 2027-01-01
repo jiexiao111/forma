@@ -73,14 +73,18 @@ export function setupBinding({request,submit,state}) {
   }
   async function load() {
     const current=response=request('bindoptions',{query:search.value.trim(),cursor})
-    more.disabled=true
     status.textContent='正在读取会话…'
+    if (document.activeElement===more) {
+      status.tabIndex=-1
+      status.focus({preventScroll:true})
+    }
+    more.disabled=true
     try {
       const page=await current
       if (current!==response) return
       const buttons=page.items.map(option)
       results.append(...buttons)
-      if (cursor && buttons.length) buttons[0].focus()
+      if (document.activeElement===status && buttons.length) buttons[0].focus()
       cursor=page.nextCursor
       status.textContent=results.childElementCount ? '' : cursor ? '本页没有可选会话。' :
         search.value.trim() ? '没有匹配的会话。' : '暂无可绑定的会话。'
@@ -92,7 +96,10 @@ export function setupBinding({request,submit,state}) {
       more.textContent='重试'
       more.hidden=false
     } finally {
-      if (current===response) more.disabled=false
+      if (current===response) {
+        more.disabled=false
+        if (document.activeElement===status) (more.hidden ? search : more).focus()
+      }
     }
   }
   function reset() {

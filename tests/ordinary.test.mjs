@@ -300,6 +300,59 @@ test('a proposal on a blank draft survives restart and only the reviewer can app
   assert.equal((await next.fromThread({threadId:a,action:'status'})).pending,0)
 })
 
+test('an older history verification cannot publish a destination or replace the saved binding',async t=>{
+  const {app,a,b,events,restart}=setup(t)
+  await open(app,a)
+  const source=app.current
+  const target=(await app.request(source,'session',{action:'new'})).session.currentId
+  await open(app,a)
+  const verify=Promise.withResolvers()
+  app.bridge.verify=()=>verify.promise
+  events.length=0
+  const pending=app.pageRequest(source,source.key,'session',{
+    action:'restore',threadId:target,documentId:source.doc.id,currentId:a
+  })
+  await open(app,b)
+  const latest=app.current.doc.id
+  verify.resolve(true)
+  const result=await pending
+  assert.equal(result.browserUrl,undefined)
+  assert.equal(result.openUrl,undefined)
+  assert.deepEqual(events.map(e=>e.docId),[latest])
+  assert.equal(source.task.data.current,a)
+  assert.equal((await restart()).library.sessionOwner(source.task.id).data.current,a)
+})
+
+for (const stage of ['project lookup','creation']) {
+  test('a newer open wins while a previous sidebar waits for '+stage,async t=>{
+    const {app,a,b,events,created,restart}=setup(t)
+    await open(app,a)
+    const source=app.current
+    const entered=Promise.withResolvers(), release=Promise.withResolvers()
+    const method=stage==='creation' ? 'create' : 'ordinaryProject'
+    const original=app.bridge[method]
+    app.bridge[method]=async data=>{
+      entered.resolve()
+      await release.promise
+      return original(data)
+    }
+    const pending=app.pageRequest(source,source.key,'session',{
+      action:'new',kind:'readonly',documentId:source.doc.id,currentId:a
+    })
+    await entered.promise
+    events.length=0
+    await open(app,b)
+    const latest=app.current.doc.id
+    release.resolve()
+    assert.deepEqual(await pending,{cancelled:true})
+    assert.equal(created.length,stage==='creation' ? 1 : 0)
+    assert.deepEqual(events.map(e=>e.docId),[latest])
+    assert.equal(app.list().currentId,latest)
+    assert.equal(app.list().recent[0].id,latest)
+    assert.equal((await restart()).list().recent[0].id,latest)
+  })
+}
+
 test('a new read-only chat inherits the ordinary chat project and keeps its own private copy',async t=>{
   const {app,a,project,created}=setup(t)
   const other={...project,id:randomUUID()}
@@ -418,6 +471,41 @@ const bind=(app,v,threadKey,currentId=v.task.data.current)=>app.request(v,'binds
 })
 const transfer=(app,v,threadKey)=>app.request(v,'bindsession',{
   documentId:v.doc.id,threadKey,currentId:v.task.data.current,transfer:true
+})
+
+test('an explicit rejection by the ordinary verifier denies reads, opens and new bindings',async t=>{
+  const {app,a,b,events}=setup(t)
+  await open(app,a)
+  await save(app,'原稿')
+  const v=app.current
+  threadList(app,[{id:b,title:'未通过核对'}])
+  const {items:[choice]}=await options(app,v)
+  events.length=0
+  app.bridge.checkOrdinary=async()=>false
+  await assert.rejects(read(app,a),/核对/)
+  await assert.rejects(open(app,b),/核对/)
+  await assert.rejects(bind(app,v,choice.key),/核对/)
+  assert.deepEqual(events,[])
+  assert.equal(app.list().drafts.length,1)
+  assert.equal(v.task.data.current,a)
+  assert.equal(app.library.ordinaryOwner(b),undefined)
+})
+
+test('a pending read from an unbound chat cannot acquire access from a later binding',async t=>{
+  const {app,a,b}=setup(t)
+  await open(app,a)
+  await save(app,'绑定后才能读取')
+  const v=app.current
+  threadList(app,[{id:b,title:'新会话'}])
+  const {items:[choice]}=await options(app,v)
+  const check=app.bridge.checkOrdinary, wait=Promise.withResolvers()
+  app.bridge.checkOrdinary=()=>wait.promise
+  const pending=read(app,b)
+  app.bridge.checkOrdinary=check
+  await bind(app,v,choice.key)
+  wait.resolve(true)
+  await assert.rejects(pending,{status:409})
+  assert.equal((await read(app,b)).text,'绑定后才能读取')
 })
 
 test('binding an existing chat keeps both ordinary chats on the same document after restart',async t=>{
@@ -652,6 +740,45 @@ test('transferring the current chat from a closed task restores its history with
   assert.equal(restarted.library.sessionOwner(source.task.id).data.current,remaining)
   assert.equal(restarted.library.sessionOwner(target.task.id).data.current,a)
 })
+
+for (const action of ['transfer','unbind']) {
+  test('a newer open supersedes a pending '+action+' before replacement verification commits',async t=>{
+    const {app,a,b,allowed,restart}=setup(t)
+    const c=randomUUID()
+    allowed.add(c)
+    await open(app,a)
+    const source=app.current
+    await app.request(source,'session',{action:'new'})
+    await open(app,a)
+    const key=source.key
+    const entered=Promise.withResolvers(), release=Promise.withResolvers()
+    app.bridge.activeThreadIds=async ids=>{
+      entered.resolve()
+      await release.promise
+      return new Set(ids)
+    }
+    let pending
+    if (action==='transfer') {
+      await open(app,b)
+      threadList(app,[{id:a,title:'原会话'}])
+      const {items:[choice]}=await options(app,app.current)
+      pending=transfer(app,app.current,choice.key)
+    } else pending=unbindCurrent(app,source)
+    await entered.promise
+    await open(app,c)
+    const latest=app.current.doc.id
+    release.resolve()
+    const result=await pending.catch(error=>({status:error.status}))
+    assert.equal(result.openUrl,undefined)
+    assert.equal(result.status,409)
+    assert.equal(app.list().currentId,latest)
+    assert.equal(source.task.data.current,a)
+    assert.equal(app.addresses.threads.get(key),a)
+    const next=await restart()
+    assert.equal(next.library.ordinaryOwner(a).id,source.task.id)
+    assert.equal(next.library.sessionOwner(source.task.id).data.current,a)
+  })
+}
 
 test('a transfer confirmation applies only to the owner shown when the chat was selected',async t=>{
   const {app,a,b,allowed}=setup(t)
@@ -888,6 +1015,130 @@ test('a failed binding write leaves the current chat intact on manual and automa
     assert.equal(data.sessions.find(s=>s.id===previous).project.path,project.path)
   }
   assert.equal((await unbindCurrent(next,v)).session.currentId,previous)
+})
+
+async function checkBusyChat(t,app,v,currentId) {
+  const {session}=app.state(v)
+  assert.equal(session.currentId,currentId)
+  assert.equal(session.status,'connected')
+  app.bridge.setArchived=t.mock.fn()
+  await assert.rejects(app.pageRequest(v,v.key,'sessionarchive',{
+    documentId:v.doc.id,currentId,threadId:currentId,archived:true
+  }),/正在处理请求/)
+  assert.equal(app.bridge.setArchived.mock.callCount(),0)
+  assert.equal(session.busy,true)
+}
+
+test('reopening a busy chat from the menu or history never marks it idle before its next poll',async t=>{
+  for (const entry of ['menu','menu during poll','history']) await t.test(entry,async t=>{
+    const {app,a,verified}=setup(t)
+    clearInterval(app.timer)
+    await open(app,a)
+    const v=app.current, documentId=v.doc.id
+    const {currentId}=(await app.request(v,'session',{action:'new'})).session
+    const reply=Promise.withResolvers()
+    app.bridge.read=()=>reply.promise
+    app.poll()
+    if (entry==='menu during poll') await app.command({action:'open',docId:documentId})
+    reply.resolve({busy:true,turns:[]})
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(app.state(v).session.busy,true)
+    if (entry==='menu') await app.command({action:'open',docId:documentId})
+    if (entry==='history') {
+      await restore(app,v,a)
+      assert.equal(app.state(v).session.busy,false)
+      await restore(app,v,currentId)
+    }
+    assert.deepEqual(verified,entry==='history'?[currentId]:[])
+    await checkBusyChat(t,app,v,currentId)
+    app.bridge.read=async()=>({busy:false,turns:[]})
+    app.poll()
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(app.state(v).session.busy,false)
+  })
+})
+
+test('a failed or superseded switch keeps the latest poll from the original conversation',async t=>{
+  for (const outcome of ['failed','superseded']) await t.test(outcome,async t=>{
+    const {app,a}=setup(t)
+    clearInterval(app.timer)
+    await open(app,a)
+    const v=app.current
+    const {currentId}=(await app.request(v,'session',{action:'new'})).session
+    const reply=Promise.withResolvers(), verification=Promise.withResolvers()
+    app.bridge.read=()=>reply.promise
+    app.bridge.checkOrdinary=()=>verification.promise
+    app.poll()
+    const switching=restore(app,v,a)
+    assert.equal(app.state(v).session.status,'connecting')
+    reply.resolve({busy:true,turns:[]})
+    await new Promise(resolve=>setImmediate(resolve))
+    if (outcome==='failed') {
+      verification.reject(Error('无法核对会话'))
+      await assert.rejects(switching,/无法核对会话/)
+    } else {
+      await app.command({action:'newDraft'})
+      verification.resolve(true)
+      assert.deepEqual(await switching,{cancelled:true})
+      assert.notEqual(app.current,v)
+    }
+    await checkBusyChat(t,app,v,currentId)
+  })
+})
+
+test('repeated history switches share a slow read but never collect from the replaced watcher',async t=>{
+  const {app,a}=setup(t)
+  clearInterval(app.timer)
+  await open(app,a)
+  const v=app.current
+  const {currentId}=(await app.request(v,'session',{action:'new'})).session
+  await save(app,'原文')
+  const held=Promise.withResolvers(), reads=[]
+  const answer=(id,after)=>({id,text:'```diff\n@@ '+v.doc.synced+' @@\n-原文\n+'+after+'\n```'})
+  app.bridge.read=(id,after)=>{
+    reads.push({id,after})
+    return held.promise
+  }
+  app.poll()
+  for (let i=0;i<8;i++) {
+    await restore(app,v,a)
+    await restore(app,v,currentId)
+    app.poll()
+  }
+  held.resolve({busy:true,checkedThrough:'old',turns:[answer('old','旧建议')]})
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(reads.length,1)
+  assert.equal(v.session.busy,false)
+  assert.deepEqual(app.state(v).suggestions,[])
+  app.bridge.read=async(id,after)=>{
+    reads.push({id,after})
+    return {busy:false,checkedThrough:'new',turns:after ? [] : [answer('new','新建议')]}
+  }
+  app.poll()
+  await new Promise(resolve=>setImmediate(resolve))
+  v.watching.get(currentId).next=0
+  app.poll()
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual(reads.map(r=>r.after),[undefined,undefined,'new'])
+  assert(reads.every(r=>r.id===currentId))
+  assert.deepEqual(app.state(v).suggestions.map(s=>s.after),['新建议'])
+  assert.equal(disk(app),'原文')
+})
+
+test('archiving a background read-only chat releases verification without changing the active chat',async t=>{
+  const {app,a}=setup(t)
+  clearInterval(app.timer)
+  await open(app,a)
+  const v=app.current
+  const {currentId:threadId}=(await app.request(v,'session',{action:'new'})).session
+  await restore(app,v,a)
+  const forgotten=[]
+  app.bridge.forget=id=>forgotten.push(id)
+  app.bridge.setArchived=async()=>{}
+  await app.request(v,'sessionarchive',{documentId:v.doc.id,currentId:a,threadId,archived:true})
+  assert.deepEqual(forgotten,[threadId])
+  assert(!v.watching.has(threadId))
+  assert.equal(app.state(v).session.currentId,a)
 })
 
 test('a pending automatic switch keeps new edits and excludes overlapping session changes',async t=>{

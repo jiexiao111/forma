@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { Failure } from './failure.mjs'
 import { canRenameFolder, documentTarget } from './rename.mjs'
 import { folderChoice } from './recent-folders.mjs'
+import { applyFileChanges } from './workspace.mjs'
 
 const stale=()=>new Failure('文件或任务已变化，请重新打开列表后再试。',409)
 const inside=(file,dir)=>file===dir || file?.startsWith(dir+path.sep)
@@ -107,5 +108,5 @@ export function resolveTrash(app,decision) {
     throw error
   }
   library.commitFileOperation(current,patches,staged,()=>app.trash(current))
-  for (const [id,next] of switches) app.views.get(id)?.workspace.afterRemoval(next)
+  applyFileChanges(app,patches,switches)
 }

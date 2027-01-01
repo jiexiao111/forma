@@ -120,7 +120,7 @@ button,header,footer,#reviewTop {user-select:none;-webkit-user-select:none}
   display:flex;flex-direction:column;position:absolute;padding:5px;background:var(--paper);
   box-shadow:var(--float);border:1px solid var(--hair);border-radius:10px;animation:reveal 140ms ease-out
 }
-#filesPanel {top:calc(100% - 1px);right:max(6px, var(--bar-edge) - 5px);z-index:9;width:min(300px,100% - 12px);max-height:calc(100dvh - 106px);transform-origin:top right}
+#filesPanel {top:calc(100% - 1px);right:max(6px, var(--bar-edge) - 5px);z-index:9;width:min(300px,100% - 12px);max-height:calc(100dvh - 106px);transform-origin:top right;overflow:auto;overscroll-behavior:contain}
 #foldersPanel {top:calc(100% + 2px);left:0;z-index:12;width:min(300px,100vw - var(--bar-edge) - 40px);max-height:calc(100dvh - 64px);transform-origin:top left}
 #foldersPanel h2 {margin:3px 7px 4px;color:var(--muted);font-size:.75rem;font-weight:500}
 .folder-heading {display:flex;align-items:center;flex:none;margin-bottom:2px}
@@ -135,7 +135,7 @@ button,header,footer,#reviewTop {user-select:none;-webkit-user-select:none}
 :is(#taskFilter,#bindFilter):focus-within {border-color:var(--ring);box-shadow:0 0 0 1px var(--ring)}
 #taskSearch,#bindSearch {flex:1;min-width:0;min-height:29px;padding:0;border:0;background:none;color:var(--ink);font:inherit;outline:0}
 :is(#taskSearch,#bindSearch)::placeholder {color:var(--muted);opacity:1}
-#foldersPanel #folderList {max-height:min(50dvh,24rem)}
+#foldersPanel #folderList {max-height:24rem}
 #foldersPanel #pickFolder {flex:none}
 @media (pointer:coarse) {
   #backToRecent {width:44px}
@@ -155,21 +155,23 @@ button,header,footer,#reviewTop {user-select:none;-webkit-user-select:none}
 #fileList,#folderList {min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
 #fileList button,#newFile,#upDirectory,#folderList button,#pickFolder {display:flex;justify-content:flex-start;width:100%;min-height:32px;gap:7px}
 #upDirectory {flex:none;font-weight:580;margin-bottom:2px}
+#fileList:not(:empty) {min-height:32px}
 #fileList .directory-open svg {color:var(--muted)}
 #fileList[aria-busy=true] button {cursor:progress}
 #fileList button:focus-visible,#folderList button:focus-visible {outline-offset:-2px}
-#fileList button[aria-current=true],#folderList button[aria-current=true] {background:var(--track);font-weight:550}
+#fileList button[aria-current=true],#folderList button[aria-current=true] {background:var(--tint);font-weight:550}
 #folderList .item-open svg {color:var(--muted)}
 #fileList button[aria-current=true] svg,#folderList button[aria-current=true] svg {color:var(--accent)}
 .file-name {flex:1;text-align:left}
 /* Keep distinguishing suffixes and parent paths visible before a file action. */
-#folderList .folder-path {display:block;text-align:left}
-#folderList .folder-path .file-name {display:inline-block;max-width:100%;vertical-align:top}
-#folderList .folder-path,#folderList .file-name,#fileList .file-name {
+#folderList .folder-path,#documentDirectory {display:block;text-align:left}
+#folderList .folder-path .file-name,#documentDirectory .file-name {display:inline-block;max-width:100%;vertical-align:top}
+#folderList .folder-path,#folderList .file-name,#fileList .file-name,#documentDirectory,#documentDirectory .file-name {
   white-space:normal;overflow-wrap:anywhere
 }
 .item-row {display:flex;align-items:center;flex-wrap:wrap;border-radius:6px}
-.item-row:has([aria-current=true]),.item-row:has(.item-action[aria-expanded=true]) {background:var(--track)}
+.item-row:has([aria-current=true]) {background:var(--tint)}
+.item-row:has(.item-action[aria-expanded=true]) {background:var(--track)}
 #fileList .item-open,#folderList .item-open {flex:1;min-width:0}
 #folderList .item-action,#fileList .item-action {
   width:32px;justify-content:center;color:var(--muted);padding:0
@@ -234,6 +236,7 @@ button,header,footer,#reviewTop {user-select:none;-webkit-user-select:none}
 #historyButtons > div {content-visibility:auto;contain-intrinsic-size:auto 44px}
 #sessionPanel .session-row {display:flex;flex-wrap:wrap;align-items:center;border-radius:6px}
 #sessionPanel .session-row a {flex:1;min-width:0}
+#sessionPanel .session-row a[aria-disabled=true] {opacity:.5;cursor:default;background:none}
 #sessionPanel .session-more {width:32px;justify-content:center;padding:0;color:var(--muted)}
 #sessionPanel .session-row:has([aria-expanded=true]) {background:var(--track)}
 #sessionPanel .session-more[aria-expanded=true] {background:var(--hover)}
@@ -272,7 +275,7 @@ button,header,footer,#reviewTop {user-select:none;-webkit-user-select:none}
   background:var(--amber);color:var(--alert);overflow-wrap:anywhere
 }
 #notice,#failure {display:flex;justify-content:space-between;align-items:center;gap:10px}
-#notice:not(.warning) {background:var(--tint);color:var(--accent)}
+#notice:not(.warning) {background:var(--track);color:var(--type)}
 #messages button {flex:none;background:var(--paper)}
 #messages .actions {flex-wrap:wrap;gap:5px}
 #notice button {background:none}
@@ -374,7 +377,6 @@ kbd + kbd {margin-right:3px}
   border:0;outline:0;
   resize:none;overflow:hidden;overflow-wrap:anywhere
 }
-.md-table-preview .md-image {max-width:min(14em,50vw)}
 .md-table-grip {
   position:absolute;z-index:2;min-height:0;padding:0;gap:0;opacity:0;
   color:var(--muted);background:var(--paper);border:1px solid var(--hair);border-radius:5px;
@@ -476,6 +478,8 @@ kbd + kbd {margin-right:3px}
   text-indent:0;white-space:normal;overflow-wrap:anywhere;
   color:var(--muted);font:400 .8125rem/1.5 var(--ui)
 }
+/* Leave room for adjacent text, even before the browser assigns column widths. */
+:is(#editor,#fileReader) .md-table-preview .md-image {max-width:min(14em,50vw)}
 :is(#editor,#fileReader) .md-image img {display:block;width:auto;max-width:100%;height:auto;margin-inline:auto}
 :is(#editor,#fileReader) button.md-image {min-width:24px;min-height:24px}
 :is(#editor,#fileReader) button.md-image:hover {outline:1px solid var(--ring);outline-offset:2px}
@@ -550,28 +554,43 @@ body.keyboard #imageViewport:focus-visible {outline:2px solid var(--ring);outlin
 #selectionTools button:enabled:is(:hover,:focus-visible) {background:#3a584f;color:#fff}
 #selectionTools button:focus-visible {outline-color:#a7ebce;outline-offset:-1px}
 /* Keep save state, three modes and review on one row at sidebar widths. */
-footer {min-height:42px;gap:6px;flex-wrap:wrap;justify-content:space-between;color:var(--muted);white-space:nowrap;padding:5px var(--bar-edge);border-top:1px solid var(--hair)}
-.file-status {flex:1;gap:6px}
-footer button {gap:4px;padding:4px 7px;font-weight:480}
+footer {
+  container-type:inline-size;min-height:42px;flex-wrap:wrap;gap:clamp(2px,3vw - .5rem,6px);
+  color:var(--muted);white-space:nowrap;border-top:1px solid var(--hair);
+  padding:5px clamp(6px,7.5vw - 1.5rem,var(--bar-edge));
+  --button-pad:clamp(2px,4vw - .75rem,7px)
+}
+/* Review scopes and counts take their natural width. Use the remaining
+   space for the save label, then the character count. */
+.file-status {flex:1 0 24px;container-type:inline-size;gap:6px}
+@container (width < 16em) { #count {display:none} }
+@container (width < 6.5em) { #save span {display:none} }
+footer button {gap:clamp(2px,var(--button-pad),4px);padding:4px var(--button-pad);font-weight:480}
 footer svg {height:14px;width:14px}
-#save {margin-left:-6px;padding-inline:6px}
+#save {margin-left:-2px;min-width:24px;padding-inline:4px}
 #save span {min-width:4em;text-align:left}
 #save[data-warn=true],#save[data-warn=true] svg {color:var(--alert)}
 #count,#pendingCount,#position {font-variant-numeric:tabular-nums}
 #count {padding-left:10px;border-left:1px solid var(--hair)}
 #modes {display:flex;gap:1px;padding:2px;border-radius:7px;background:var(--track);color:var(--muted)}
-#modes button {padding:3px 8px;min-height:26px;border-radius:5px}
+#modes button {padding:3px var(--button-pad);min-width:24px;min-height:26px;border-radius:5px}
 #modes button[aria-pressed=true] {color:var(--ink);background:var(--paper);box-shadow:0 1px 3px #0002;font-weight:550}
-.review-entry {display:flex;align-items:center;gap:1px;padding:2px;border-radius:7px;box-shadow:inset 0 0 0 1px var(--hair)}
+.review-entry {display:flex;align-items:center;gap:1px;margin-inline-start:auto;padding:2px;border-radius:7px;box-shadow:inset 0 0 0 1px var(--hair)}
 .review-label {padding:0 4px 0 6px}
 .review-entry:has(#taskPending[hidden]) .review-label {display:none}
-.review-entry button {min-height:26px;border-radius:5px;padding:3px 6px;color:var(--ink)}
+.review-entry button {min-height:26px;border-radius:5px;padding:3px min(6px,var(--button-pad));color:var(--ink)}
 .review-entry button:disabled {opacity:1;color:var(--muted)}
 .review-entry button:hover:enabled,#pending[aria-pressed=true] {background:var(--tint);color:var(--accent)}
 .review-entry:has(#taskPending:not([hidden])) #pending {position:relative}
 .review-entry:has(#taskPending:not([hidden])) #pending::after {content:"";position:absolute;right:-1px;height:14px;border-right:1px solid var(--hair)}
-.review-count {background:var(--track);color:var(--muted);font-size:.6875rem;font-weight:600;font-variant-numeric:tabular-nums;min-width:16px;padding:1px 4px;border-radius:4px}
+.review-count {background:var(--track);color:var(--muted);font-size:.6875rem;font-weight:600;font-variant-numeric:tabular-nums;min-width:16px;padding:1px min(4px,var(--button-pad));border-radius:4px}
 #pending:enabled .review-count,#taskPending.has-pending .review-count {background:var(--accent);color:var(--on-accent)}
+@container (width < 34rem) { #modes svg {display:none} }
+@container (width < 28rem) { .review-label {display:none} }
+@container (width < max(330px,19rem)) {
+  #modes span {display:none}
+  #modes svg {display:block}
+}
 /* Review uses the manuscript's text margins and line height. */
 #review {display:flex;flex-direction:column;overflow:hidden}
 #reviewTop {min-height:36px;flex-wrap:wrap;padding:3px calc(var(--inset) - 6px);gap:4px;border-bottom:1px solid var(--hair);color:var(--type)}
@@ -636,8 +655,7 @@ body.keyboard #comparison:focus {outline:2px solid var(--ring)}
 }
 @media(max-width:309px),(max-width:19em) {
   #taskTabs {gap:8px}
-  .brand,#save span {display:none}
-  #save {min-width:28px}
+  .brand {display:none}
   #bulk {order:2;width:100%;justify-content:flex-end}
 }
 @media(max-width:16em) {
@@ -662,12 +680,9 @@ body.keyboard #comparison:focus {outline:2px solid var(--ring)}
   #reviewTop :is(#previous,#nextButton,#done) {min-width:40px}
   #modes button {min-width:44px}
   .shortcuts {display:none}
-  @media(max-width:355px),(max-width:22em) {
-    #save svg {display:none}
-    #save {min-width:44px}
-  }
+  .file-status {flex-basis:44px}
+  #save {min-width:44px}
   @media(max-width:309px),(max-width:19em) {
-    #save svg {display:block}
     #modes button {min-width:36px}
   }
 }
@@ -689,7 +704,7 @@ body.keyboard #comparison:focus {outline:2px solid var(--ring)}
 .tr-bar {display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:none;padding:10px var(--tr-pad)}
 .tr-heading {gap:2px;padding-right:calc(var(--tr-pad) - 6px)}
 #taskReviewTitle {font-size:.9375rem;font-weight:620;outline:none}
-#trTotal {margin:0 auto 0 8px;font-size:.75rem;color:var(--muted)}
+#trTotal {flex:1;margin-left:8px;font-size:.75rem;color:var(--muted);text-wrap:balance}
 .tr-heading button {color:var(--muted)}
 .tr-heading svg {width:16px;height:16px}
 .tr-filter {background:var(--desk);padding-block:4px;justify-content:space-between}
@@ -710,7 +725,8 @@ body.keyboard #comparison:focus {outline:2px solid var(--ring)}
 #taskReview input:focus-visible {outline-offset:2px}
 .tr-body {overflow:auto;overscroll-behavior:contain;min-height:48px}
 #trList {padding:6px calc(var(--tr-pad) - 8px)}
-#trStatus {overflow:auto;max-height:20dvh;padding:8px var(--tr-pad);color:var(--muted);overflow-wrap:anywhere}
+#trStatus {flex:none;overflow:auto;max-height:20dvh;padding:8px var(--tr-pad);color:var(--muted);overflow-wrap:anywhere}
+#trStatus.warning {color:var(--alert);background:var(--amber)}
 #trStatus:empty {display:none}
 .tr-empty {padding:20px 0;text-align:center;color:var(--muted)}
 .tr-notice {background:var(--amber);color:var(--alert);padding:7px 9px;margin-bottom:6px;border-radius:6px;overflow-wrap:anywhere}
@@ -728,8 +744,8 @@ body.keyboard #comparison:focus {outline:2px solid var(--ring)}
 .tr-icon use[href="#folderIcon"] {color:var(--accent)}
 .tr-label {display:flex;gap:2px 8px;flex-wrap:wrap;min-width:0}
 .tr-name {overflow-wrap:anywhere}
-.tr-line>details>summary:has(.tr-file) {padding-block:0;gap:0;align-items:center}
-.tr-line>details>summary:has(.tr-file) .tr-chevron {margin:0 5px 0 0}
+.tr-line>details>summary:has(.tr-file) {padding-block:0;gap:0}
+.tr-line>details>summary:has(.tr-file) .tr-chevron {margin:calc((var(--tr-row) - 13px) / 2) 5px 0 0}
 .tr-file {
   min-width:0;flex:1;align-items:flex-start;justify-content:flex-start;text-align:left;
   line-height:var(--detail-leading);padding:calc((var(--tr-row) - var(--detail-leading)) / 2) 0
@@ -800,8 +816,6 @@ body.keyboard #comparison:focus {outline:2px solid var(--ring)}
   .tr-cases button {min-height:44px}
 }
 @media (max-width:400px) {
-  #trTotal {display:none}
-  #taskReviewTitle {margin-right:auto}
   .tr-change {margin-right:4px}
   .tr-actions button {padding-inline:8px}
 }
@@ -820,22 +834,27 @@ body.keyboard #comparison:focus {outline:2px solid var(--ring)}
 .tr-change summary {padding-block:6px}
 
 /* The comment list opens above its footer control and never narrows the manuscript. */
-#commentsToggle {gap:5px;border:1px solid var(--hair);height:30px;color:var(--ink)}
+#commentsToggle {border:1px solid var(--hair);height:30px;color:var(--ink)}
 #commentsToggle.marked .review-count {background:var(--accent);color:var(--on-accent)}
 #commentsToggle[aria-expanded=true] {background:var(--tint);color:var(--accent)}
-#commentsToggle.warning,#commentList small {color:var(--alert)}
+#commentsToggle.warning {background:var(--amber);color:var(--alert)}
+#commentsToggle.warning .review-count {background:var(--alert);color:var(--amber)}
+#commentList small {color:var(--alert)}
 #draftDelete {margin-right:auto}
 #draftDelete,.comment-remove {color:var(--removed)}
 #commentsPanel {
+  --comment-pad:clamp(3px,5dvh - 1rem,10px);
   position:absolute;right:var(--bar-edge);bottom:6px;z-index:6;
   width:min(370px,calc(100% - 2 * var(--bar-edge)));max-height:min(540px,calc(100% - 12px));
   display:flex;flex-direction:column;overflow:auto;overscroll-behavior:contain;
   border-radius:13px;border:1px solid var(--hair);background:var(--paper);color:var(--ink);
   box-shadow:var(--float);font-size:var(--detail-size);line-height:var(--detail-leading)
 }
-#commentsPanel .draft-head {padding:8px 12px;border-bottom:1px solid var(--hair)}
+#commentsPanel .draft-head {padding:min(8px,var(--comment-pad)) 12px;border-bottom:1px solid var(--hair)}
 #commentsStatus,#commentMessage,#commentSource {font-size:.75rem;color:var(--muted)}
-#commentSource {padding:5px 13px;overflow-wrap:anywhere;background:var(--desk);max-height:5.5em;overflow:auto;flex:none}
+#commentsStatus.warning,#draftStatus.warning,#commentMessage.warning {color:var(--alert)}
+#commentsStatus.warning,#draftStatus.warning {font-weight:600}
+#commentSource {padding:min(5px,var(--comment-pad)) 13px;overflow-wrap:anywhere;background:var(--desk);max-height:5.5em;overflow:auto;flex:none}
 #commentConflict {padding:7px 13px 0;font-size:.75rem}
 #commentConflict strong {display:block;color:var(--alert)}
 #commentOther {margin:4px 0 8px;padding:6px 9px;max-height:min(132px,20dvh);white-space:pre-wrap;overflow-wrap:anywhere;background:var(--amber);border-radius:6px}
@@ -843,59 +862,25 @@ body.keyboard #comparison:focus {outline:2px solid var(--ring)}
 #commentOther p+p {margin-top:6px}
 #commentList,#commentSides,#commentOther {overflow:auto;overscroll-behavior:contain}
 #commentList:not(:empty) {min-height:68px}
-#commentList article {padding:10px 13px}
+#commentList article {padding:var(--comment-pad) 13px}
 #commentList article+article {border-top:1px solid var(--hair)}
 #commentList article>div {display:flex;align-items:start;gap:6px}
 .comment-quote {flex:1;min-width:0;justify-content:flex-start;text-align:left;align-items:baseline;line-height:1.5;padding:2px 4px 2px 0}
 .comment-quote b {min-width:18px;text-align:center;border-radius:8px 8px 8px 2px;font-size:.6875rem;background:var(--tint);color:var(--accent)}
 .comment-quote span {display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;white-space:pre-line}
 .comment-remove {font-size:.75rem;padding:2px 4px;flex:none}
-#commentList textarea {display:block;width:100%;font:inherit;color:var(--type);margin-top:6px;padding:6px 8px;resize:vertical;border:1px solid var(--hair);border-radius:7px;background:var(--paper)}
+#commentList textarea {
+  display:block;width:100%;font:inherit;color:var(--type);resize:vertical;
+  margin-top:min(6px,var(--comment-pad));padding:min(6px,var(--comment-pad)) 8px;
+  border:1px solid var(--hair);border-radius:7px;background:var(--paper)
+}
 #commentList textarea:focus-visible {outline:2px solid var(--ring);outline-offset:1px}
 #commentList textarea::placeholder {color:var(--muted)}
-#commentMessage {padding:10px 13px;overflow-wrap:anywhere}
+#commentMessage {padding:var(--comment-pad) 13px;overflow-wrap:anywhere}
 #commentSides {padding:0 8px 6px;min-height:48px}
 #commentSides button {width:100%;text-align:left;padding:5px;overflow-wrap:anywhere}
-#commentsPanel .draft-actions {padding:9px 12px;border-top:1px solid var(--hair);flex-wrap:wrap;gap:7px}
+#commentsPanel .draft-actions {flex-shrink:0;padding:min(9px,var(--comment-pad)) 12px;border-top:1px solid var(--hair);flex-wrap:wrap;gap:7px}
 #commentsPanel .draft-actions:not(:has(button:not([hidden]))) {display:none}
-#commentsPanel .draft-actions button {min-height:29px;border:1px solid var(--hair);border-radius:7px}
-#commentMain,#commentCheck,#commentMerge {background:var(--accent);color:var(--on-accent)}
-#commentMain:enabled:hover,#commentCheck:enabled:hover,#commentMerge:enabled:hover {background:var(--strong)}
-
-/* Leave room for two four-digit review counts before dropping mode labels. */
-@media(max-width:700px) {
-  footer {gap:3px;padding-inline:10px}
-  #modes button {padding-inline:4px}
-  .review-entry button,#commentsToggle {gap:3px;padding-inline:4px}
-  .review-label {padding-inline:3px}
-}
-@media(max-width:630px),(max-width:35em) { #count {display:none} }
-@media(max-width:570px),(max-width:35em) {
-  .file-status {flex:none}
-  :where(footer:has(#taskPending:not([hidden]))) #modes svg {display:none}
-}
-@media(max-width:505px) {
-  #save span {display:none}
-  #save svg {display:block}
-}
-@media(max-width:460px) {
-  .review-entry {gap:0}
-  .review-entry button {padding-inline:3px}
-  .review-count {padding-inline:2px}
-}
-@media(max-width:430px) {
-  footer {padding-inline:6px}
-  #save {margin-left:-2px;padding-inline:4px;min-width:24px}
-  #modes button {min-width:24px}
-}
-@media(max-width:419px),(max-width:26em) { #modes svg {display:none} }
-@media(max-width:390px) {
-  .review-label {display:none}
-  #modes button {padding-inline:3px}
-}
-@media(max-width:355px),(max-width:22em) {
-  footer {gap:2px}
-  #modes span {display:none}
-  #modes svg {display:block}
-  .review-entry button,#commentsToggle {gap:2px;padding-inline:2px}
-}
+#commentsPanel .draft-actions button {padding-inline:clamp(4px,5vw - .5rem,10px);min-height:29px;border:1px solid var(--hair);border-radius:7px}
+#commentsPanel :is(#commentRetry,#commentMain,#commentCheck,#commentMerge):enabled {background:var(--accent);color:var(--on-accent)}
+#commentsPanel :is(#commentRetry,#commentMain,#commentCheck,#commentMerge):enabled:hover {background:var(--strong)}

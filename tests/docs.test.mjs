@@ -218,7 +218,7 @@ test('从同一份快照核对控件、服务上限与审阅规则，区分计�
   change('web/index.html','>批量拒绝</button>','>拒绝所选</button>')
   change('service/materials.mjs',/uploadLimit\s*=\s*32/,'uploadLimit=16')
   change('docs/guide/编辑与排版/引用素材.md','512 KB','512 MB')
-  change('docs/guide/协作改稿/批量审阅.md',/拒绝会清除选中的冲突建议/,'批量拒绝也跳过冲突')
+  change('docs/guide/协作改稿/批量审阅.md',/拒绝会?清除选中的冲突建议/,'批量拒绝也跳过冲突')
   change('docs/design/审阅改稿/批量审阅.md','跳过冲突','不会跳过冲突')
   change('docs/guide/协作改稿/逐条审阅.md','「全部接受」','`「全部接受」`')
   change('PRODUCT.md','## 已实现的能力','## 已实现的能力\n\n可以导出 HTML。\n\n在浮动工具栏中选择「润色」。')

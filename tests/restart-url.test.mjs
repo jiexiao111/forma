@@ -77,6 +77,28 @@ test('refreshing the same two URLs after restart restores their own documents an
   }
 })
 
+test('old sidebar and browser pages can recover without reordering recent files after restart',async t=>{
+  const {app,ordinary,restart}=await setup(t)
+  await app.fromThread({action:'open',threadId:ordinary})
+  const task=app.current
+  const sibling=await app.request(task,'create',{documentId:task.doc.id,name:'另一篇'})
+  const older=await app.command({action:'newDraft'})
+  const latest=await app.command({action:'newDraft'})
+  const recent=app=>app.list().recent.map(d=>d.id)
+  const before=recent(app)
+  assert.equal(before[0],latest.docId)
+  const next=await restart()
+  assert.equal((await refresh(older.browserUrl)).id,older.docId)
+  assert.equal((await refresh(task.url)).id,sibling.id)
+  assert.deepEqual(recent(next),before)
+  const again=await restart()
+  assert.deepEqual(recent(again),before)
+  assert.equal((await again.fromThread({action:'read',threadId:ordinary})).document,sibling.name)
+  assert.deepEqual(recent(again),before)
+  await again.fromThread({action:'open',threadId:ordinary})
+  assert.equal(recent(again)[0],sibling.id)
+})
+
 test('concurrent profiles stay separate and reject foreign and unknown workbench keys after restart',async t=>{
   const left=await setup(t), right=await setup(t)
   const {browserUrl,url}=await left.app.command({action:'newDraft'})

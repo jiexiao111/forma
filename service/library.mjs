@@ -3,11 +3,11 @@ import { isUtf8 } from 'node:buffer'
 import { finishWrite } from './file-sync.mjs'
 import path from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
-import { revision, snapshot, instructions, decode, proposals, reviewItems, latestSuggestionIds,
+import { revision, snapshot, instructions, decode, proposals, reviewItems, reviewSelection,
   merge, ownEdits, continueEdit, queueEdits } from './review.mjs'
 import { containsDirectory } from './task-directories.mjs'
 import {rememberOrigins,indexProgress} from './spec.mjs'
-import {Failure} from './failure.mjs'
+import {AcceptanceInterrupted,Failure} from './failure.mjs'
 export {Failure}
 
 export const MAX_BYTES = 8 * 1024 * 1024
@@ -22,6 +22,18 @@ export function isOrdinary(item,threadId) {
 
 // Older Forma-created read-only bindings lack an explicit kind.
 export const sessionKind = s => s.kind==='ordinary' ? 'ordinary' : 'readonly'
+
+// Joining a task can change the reference counts of nested files without
+// touching the Markdown. Recency and the active file have no such effect.
+function changedMemberRoots(previous,current) {
+  const root=task=>task && !task.single && !task.closed ? task.folder : undefined
+  const from=root(previous),to=root(current)
+  if (from!==to) return [from,to].filter(Boolean)
+  if (!from) return []
+  const before=previous.members,after=current.members
+  if (before===after || before.length===after.length && before.every((id,i)=>id===after[i])) return []
+  return [from]
+}
 
 // Keep recency independent of creation dates, polling and wall-clock changes.
 // In older records the current chat may not be the first entry.
@@ -52,7 +64,7 @@ export function atomicWrite(file, body, mode = 0o600, check) {
       fs.writeFileSync(fd,body)
       finishWrite(fd,mode)
     } finally { fs.closeSync(fd) }
-    if (check) check()
+    if (check) check(tmp)
     fs.renameSync(tmp,file)
   } finally {
     try { fs.unlinkSync(tmp) } catch (e) { if (e.code !== 'ENOENT') throw e }
@@ -66,6 +78,29 @@ function readJson(file, initial) {
 
 function diskVersion(body) {
   return createHash('sha256').update(body).digest('hex')
+}
+
+// A failed move or Trash request can return after another file has taken
+// its place. Rollback must prove the same identity as startup recovery.
+function matchesOperation({file,identity}) {
+  try {
+    const entry=fs.lstatSync(file,{bigint:true})
+    return [entry.dev,entry.ino,entry.birthtimeNs].join('/')===identity &&
+      (entry.isDirectory() || (entry.isFile() && entry.nlink===1n)) &&
+      fs.realpathSync.native(file)===file
+  } catch { return false }
+}
+
+const fileIdentity=stat=>[stat.dev,stat.ino,stat.birthtimeMs].join('/')
+
+// Reviews use normalized text. Delivery must predict the exact UTF-8 bytes
+// saved by the editor, including when a batch is accepted in several steps.
+export function documentSource(raw) {
+  return {text:raw.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n'),bom:raw.startsWith('\uFEFF'),crlf:raw.includes('\r\n')}
+}
+
+export function documentBody(text,{bom,crlf}) {
+  return (bom?'\uFEFF':'') + (crlf?text.replaceAll('\n','\r\n'):text)
 }
 
 export function readFile(file,{rejectLinks=false}={}) {
@@ -83,10 +118,7 @@ export function readFile(file,{rejectLinks=false}={}) {
     const bytes = fs.readFileSync(fd)
     if (bytes.includes(0)) throw new Failure('请选择 UTF-8 编码的 Markdown 文件。')
     if (!isUtf8(bytes)) throw new Failure('这份文档不是有效的 UTF-8 文本。')
-    const raw = bytes.toString('utf8')
-    const text = raw.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n')
-    const version = diskVersion(bytes)
-    return { text, version, crlf:raw.includes('\r\n'), bom:raw.startsWith('\uFEFF'), mode:stat.mode }
+    return {...documentSource(bytes.toString('utf8')),version:diskVersion(bytes),mode:stat.mode,identity:fileIdentity(stat)}
   } catch(e) {
     if (e instanceof Failure) throw e
     if (e.code === 'ENOENT') throw new Failure('找不到这份文档，可能已被移动或删除。请重新打开。',404)
@@ -190,19 +222,25 @@ export class Library {
   // the index last. Only this transaction and startup recovery can write
   // the index while the journal is pending.
   commitFileOperation(source,patches,staged,apply,undo) {
-    let journaled=false, interrupted=false
+    let journal, interrupted=false
     try {
       this.requireCurrentIndex()
-      if (undo && !patches.size) return apply()
+      if (undo && !patches.size) {
+        apply()
+        this.onFilesChanged?.({paths:[source.file,source.target]})
+        return
+      }
       const next=this.index.map(r=>patches.has(r) ? {...r,...patches.get(r)} : r).concat(staged)
       const updated=JSON.stringify(next)
       if (undo) {
-        this.#stageFileOperation(source,fs.readFileSync(this.indexPath),next)
-        journaled=true
+        journal=this.#stageFileOperation(source,fs.readFileSync(this.indexPath),next)
         apply()
         try { atomicWrite(this.indexPath,updated) }
         catch (error) {
-          try { undo() }
+          try {
+            if (!matchesOperation(journal)) throw error
+            undo()
+          }
           catch {
             interrupted=true // Recovery still needs the staged records.
             throw new Failure('文件位置已改变，但关联未能保存。请重启 Forma 并在访达中确认文件位置。',500)
@@ -210,22 +248,26 @@ export class Library {
           throw error
         }
       } else {
-        this.#stageFileOperation(source,updated,this.index)
-        journaled=true
+        journal=this.#stageFileOperation(source,updated,this.index)
         atomicWrite(this.indexPath,updated)
         try { apply() }
         catch (error) {
           interrupted=true
-          atomicWrite(this.indexPath,JSON.stringify(this.index))
+          try {
+            if (!matchesOperation(journal)) throw error
+            atomicWrite(this.indexPath,JSON.stringify(this.index))
+          } catch {
+            throw new Failure('无法确认是否已移到废纸篓。请重启 Forma 并在访达中确认文件位置。',500)
+          }
           interrupted=false
           throw error
         }
       }
     } catch (error) {
-      if (!interrupted || !undo) this.discardStaged(staged)
+      if (!interrupted) this.discardStaged(staged)
       throw error
     } finally {
-      if (journaled && !interrupted) this.#finishFileOperation()
+      if (journal && !interrupted) this.#finishFileOperation()
     }
     this.index.push(...staged)
     for (const [record,patch] of patches) {
@@ -233,6 +275,7 @@ export class Library {
       const opened=this.opened.get(record.id)
       if (opened) Object.assign(opened,patch)
     }
+    this.onFilesChanged?.({paths:[source.file,source.target]})
   }
 
   // Moves change disk first, Trash changes the index first. Persist the
@@ -245,15 +288,19 @@ export class Library {
       throw new Failure('文件位置已变化，请重新选择。',409)
     }
     const identity=[dev,ino,entry.birthtimeNs].join('/')
-    atomicWrite(this.fileOperationPath,JSON.stringify({identity,file:target,
-      expected:diskVersion(expected),recovery}))
-    this.fileOperationPending=true
+    const journal={identity,file:target,expected:diskVersion(expected),recovery}
+    atomicWrite(this.fileOperationPath,JSON.stringify(journal))
+    this.fileOperationPending=file
+    return journal
   }
 
   // A failed rollback leaves the live index stale until service restart.
   // Do not let an unrelated open or selection invalidate the recovery plan.
-  requireCurrentIndex() {
-    if (this.fileOperationPending) throw new Failure('上次文件操作未完成，请重启 Forma。',409)
+  requireCurrentIndex(file) {
+    const pending=this.fileOperationPending
+    if (pending && (!file || file===pending || file.startsWith(pending+path.sep))) {
+      throw new Failure('上次文件操作未完成，请重启 Forma。',409)
+    }
   }
 
   #finishFileOperation() {
@@ -265,21 +312,9 @@ export class Library {
   #recoverFileOperation() {
     const pending=readJson(this.fileOperationPath,null)
     if (!pending) return
-    const {file,identity,expected,recovery}=pending
-    if (diskVersion(fs.readFileSync(this.indexPath))===expected) {
-      let verified=false
-      try {
-        const entry=fs.lstatSync(file,{bigint:true})
-        verified=[entry.dev,entry.ino,entry.birthtimeNs].join('/')===identity &&
-          (entry.isDirectory() || (entry.isFile() && entry.nlink===1n)) &&
-          fs.realpathSync.native(file)===file
-      } catch {
-        // The destination may be offline, inaccessible or no longer a directory.
-        // Keep the existing index available to unrelated tasks.
-      }
-      if (verified && Array.isArray(recovery)) {
-        atomicWrite(this.indexPath,JSON.stringify(recovery))
-      }
+    const {expected,recovery}=pending
+    if (diskVersion(fs.readFileSync(this.indexPath))===expected && matchesOperation(pending) && Array.isArray(recovery)) {
+      atomicWrite(this.indexPath,JSON.stringify(recovery))
     }
     this.#finishFileOperation()
   }
@@ -413,7 +448,14 @@ export class Library {
     }
     return doc
   }
-  createDraftFile(requestedName) {
+  reserveDocument(file,staged,draft=false) {
+    this.requireCurrentIndex()
+    const fd=fs.openSync(file,'wx',0o600)
+    try {
+      if (staged) staged.created={file,stat:fs.fstatSync(fd),draft}
+    } finally { fs.closeSync(fd) }
+  }
+  createDraftFile(requestedName,staged) {
     // Reserve the directory first. Even an empty previous task must never
     // receive a new session, suggestions or material library by accident.
     this.requireCurrentIndex()
@@ -440,7 +482,7 @@ export class Library {
         try {
           fs.mkdirSync(folder,{mode:0o700})
           const file=path.join(folder,name)
-          try { fs.writeFileSync(file,'',{flag:'wx',mode:0o600}) }
+          try { this.reserveDocument(file,staged,true) }
           catch (error) {
             // Remove only the empty directory we just created.
             try { fs.rmdirSync(folder) } catch {}
@@ -453,38 +495,49 @@ export class Library {
     }
   }
   newDocument(ordinaryThreadId) {
-    const doc = this.open({path:this.createDraftFile()},ordinaryThreadId)
-    this.select(doc,{folder:path.dirname(doc.path),activeId:doc.id,members:[doc.id]})
-    // An offline draft may get its first chat only after a restart.
-    if (!ordinaryThreadId && this.defaultProject) {
-      doc.data.initialProjectId = this.defaultProject.id
-      doc.persist()
+    const staged=[]
+    try {
+      const doc=this.open({path:this.createDraftFile(undefined,staged),staged},ordinaryThreadId)
+      // An offline draft may get its first chat only after a restart.
+      if (!ordinaryThreadId && this.defaultProject) {
+        doc.data.initialProjectId=this.defaultProject.id
+        doc.persist()
+      }
+      this.select(doc,{folder:path.dirname(doc.path),activeId:doc.id,members:[doc.id]},staged,doc.id)
+      return doc
+    } catch (error) {
+      this.discardStaged(staged)
+      throw error
     }
-    return doc
   }
-  // State polling should not reread every unopened record. Once opened,
-  // the live document owns all changes to its pending list.
-  unopenedCounts=new WeakMap()
-  unopenedParts=new WeakMap()
+  // Polls and late replies share the same summary. Keep revision IDs, never
+  // the siblings' Markdown. Once opened, the live document is authoritative.
+  #summaries=new WeakMap()
+  #unopened(info) {
+    if (!this.#summaries.has(info)) {
+      const data=readJson(path.join(this.home,'Records',info.id+'.json'),null)
+      if (!data) return
+      this.#summaries.set(info,{count:data.pending.length,parts:data.decisionParts,
+        revisions:data.sources?.map(([key])=>key)})
+    }
+    return this.#summaries.get(info)
+  }
   decisionParts(info) {
     const opened=this.opened.get(info.id)
-    if (opened) return opened.data.decisionParts ?? []
-    if (!this.unopenedParts.has(info)) {
-      const data=readJson(path.join(this.home,'Records',info.id+'.json'),null)
-      this.unopenedParts.set(info,data?.decisionParts ?? [])
-    }
-    return this.unopenedParts.get(info)
+    return (opened ? opened.data.decisionParts : this.#unopened(info)?.parts) ?? []
   }
   pendingCount(info) {
     const opened=this.opened.get(info.id)
-    if (opened) return opened.data.pending.length
-    if (this.unopenedCounts.has(info)) return this.unopenedCounts.get(info)
-    const data=readJson(path.join(this.home,'Records',info.id+'.json'),null)
-    if (data) {
-      this.unopenedCounts.set(info,data.pending.length)
-      this.unopenedParts.set(info,data.decisionParts ?? [])
-    }
-    return data?.pending.length ?? 0
+    return opened ? opened.data.pending.length : this.#unopened(info)?.count ?? 0
+  }
+  recordForRevision(info,key) {
+    const opened=this.opened.get(info.id)
+    if (!opened && !this.#unopened(info)?.revisions?.includes(key)) return
+    const doc=opened ?? this.record(info)
+    if (!doc.sources.has(key)) return
+    // Restored records have saved bases but no current text until first sync.
+    if (!doc.synced) doc.sync(readFile(doc.path,{rejectLinks:true}))
+    return doc
   }
   // A document that originally hosted a session can outlive that binding.
   // Reopening it must neither move that session back nor duplicate the file.
@@ -503,12 +556,12 @@ export class Library {
   // document was removed after the user switched to another file.
   sessionOwner(id) {
     const info=this.index.find(item=>item.id===id)
-    if (!info?.workspace || info.workspace.activeId===id) return this.open({docId:id})
+    if (!info?.workspace || info.workspace.activeId===id) return this.open({docId:id,background:true})
     return this.record(info)
   }
   record(doc) {
     if (this.opened.has(doc.id)) return this.opened.get(doc.id)
-    const opened=new Document(this.home,doc,session=>{
+    const opened=new Document(this,doc,session=>{
       // A new ordinary draft has no index entry until open publishes it.
       if (!this.index.includes(doc)) {
         this.requireCurrentIndex()
@@ -626,15 +679,35 @@ export class Library {
   unbind(task,threadId,replacement,workspace) {
     this.#saveBindings([{task,data:this.#withoutSession(task,threadId,replacement),workspace}])
   }
-  select(owner,workspace,additions=[]) {
-    const info=this.index.find(d=>d.id===owner.id)
+  select(owner,workspace,additions=[],foregroundId) {
     this.requireCurrentIndex()
-    const updated=this.index.map(d=>d===info ? {...d,workspace} : d).concat(additions)
-    this.#writeIndex(updated)
+    // Publish the selected record, its recency and task membership together.
+    const next=this.index.concat(additions)
+    const info=next.find(d=>d.id===owner.id)
+    if (!info) throw new Failure('任务已变化，请重新选择。',409)
+    if (foregroundId) {
+      const index=next.findIndex(d=>d.id===foregroundId)
+      if (index>0) next.unshift(...next.splice(index,1))
+    }
+    const roots=changedMemberRoots(info.workspace,workspace)
+    this.#writeIndex(next.map(d=>d===info ? {...d,workspace} : d))
     info.workspace=owner.workspace=workspace
-    this.index.push(...additions)
+    this.index=next
+    if (roots.length || additions.created) this.onFilesChanged?.({roots,paths:additions.created && [additions.created.file]})
   }
   discardStaged(staged) {
+    // Never undo someone else's edit, replacement or directory change.
+    if (staged.created) {
+      const {file,stat,draft}=staged.created
+      const now=fs.lstatSync(file,{throwIfNoEntry:false})
+      if (now?.isFile() && now.nlink===1 && !now.size && now.dev===stat.dev && now.ino===stat.ino &&
+          now.ctimeMs===stat.ctimeMs && fs.realpathSync.native(file)===file) {
+        fs.unlinkSync(file)
+        if (draft) {
+          try { fs.rmdirSync(path.dirname(file)) } catch { /* the folder may now contain other files */ }
+        }
+      }
+    }
     // Only fresh IDs that were never published in the library are staged.
     // Initialising a record can fail before any one of its files is written.
     for (const {id} of staged) {
@@ -646,7 +719,7 @@ export class Library {
       try { fs.rmdirSync(dir) } catch (e) { if (e.code!=='ENOENT') throw e }
     }
   }
-  open({docId,path:filename,staged},ordinaryThreadId) {
+  open({docId,path:filename,staged,background},ordinaryThreadId) {
     this.requireCurrentIndex()
     if (docId) {
       filename = this.index.find(it=>it.id===docId)?.path
@@ -673,17 +746,21 @@ export class Library {
     opened.sync(source)
     if (ordinaryThreadId) opened.attach(ordinaryThreadId)
     doc.threadIds=opened.data.sessions.map(s=>s.id)
-    // Background work registers all new members in a single index write,
-    // without making any of them the most recently opened document.
-    if (staged) return opened
-    this.index = [doc,...this.index.filter(it=>it.id!==doc.id)]
-    this.#writeIndex(this.index)
+    // A restored page can read an existing file without moving it to the
+    // front of Recents. New staged members are published together by select().
+    if (staged || background && docId) return opened
+    const next=[doc,...this.index.filter(it=>it.id!==doc.id)]
+    this.#writeIndex(next)
+    this.index=next
     return opened
   }
 }
 
 class Document {
-  constructor(home, info, onAttach) {
+  #library
+  constructor(library, info, onAttach) {
+    this.#library=library
+    const {home}=library
     Object.assign(this,info)
     this.onAttach=onAttach
     this.metadata = path.join(home,'Records',this.id+'.json')
@@ -699,8 +776,9 @@ class Document {
     const pending = new Set(this.data.pending.map(c=>c.key))
     // Store only bases for outstanding proposals plus the current snapshot.
     // A short in-memory buffer tolerates edits during an in-flight turn.
-    this.data.sources = [...this.sources].filter(([key])=>key===this.synced || pending.has(key))
-    atomicWrite(this.metadata,JSON.stringify(this.data))
+    const sources = [...this.sources].filter(([key])=>key===this.synced || pending.has(key))
+    atomicWrite(this.metadata,JSON.stringify({...this.data,sources}))
+    this.data.sources=sources
     let budget = 12 * 1024 * 1024, count = 0
     for (const [key,value] of [...this.sources].reverse()) {
       if (pending.has(key) || key===this.synced) continue
@@ -713,33 +791,75 @@ class Document {
     atomicWrite(path.join(this.cwd,'current.md'),snapshot(doc.id,doc.sources.get(doc.synced)))
     this.published=doc.synced
   }
-  sync(source=readFile(this.path)) {
-    const key = revision(this.id,source.text)
-    if (key !== this.synced) {
-      this.sources.delete(key)
+  sync(source) {
+    this.#library.requireCurrentIndex(this.path)
+    source ??= readFile(this.path)
+    const previous=this.synced, accepting=this.data.accepting
+    // Every poll still checks the original bytes. When the normalized text
+    // matches, reuse its revision and the same string as the review base.
+    if (this.sources.get(previous)!==source.text || accepting) {
+      const key=revision(this.id,source.text)
+      const known=this.sources.delete(key)
       this.sources.set(key,source.text)
       this.synced = key
-      this.persist()
+      // A restart can land on either side of the Markdown rename. Complete
+      // only the record for our exact file, never replay the text change.
+      delete this.data.accepting
+      try {
+        if (accepting && accepting.version===source.version && accepting.identity===source.identity) {
+          this.#recordAcceptance(accepting)
+        } else this.persist()
+      } catch (error) {
+        this.synced=previous
+        if (!known) this.sources.delete(key)
+        if (accepting) this.data.accepting=accepting
+        throw error
+      }
     }
     if (!this.workspace || this.workspace.activeId===this.id) this.publish(this)
     return source
   }
-  state() {
-    const {text,version} = this.sync()
+  state(source) {
+    const {version}=this.sync(source)
+    const text=this.sources.get(this.synced)
     return {id:this.id,name:this.name,text,version,notice:this.notice,
       suggestions:reviewItems(this.data.pending,this.sources,text)}
   }
-  save({text,version}) {
+  save({text,version},acceptedIds) {
+    this.#library.requireCurrentIndex(this.path)
     if (typeof text!=='string' || text.includes('\0') || !text.isWellFormed()) throw new Failure('正文包含无法保存的字符。')
     const source = readFile(this.path)
+    if (this.data.accepting) this.sync(source)
     if (source.version!==version) conflict()
-    if (text===source.text) return version
+    if (text===source.text) {
+      if (acceptedIds) this.#recordAcceptance({ids:acceptedIds,previous:this.synced})
+      return version
+    }
     if (!(source.mode & 0o222)) throw new Failure('原文档为只读，无法保存。',403)
-    const body = (source.bom?'\uFEFF':'') + (source.crlf?text.replaceAll('\n','\r\n'):text)
+    const body=documentBody(text,source)
     if (Buffer.byteLength(body)>MAX_BYTES) throw new Failure('文档超过了当前支持的 8 MB。',413)
-    atomicWrite(this.path,body,source.mode,()=>{if(readFile(this.path).version!==version) conflict()})
-    this.sync()
-    return diskVersion(body)
+    const expected=diskVersion(body)
+    let identity
+    atomicWrite(this.path,body,source.mode,tmp=>{
+      if (acceptedIds) {
+        // Stage the user's choice before replacing the file. The old pending
+        // list stays authoritative until sync verifies the replacement.
+        identity=fileIdentity(fs.lstatSync(tmp))
+        this.data.accepting={ids:acceptedIds,previous:this.synced,version:expected,identity}
+        try { this.persist() }
+        catch (error) { delete this.data.accepting; throw error }
+      }
+      if (readFile(this.path).version!==version) conflict()
+    })
+    this.#library.onFilesChanged?.({paths:[this.path]})
+    let written
+    try { written=this.sync() }
+    catch (error) {
+      if (acceptedIds) throw new AcceptanceInterrupted()
+      throw error
+    }
+    if (written.version!==expected || acceptedIds && written.identity!==identity) conflict()
+    return expected
   }
   // Refreshing a page must not select the chat or reorder its siblings.
   rememberProject(session,project) {
@@ -797,7 +917,13 @@ class Document {
       throw error
     }
   }
+  #recordAcceptance({ids,previous}) {
+    const removed=new Map(ids.map(id=>[id,null]))
+    const accepted=this.data.pending.filter(item=>removed.has(item.id) && item.spec)
+    this.replacePending(removed,accepted,previous)
+  }
   submitSuggestions(items,author,legacy) {
+    if (this.data.accepting) this.sync()
     const previous=this.data.pending,notice=this.notice
     let initial=previous
     // Older releases had no author field. Never guess from the active chat
@@ -853,25 +979,16 @@ class Document {
     if (changed) { thread.seen = [...seen]; this.persist() }
   }
   decide({ids,decision,version,confirmConflict}) {
-    const {suggestions,text,version:now} = this.state()
-    const previous=this.synced
-    if (version!==now) conflict()
-    if (!Array.isArray(ids) || !ids.length || !['accept','reject','latest'].includes(decision)) throw new Failure('请选择要处理的建议。')
-    const wanted = new Set(ids)
-    const chosen = suggestions.filter(c=>wanted.has(c.id))
-    if (ids.length!==chosen.length) throw new Failure('建议已处理或不属于这份文档。',409)
-    if (decision==='latest') {
-      const latest=latestSuggestionIds(chosen,wanted)
-      if (!latest) conflict()
-      for (const id of latest) wanted.delete(id)
-    }
+    const state=this.state()
+    const {chosen,latest}=reviewSelection(state,{ids,decision,version})
     if (decision==='accept') {
       let result
-      try { result = merge(text,chosen,confirmConflict===true) }
+      try { result = merge(state.text,chosen,confirmConflict===true) }
       catch(e) { throw new Failure(e.message,409) }
-      this.save({text:result,version})
+      return this.save({text:result,version},ids)
     }
-    const accepted=decision==='accept' ? this.data.pending.filter(item=>wanted.has(item.id) && item.spec) : []
-    this.replacePending(new Map([...wanted].map(id=>[id,null])),accepted,previous)
+    const removed=new Map(ids.map(id=>[id,null]))
+    for (const id of latest) removed.delete(id)
+    this.replacePending(removed)
   }
 }

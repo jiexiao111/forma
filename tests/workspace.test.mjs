@@ -469,6 +469,68 @@ test('one ordinary thread follows the selected file and retains a late edit for 
   assert.equal(created.length,0)
 })
 
+for (const kind of ['ordinary','readonly']) test(kind+' late edits after restart load only the matched member and keep the working copy',async t=>{
+  const {app,folder,ordinary,replies,restart}=setup(t)
+  if (kind==='ordinary') await open(app,ordinary)
+  else await app.command({action:'new'})
+  await bind(app,folder)
+  const id=app.current.task.data.current
+  for (let i=0;i<5;i++) await choose(app,'其他'+i,'create')
+  const first=await choose(app,'A.md')
+  const version=app.current.doc.synced
+  const active=await choose(app,'B.md')
+  const next=await restart()
+  clearInterval(next.timer)
+  await open(next,id)
+  const {current,library}=next
+  const copy=()=>readFileSync(join(current.task.cwd,'current.md'),'utf8')
+  assert.equal(copy(),snapshot(active.id,'第二篇'))
+  const opened=new Set(library.opened.keys())
+  assert(!opened.has(first.id))
+  assert.equal(current.workspace.byRevision('0000000000000000'),undefined)
+  assert.equal(library.opened.size,opened.size)
+  if (kind==='ordinary') {
+    await next.fromThread({action:'suggest',threadId:id,version,edits:[{before:'第一篇',after:'修订第一篇'}]})
+  } else {
+    replies.set(id,[{id:'late',text:'```diff\n@@ '+version+' @@\n-第一篇\n+修订第一篇\n```'}])
+    next.poll()
+    await setImmediate()
+  }
+  assert.equal(next.state(current).taskPendingCount,1)
+  assert.equal(current.doc.id,active.id)
+  assert.equal(copy(),snapshot(active.id,'第二篇'))
+  assert.deepEqual(new Set(library.opened.keys()),new Set([...opened,first.id]))
+  const again=await restart()
+  await open(again,id)
+  const restored=await choose(again,'A.md')
+  assert.equal(restored.text,'第一篇')
+  assert.deepEqual(restored.suggestions.map(s=>s.after),['修订第一篇'])
+})
+
+test('a damaged sibling cannot block a late edit, and a changed target remains a conflict',async t=>{
+  const {app,folder,ordinary,restart}=setup(t)
+  await open(app,ordinary)
+  await bind(app,folder)
+  await choose(app,'B.md')
+  const damaged=app.current.doc.metadata
+  const first=await choose(app,'第一稿','create')
+  await app.request(app.current,'save',{documentId:first.id,version:first.version,text:'原稿'})
+  const version=app.current.doc.synced,path=app.current.doc.path
+  await choose(app,'A.md')
+  const next=await restart()
+  writeFileSync(damaged,'{')
+  writeFileSync(path,'手写')
+  await open(next,ordinary)
+  assert.equal(next.state(next.current).taskPendingCount,null)
+  const result=await next.fromThread({action:'suggest',threadId:ordinary,version,edits:[{before:'原稿',after:'建议'}]})
+  assert.equal(result.added,1)
+  const review=await next.request(next.current,'taskreview',{documentId:next.current.doc.id})
+  assert.deepEqual(review.unavailable,['B.md'])
+  assert.deepEqual(review.documents.map(d=>d.id),[first.id])
+  assert.equal(review.documents[0].items[0].conflict,true)
+  assert.equal(readFileSync(path,'utf8'),'手写')
+})
+
 test('a managed thread updates its original working copy and routes a delayed diff by revision',async t=>{
   const {app,folder,created,replies,restart}=setup(t)
   const initial=await app.command({action:'new'})
@@ -616,6 +678,33 @@ test('folder actions cannot escape the chosen directory, follow links or overwri
   const fresh=await choose(app,'C.md','create')
   assert.equal(fresh.name,'C.md')
   assert.equal(readFileSync(join(folder,'C.md'),'utf8'),'')
+})
+
+test('a failed foreground creation restores the original selection and releases only its own empty file',async t=>{
+  const {app,folder,ordinary,restart}=setup(t)
+  await open(app,ordinary)
+  await bind(app,folder)
+  const before=app.current.doc, copy=join(app.current.task.cwd,'current.md')
+  const snapshot=()=>[app.library.indexPath,copy].map(file=>readFileSync(file,'utf8'))
+  const previous=snapshot(), file=join(folder,'新稿.md')
+  const select=app.library.select
+  for (const changed of [false,true]) {
+    app.library.select=()=>{
+      if (changed) writeFileSync(file,'其他窗口已写入')
+      throw Error('index unavailable')
+    }
+    try { await assert.rejects(choose(app,'新稿','create'),/index unavailable/) }
+    finally { app.library.select=select }
+    assert.equal(existsSync(file),changed)
+    assert.equal(app.current.doc,before)
+    assert.deepEqual(snapshot(),previous)
+    assert(!app.library.index.some(d=>d.path===file))
+    assert(![...app.library.opened.values()].some(d=>d.path===file))
+  }
+  const next=await restart()
+  await open(next,ordinary)
+  assert.equal(next.current.doc.id,before.id)
+  assert.equal((await choose(next,'新稿.md')).text,'其他窗口已写入')
 })
 
 test('a stale save for A cannot overwrite B even when both files contain identical text',async t=>{

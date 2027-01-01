@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import {createHash,randomUUID} from 'node:crypto'
+import {createHash} from 'node:crypto'
 import {Failure,MAX_BYTES} from './library.mjs'
 import {agentScope,readReferenceDocuments,submitDocuments} from './agent-documents.mjs'
 import {agentMaterial,agentText,materialDirectory,textLimit} from './materials.mjs'
@@ -164,7 +164,6 @@ export function collectReadonly(view,threadId,turn,observing) {
   const messages=[]
   if (directories.length) messages.push('已创建 '+directories.length+' 个目录')
   if (base.materials.length) {
-    view.materialRevision=randomUUID()
     messages.push('已保存 '+base.materials.length+' 份素材')
   }
   const count=documents.filter(d=>d.added).length

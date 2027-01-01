@@ -1,9 +1,10 @@
 import path from 'node:path'
-import {Failure} from './failure.mjs'
+import {AcceptanceInterrupted,Failure} from './failure.mjs'
+import {readFile} from './library.mjs'
 import {agentScope} from './agent-documents.mjs'
 import {containsDirectory} from './task-directories.mjs'
 import {FileArea} from './workspace.mjs'
-import {latestSuggestionIds} from './review.mjs'
+import {reviewSelection} from './review.mjs'
 import {checkSpecGroups,reviewSpec} from './spec.mjs'
 import {publishIndex} from './index-review.mjs'
 
@@ -47,22 +48,39 @@ export function taskPendingCount(view) {
   return total
 }
 
-// Only a pending item of a current task member authorizes review navigation.
-// Resolve the file from the catalog, never from a client-supplied path.
-export function openReviewDocument(view,body) {
+// Reviewing a registered member must not open it as a new selection, reorder
+// Recents or re-register a file that has since been replaced with a link.
+function readMember(w,info) {
+  w.library.requireCurrentIndex()
+  const file=w.documentPath(path.dirname(info.path),path.basename(info.path),false)
+  const source=readFile(file,{rejectLinks:true})
+  const doc=w.library.record(info)
+  if (doc.path!==file) throw new Failure('文档已变化。',409)
+  return {doc,state:doc.state(source)}
+}
+
+// Both navigation and regeneration resolve a current member by ID. A path
+// supplied by the page is only ever compared with the catalog entry.
+export function reviewTarget(view,body) {
   const w=view.workspace
   const stale=()=>new Failure('文档或建议已变化，请刷新后重新选择。',409)
   if (!body.scope || body.scope!==agentScope(w) || body.documentId!==view.doc.id) throw stale()
   for (const info of taskDocuments(view)) {
     if (info.id!==body.id) continue
     if (path.relative(w.folder,info.path)!==body.name) throw stale()
-    const doc=w.openDocument(path.dirname(info.path),path.basename(info.path),false)
-    const state=doc.state()
-    if (doc.id!==body.id || state.version!==body.version ||
-        !state.suggestions.some(item=>item.id===body.suggestionId)) throw stale()
-    return doc
+    const target=readMember(w,info)
+    if (target.state.version!==body.version) throw stale()
+    return target
   }
   throw stale()
+}
+
+export function openReviewDocument(view,body) {
+  const {doc,state}=reviewTarget(view,body)
+  if (!state.suggestions.some(item=>item.id===body.suggestionId)) {
+    throw new Failure('建议已处理，请刷新后重新选择。',409)
+  }
+  return doc
 }
 
 // A case belongs to the whole submission. Recheck all members before
@@ -112,12 +130,12 @@ export function taskReview(view,body,op) {
   const {decision,selection}=body
   const wanted=new Map()
   if (apply) {
-    if (!['accept','reject','latest'].includes(decision) || !Array.isArray(selection) || !selection.length)
+    if (!Array.isArray(selection) || !selection.length)
       throw new Failure('请选择要处理的建议。')
     if (body.individual && (selection.length!==1 || selection[0]?.ids?.length!==1))
       throw new Failure('请单独确认一条建议。')
     for (const item of selection) {
-      if (!item?.id || wanted.has(item.id) || !Array.isArray(item.ids) || !item.ids.length)
+      if (!item?.id || wanted.has(item.id))
         throw new Failure('请重新选择文档。')
       wanted.set(item.id,item)
     }
@@ -125,41 +143,34 @@ export function taskReview(view,body,op) {
   const documents=[],unavailable=[],plan=[]
   for (const info of taskDocuments(view)) {
     const name=path.relative(w.folder,info.path)
-    let doc,state
+    let target
     try {
       if (apply ? !wanted.has(info.id) : !w.library.pendingCount(info)) continue
-      doc=w.openDocument(path.dirname(info.path),path.basename(info.path),false)
-      if (doc.id!==info.id) throw new Failure('文档已变化。')
-      state=doc.state()
+      target=readMember(w,info)
     } catch {
       unavailable.push(name)
       continue
     }
+    const {doc,state}=target
     const {id,version,suggestions}=state
+    if (apply) {
+      const item=wanted.get(id)
+      if (name!==item.name) throw new Failure('文档位置已改变，请刷新后重新选择。',409)
+      const {chosen,latest}=reviewSelection(state,{ids:item.ids,version:item.version,decision})
+      const safe=chosen.filter(s=>decision!=='accept' || body.individual===true || !s.conflict)
+      plan.push({doc,version,name,ids:safe.map(s=>s.id),kept:latest.length})
+      continue
+    }
     const items=suggestions.map((s,i)=>{
       const item=doc.data.pending[i]
       const spec=reviewSpec(item,scope,doc.synced)
       return {...s,batch:item.turnId||s.id,submittedAt:item.submittedAt,...(spec ? {spec} : {})}
     })
-    if (!apply) {
-      if (op==='taskfeedback') {
-        const targets=items.filter(s=>s.spec && s.spec.group===body.group)
-        if (targets.length) plan.push({doc,items:targets})
-      }
-      documents.push({id,name,version,items})
-      continue
+    if (op==='taskfeedback') {
+      const targets=items.filter(s=>s.spec && s.spec.group===body.group)
+      if (targets.length) plan.push({doc,items:targets})
     }
-    const item=wanted.get(id)
-    const ids=new Set(item.ids)
-    if (version!==item.version || name!==item.name || ids.size!==item.ids.length ||
-        items.filter(s=>ids.has(s.id)).length!==ids.size) {
-      throw new Failure('文档或建议已改变，请刷新后重新选择。',409)
-    }
-    const chosen=items.filter(s=>ids.has(s.id))
-    const latest=decision==='latest' ? latestSuggestionIds(chosen,ids) : []
-    if (!latest) throw new Failure('重叠范围已改变，请刷新。',409)
-    const safe=chosen.filter(s=>decision!=='accept' || body.individual===true || !s.conflict)
-    plan.push({doc,version,name,ids:safe.map(s=>s.id),kept:latest.length})
+    documents.push({id,name,version,items})
   }
   if (!apply) {
     // Partial decisions, re-generated suggestions or changed base versions
@@ -170,16 +181,21 @@ export function taskReview(view,body,op) {
   }
   if (plan.length!==wanted.size) throw new Failure('部分文档已不可用，请刷新后重试。',409)
   let processed=0,skipped=0
-  const failed=[]
+  const failed=[],interrupted=[]
   for (const {doc,name,ids,version,kept} of plan) {
     skipped+=wanted.get(doc.id).ids.length-ids.length
     if (!ids.length) continue
     try {
       doc.decide({version,decision,ids,confirmConflict:body.individual===true})
       processed+=ids.length-kept
-    } catch { failed.push(name) }
+    } catch (error) {
+      failed.push(name)
+      if (error instanceof AcceptanceInterrupted) interrupted.push(name)
+    }
   }
-  const warning=processed && decision==='accept' && publishIndex(w,scope)
+  const indexWarning=processed && decision==='accept' && publishIndex(w,scope)
+  const warning=[interrupted.length && interrupted.join('、')+' 的'+AcceptanceInterrupted.hint,
+    indexWarning].filter(Boolean).join(' ')
   w.mirror?.()
   return {processed,skipped,failed,...(warning ? {warning} : {})}
 }

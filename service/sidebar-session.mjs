@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { savePageProject, verifyHistory, desktopNote, isTransientConnectionError } from './session-binding.mjs'
+import { savePageProject, verifyHistory, markConnected, isTransientConnectionError } from './session-binding.mjs'
 
 const nativeMisses=new Set(['background','window','panel','timeout','permission','ambiguous','unavailable','inactive'])
 
@@ -116,17 +116,9 @@ export async function detectSidebar(app,view,key,page,body) {
     if (!fresh()) return missed('stale')
     if (!last?.threadId) return missed(last?.reason)
     if (last.threadId!==id) return missed('stale')
-    const connection=view.connectionFor(id)
-    if (connection.status==='archived') return missed('unverified')
+    if (view.connectionFor(id).status==='archived') return missed('unverified')
     savePageProject(app.bridge,view,binding,verified.project)
-    const message=verified.desktopReadOnly ? desktopNote : undefined
-    const status={status:'connected',busy:!!connection.busy,message}
-    view.setConnection(id,status)
-    if (binding.kind!=='ordinary') {
-      const watch=view.watching.get(id) ?? {next:0,reading:false}
-      Object.assign(watch,{until:Date.now()+90000,message,observing:false})
-      view.watching.set(id,watch)
-    }
+    markConnected(view,binding,verified)
     const session=app.sessionState(view,{threadId:id,pinned:true})
     return {sessionPath:new URL(view.urlFor(id)).pathname,session}
   }

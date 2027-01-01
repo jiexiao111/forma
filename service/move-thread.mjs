@@ -9,7 +9,7 @@ const busy = () => Object.assign(new Error('会话正在使用中。'),{code:'BU
 
 function requireSameThread(thread,before) {
   if (thread?.id!==before.id || thread.ephemeral!==false ||
-      thread.threadSource!==before.threadSource || thread.parentThreadId ||
+      thread.threadSource!==before.threadSource || thread.parentThreadId || thread.attachedToThreadId ||
       thread.forkedFromId!==before.forkedFromId || thread.source?.subAgent!==undefined) {
     throw new Error('无法确认原会话。')
   }

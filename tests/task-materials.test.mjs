@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, promises, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -57,9 +57,9 @@ async function setup(t,{single=false}={}) {
     return res.text()
   }
   // Hold the body open until the server has validated the original scope.
-  async function uploadAcross(name,change) {
+  async function uploadAcross(name,change,target=url('material',{name})) {
     const started=once(server,'request')
-    const req=request(url('material',{name}),{method:'POST',headers:headers()})
+    const req=request(target,{method:'POST',headers:headers()})
     const received=once(req,'response')
     req.write('first')
     await started
@@ -71,9 +71,73 @@ async function setup(t,{single=false}={}) {
   }
   await start()
   if (!single) await bind(folder)
-  return {root,folder,bind,select,state,url,upload,list,preview,reveal,uploadAcross,
+  return {root,folder,bind,select,state,url,upload,list,preview,reveal,uploadAcross,app,server,
     async restart(){ await stop(); await start() }}
 }
+
+test('disconnecting during a material scan stops at the current file and allows a fresh scan',{timeout:10000},async t=>{
+  const {folder,upload,list,url,server}=await setup(t)
+  assert.equal((await upload('说明.txt','说明')).status,200)
+  for (let i=0;i<30;i++) writeFileSync(join(folder,i+'.md'),'[说明](assets/说明.txt)')
+  // Keep the first stat outstanding until the server observes the disconnect.
+  // A failed stat normally skips just one file and continues scanning.
+  const started=Promise.withResolvers(), resume=Promise.withResolvers()
+  const probe=t.mock.method(promises,'lstat',async()=>{
+    started.resolve()
+    await resume.promise
+    throw Error('unavailable')
+  })
+  const closed=Promise.withResolvers()
+  server.once('request',(_,res)=>res.once('close',closed.resolve))
+  const controller=new AbortController()
+  const pending=fetch(url('materials'),{signal:controller.signal})
+  await started.promise
+  controller.abort()
+  await assert.rejects(pending,{name:'AbortError'})
+  await closed.promise
+  resume.resolve()
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(probe.mock.callCount(),1)
+  probe.mock.restore()
+  assert.equal((await list())[0].referenceCount,30)
+})
+
+test('Files revokes a pending nested upload when another document is selected',async t=>{
+  const {app,folder,state,uploadAcross}=await setup(t)
+  const workspace=app.current.workspace
+  const nested=join(folder,'子目录')
+  mkdirSync(nested)
+  writeFileSync(join(nested,'A.md'),'嵌套稿')
+  const nestedDoc=workspace.select('A.md',false,workspace.list().directories[0].key)
+  const open=path=>app.command({action:'manageFile',file:{operation:'open',folder:false,path}})
+  const {url}=await open(nestedDoc.path)
+  await app.fileSelection.pending
+  const before=await (await fetch(url+'state')).json()
+  assert.equal(before.directory,'子目录')
+  assert.equal(before.materialScope,state().materialScope)
+  const name='中断.txt'
+  const target=url+'material?'+new URLSearchParams({name,scope:before.materialScope})
+  assert.equal(await uploadAcross(name,()=>open(join(folder,'B.md')),target),409)
+  assert(!existsSync(join(folder,'assets',name)))
+  assert(!existsSync(join(nested,'A.assets',name)))
+})
+
+test('shared material changes invalidate each view of that task only',async t=>{
+  const {app,folder,state,upload}=await setup(t)
+  const peer=app.view(app.library.newDocument()), other=app.view(app.library.newDocument())
+  peer.workspace.bind(folder)
+  const untouched=app.state(other).materialRevision, before=state().materialRevision
+  assert.equal((await upload('A.txt','内容')).status,200)
+  const first=state().materialRevision
+  assert.notEqual(first,before)
+  assert.equal(app.state(peer).materialRevision,first)
+  const threadId=app.current.task.data.current
+  const {scope}=await app.fromThread({action:'materials',threadId})
+  await app.fromThread({action:'material',scope,threadId,name:'B.md',create:true,text:'资料'})
+  assert.notEqual(state().materialRevision,first)
+  assert.equal(app.state(peer).materialRevision,state().materialRevision)
+  assert.equal(app.state(other).materialRevision,untouched)
+})
 
 test('one upload serves every document, counts distinct saved Markdown files and survives restart',async t=>{
   const {folder,select,state,upload,list,preview,reveal,restart}=await setup(t)
@@ -157,6 +221,34 @@ test('a pending upload follows the folder, never a new task with the same folder
   assert.deepEqual(await list(),[])
   assert.equal((await fetch(url('material',{id:item.id}))).status,404)
   for (const dir of [folder,other]) assert(!existsSync(join(dir,'assets','取消.txt')))
+})
+
+test('a pending upload cannot write into a replacement task at the same path',async t=>{
+  const {folder,uploadAcross}=await setup(t)
+  const previous=folder+'-old'
+  const status=await uploadAcross('原任务.txt',()=>{
+    renameSync(folder,previous)
+    mkdirSync(folder)
+    writeFileSync(join(folder,'A.md'),'')
+  })
+  assert.equal(status,409)
+  for (const dir of [previous,folder]) assert(!existsSync(join(dir,'assets')))
+})
+
+test('an in-progress scan cannot publish materials from a replaced task directory',async t=>{
+  const {folder,upload,url,list}=await setup(t)
+  assert.equal((await upload('原任务.txt','原稿')).status,200)
+  const stale=url('materials')
+  const stat=promises.lstat
+  t.mock.method(promises,'lstat',async file=>{
+    renameSync(folder,folder+'-old')
+    mkdirSync(folder)
+    writeFileSync(join(folder,'A.md'),'')
+    return stat(file)
+  },{times:1})
+  assert.equal((await fetch(stale)).status,409)
+  assert.equal((await fetch(stale)).status,409)
+  assert.deepEqual(await list(),[])
 })
 
 test('shared uploads cannot follow an assets directory link outside the task',async t=>{

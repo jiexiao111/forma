@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import * as fs from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {once} from 'node:events'
+import {request} from 'node:http'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {fileURLToPath} from 'node:url'
@@ -33,7 +35,7 @@ async function setup(t,text,bound=true) {
   const link=(at,extra={})=>fetch(view.url+'previewlink',{method:'POST',
     headers:{Origin:app.origin,'Content-Type':'application/json'},
     body:JSON.stringify({at,documentId:view.doc.id,version:state().version,...extra})})
-  return {app,root,dir,path,view,state,images,get,link}
+  return {app,root,dir,path,view,state,images,get,link,server}
 }
 
 test('the native viewer opens only a current image ID in an isolated preview page',async t=>{
@@ -208,6 +210,74 @@ test('reading links show Markdown and isolated single-use HTML without switching
   assert.equal(state().id,original.id)
   assert.equal(state().version,original.version)
   assert.equal(fs.readFileSync(path,'utf8'),text)
+})
+
+test('Files drops an unused parent HTML preview when the nested document loses task access',async t=>{
+  const {app,dir,path,view}=await setup(t,'根目录正文')
+  fs.writeFileSync(join(dir,'docs/正文.md'),'[附录](../assets/附录.html)')
+  fs.writeFileSync(join(dir,'assets/附录.html'),'<p>任务资料</p>')
+  const doc=view.workspace.select('正文.md',false,view.workspace.list().directories[0].key)
+  const open=path=>app.command({action:'manageFile',file:{operation:'open',folder:false,path}})
+  const {url,docId}=await open(doc.path)
+  const {version}=await (await fetch(url+'state')).json()
+  const frame=await (await fetch(url+'previewlink',{method:'POST',
+    headers:{Origin:app.origin,'Content-Type':'application/json'},
+    body:JSON.stringify({documentId:docId,version,at:0})})).json()
+  assert.equal(frame.kind,'html')
+  await open(path)
+  const response=await fetch(new URL(frame.url,url),{headers:{'Sec-Fetch-Dest':'iframe'}})
+  assert.equal(response.status,404)
+})
+
+test('unused HTML and image previews recheck the saved file before the next poll',async t=>{
+  const {dir,path,view,link,images,get}=await setup(t,'[附录](附录.html) ![图](a.png)')
+  fs.writeFileSync(join(dir,'附录.html'),'<p>临时资料</p>')
+  fs.writeFileSync(join(dir,'a.png'),png)
+  const image=images().get('a.png')
+  const frame=await (await link(0)).json()
+  fs.writeFileSync(path,'正文已删除链接')
+  assert.equal((await get(image)).status,404)
+  assert.equal((await fetch(new URL(frame.url,view.url),{headers:{'Sec-Fetch-Dest':'iframe'}})).status,404)
+})
+
+test('a pending single-file preview cannot borrow a later folder binding',async t=>{
+  const {dir,view,state,link,app,server}=await setup(t,'[旁稿](docs/旁稿.md)',false)
+  fs.writeFileSync(join(dir,'docs/旁稿.md'),'旁稿')
+  assert.equal((await link(0)).status,403)
+  const {id:documentId,version}=state()
+  const started=once(server,'request')
+  const req=request(view.url+'previewlink',{method:'POST',headers:{Origin:app.origin,'Content-Type':'application/json'}})
+  const received=once(req,'response')
+  req.write('{')
+  await started
+  view.workspace.bind(dir)
+  req.end(JSON.stringify({documentId,version,at:0}).slice(1))
+  const [res]=await received
+  res.resume()
+  assert.equal(res.statusCode,404)
+  assert.equal((await (await link(0)).json()).text,'旁稿')
+})
+
+test('a replacement task directory cannot inherit unused preview credentials',async t=>{
+  const text='[附录](附录.html) ![图](a.png)'
+  const {app,dir,path,view,link,images,get}=await setup(t,text)
+  fs.writeFileSync(join(dir,'附录.html'),'<p>临时资料</p>')
+  const events=[]
+  app.notify=e=>events.push(e)
+  const image=images().get('a.png')
+  const frame=await (await link(0)).json()
+  assert.deepEqual(await (await link(0,{window:true})).json(),{opened:true})
+  const ticket=new URL(events.at(-1).url).searchParams.get('id')
+  fs.renameSync(dir,dir+'-old')
+  fs.mkdirSync(dir)
+  fs.writeFileSync(path,text)
+  fs.writeFileSync(join(dir,'a.png'),png)
+  const read=await fetch(view.url+'readpreview',{method:'POST',
+    headers:{Origin:app.origin,'Content-Type':'application/json'},body:JSON.stringify({ticket})})
+  assert.equal(read.status,404)
+  assert.equal((await fetch(new URL(frame.url,view.url),{headers:{'Sec-Fetch-Dest':'iframe'}})).status,404)
+  assert.equal((await get(image)).status,404)
+  assert.equal((await get(images().get('a.png'))).status,200)
 })
 
 test('relative images and further links use the directory of the previewed Markdown',async t=>{
