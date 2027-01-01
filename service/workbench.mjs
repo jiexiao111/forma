@@ -307,8 +307,13 @@ export class Workbench {
     if (id===v.task.data.current) clearTimeout(v.fallback)
     if (first) this.onVisible?.(v.doc.id)
   }
+  #selectedDocument(v) {
+    // Invalidate older opens still checking Codex without reordering recent tasks.
+    this.openOrder++
+    this.current=v
+  }
   async request(v,op,body) {
-    let indexWarning
+    let indexWarning, savedVersion
     if (v.local && !['save','decide','reveal','regenerate','taskreview','taskdecide','taskfeedback','taskopen','imagewindow'].includes(op)) {
       throw new Failure('请在菜单栏的「所有文件」中管理文档。',403)
     }
@@ -372,9 +377,9 @@ export class Workbench {
           if (v.connecting || v.doc.id!==body.documentId) throw new Failure('工作台已切换，请重新确认当前文档。',409)
         }
         v.workspace.select(body.name,op==='create',body.directoryKey)
-        this.current=v
+        this.#selectedDocument(v)
         break
-      case 'save': v.doc.save(body); break
+      case 'save': savedVersion=v.doc.save(body); break
       case 'regenerate': return regenerate(this,v,body)
       case 'taskopen': {
         const review=reviewContext(this,v)
@@ -394,7 +399,7 @@ export class Workbench {
           return {native:true}
         }
         v.workspace.activate(doc,true,v.workspace.folder)
-        this.current=v
+        this.#selectedDocument(v)
         break
       }
       case 'taskreview': case 'taskdecide': case 'taskfeedback': {
@@ -501,6 +506,9 @@ export class Workbench {
       default: throw new Failure('没有这个操作。',404)
     }
     const state=this.state(v)
+    // A save response becomes the editor's base for any typing queued during
+    // the write. Never acknowledge a different version reread from disk.
+    if (op==='save' && state.version!==savedVersion) throw new Failure('保存期间文档已变化，请先核对最新内容。',409)
     if (indexWarning) state.warning=indexWarning
     if (op==='session'||op==='reconnect'||op==='bindsession'||
         op==='unbind' && body.threadId===body.currentId && state.session.currentId) state.openUrl=this.link(v)

@@ -157,6 +157,16 @@ export function reviewItems(pending,sources,text) {
   return items
 }
 
+// Keep the newest suggestion only when every affected group is complete.
+// Batch planning and the final document write each check their own snapshot.
+export function latestSuggestionIds(chosen,ids) {
+  const latest=[]
+  for (const s of chosen) {
+    if (!s.latestId || !ids.has(s.latestId) || s.olderIds?.some(id=>!ids.has(id))) return
+    if (s.olderIds) latest.push(s.id)
+  }
+  return latest
+}
 
 // A review conflict with another proposal is distinct from a changed source.
 // Only compare spans that can still be located on the same saved text.

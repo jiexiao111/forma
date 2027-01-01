@@ -13,6 +13,7 @@ export function createChatMarks(parent, api, jump) {
   const key = 'forma-chat-mark'
   let marks = [], active, docId, current, view, revision = 0, pending, busy = false
   let dirty = false, writing, timer, failure = '', feedback = '', blocked = false
+  let dismissSaveNotice, interruptedSend
   let baseline = new Map(), newer
 
   function rangeFor(view, m) {
@@ -114,7 +115,9 @@ export function createChatMarks(parent, api, jump) {
     check.hidden = restore.hidden = !pending
     check.disabled = busy || !current
     restore.disabled = busy
-    retry.hidden = !!newer || !(failure && dirty)
+    const canRetry = !newer && failure && dirty
+    if (!canRetry && document.activeElement===retry) byId('commentsClose').focus({preventScroll:true})
+    retry.hidden = !canRetry
     conflict.hidden = latest.hidden = !newer
     merge.hidden = !newer || !!newer.pending
     latest.disabled = merge.disabled = busy || !!writing
@@ -174,6 +177,7 @@ export function createChatMarks(parent, api, jump) {
     docId = current = pending = writing = null
     revision = 0
     failure = feedback = ''
+    dismissSaveNotice = interruptedSend = null
     dirty = busy = blocked = false
     baseline.clear()
     newer = null
@@ -256,6 +260,12 @@ export function createChatMarks(parent, api, jump) {
   function saved(data) {
     revision=data.revision
     baseline=new Map(data.items.map(item=>[item.id,item]))
+    dismissSaveNotice?.()
+    dismissSaveNotice=null
+    if (interruptedSend && !dirty && !newer && !data.pending && data.items.length) {
+      feedback='评论已暂存，尚未发送。请再次点击「'+interruptedSend.textContent+'」。'
+    }
+    if (!dirty || newer || data.pending) interruptedSend=null
     failure=''
   }
   function load(data,items=data.items) {
@@ -285,6 +295,7 @@ export function createChatMarks(parent, api, jump) {
     }
     clearTimeout(timer)
     newer=data
+    interruptedSend=null
     feedback=failure=''
     sides.hidden=true
     other.replaceChildren(...data.items.map(({text,note},i)=>{
@@ -366,7 +377,7 @@ export function createChatMarks(parent, api, jump) {
             }
             if (id!==docId) return false
             if (!dirty) return true
-            api.inform(newer ? '其他窗口已修改评论。请打开评论面板核对。' : '评论未保存。'+error.message)
+            dismissSaveNotice=api.inform(newer ? '其他窗口已修改评论。请打开评论面板核对。' : '评论未保存。'+error.message)
           }
           return false
         }
@@ -381,17 +392,24 @@ export function createChatMarks(parent, api, jump) {
     if (busy || newer || !current || !marks.length || !!pending!==(target==='check')) return
     const id=docId, currentId=current
     busy=true
-    feedback=target==='check' ? '核对中…' : target==='side' && !sideId ? '查找侧聊…' : '正在发送…'
+    feedback=''
     sides.hidden=true
     render()
     try {
-      if (!await persist() || id!==docId || currentId!==current || dirty) return
+      const ready=await persist()
+      if (id!==docId || currentId!==current) return
+      if (!ready || dirty) {
+        if (failure && target!=='check') interruptedSend=target==='side' ? side : main
+        return
+      }
       if (target!=='check' && !await api.save()) {
         feedback='请先保存正文，再发送评论。'
         return
       }
       const params={revision,currentId}
       if (target==='side' && !sideId) {
+        feedback='查找侧聊…'
+        render()
         const result=await api.request('commenttargets',params,id)
         if (id!==docId || current!==currentId) return
         if (!result.sides.length) {
@@ -413,6 +431,8 @@ export function createChatMarks(parent, api, jump) {
         sideId=result.sides[0].id
       }
       const oldTarget=pending || (target==='side'?'侧聊':'主聊')
+      feedback=target==='check' ? '核对中…' : '正在发送…'
+      render()
       const result=await api.request(target==='check'?'commentstatus':'commentsend',{...params,target,sideId},id)
       if (id!==docId) return
       feedback=result.error || ''
@@ -484,7 +504,7 @@ export function createChatMarks(parent, api, jump) {
       view=editor
       source.hidden=!sourceName
       if (source.textContent!==(sourceName || '')) source.textContent=sourceName || ''
-      if (current!==currentId) { current=currentId; sides.hidden=true; feedback='' }
+      if (current!==currentId) { current=currentId; sides.hidden=true; feedback=''; interruptedSend=null }
       if (data?.error && !dirty && !writing) { failure=data.error; blocked=true }
       if (dirty && !writing && !busy) reconcile(data)
       if (data?.items && !dirty && !writing && !busy && (data.revision>revision || blocked)) {

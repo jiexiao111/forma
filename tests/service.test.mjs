@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, readFileSync, realpathSync } from 'node:fs'
+import { mkdtempSync, rmSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { randomUUID } from 'node:crypto'
@@ -43,6 +43,51 @@ test('native launch creates a document-specific deep link and confirms the visib
   assert.equal((await app.command({action:'browser',docId:info.docId})).url,root)
   await delay(120)
   assert.equal(events.length,0)
+})
+test('a save acknowledges its exact file version across BOM, CRLF and unchanged text',async t=>{
+  const {app}=await setup(t,true)
+  const {browserUrl:url}=await app.command({action:'new'})
+  const {doc}=app.current
+  const save=async (version,text)=>{
+    const response=await post(url+'save',{documentId:doc.id,version,text})
+    assert.equal(response.status,200)
+    return response.json()
+  }
+  const raw='\uFEFF第一段\r\n第二段'
+  const first=await save(doc.state().version,raw)
+  assert.equal(first.text,'第一段\n第二段')
+  assert.equal(readFileSync(doc.path,'utf8'),raw)
+  const same=await save(first.version,first.text)
+  assert.equal(same.version,first.version)
+  const next=await save(same.version,same.text+'\n第三段')
+  assert.notEqual(next.version,first.version)
+  assert.equal(next.version,doc.state().version)
+  assert.equal(readFileSync(doc.path,'utf8'),raw+'\r\n第三段')
+})
+test('an external edit after writing must not become the next autosave base',async t=>{
+  const {app}=await setup(t,true)
+  const {browserUrl:url}=await app.command({action:'new'})
+  const {doc}=app.current
+  doc.save({version:doc.state().version,text:'周二\n手写段落'})
+  doc.suggest(doc.synced,[{before:'周二',after:'星期二'}],doc.data.current)
+  const {id,version,suggestions}=doc.state()
+  const save=doc.save.bind(doc), external='周三\n手写段落'
+  t.mock.method(doc,'save',body=>{
+    const result=save(body)
+    assert.equal(readFileSync(doc.path,'utf8'),body.text)
+    writeFileSync(doc.path,external)
+    return result
+  },{times:1})
+  const response=await post(url+'save',{documentId:id,version,text:'周二\n手写段落续写'})
+  assert.equal(response.status,409)
+  const {state}=await response.json()
+  assert.equal(state.id,id)
+  assert.notEqual(state.version,version)
+  assert.equal(state.version,doc.state().version)
+  assert.equal(state.text,external)
+  assert.equal(state.suggestions[0].id,suggestions[0].id)
+  assert(state.suggestions[0].conflict)
+  assert.equal(readFileSync(doc.path,'utf8'),external)
 })
 test('unconfirmed sidebar launch offers fallback without opening another session',async t=>{
   const {app,events}=await setup(t)

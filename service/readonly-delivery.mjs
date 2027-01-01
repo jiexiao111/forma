@@ -16,9 +16,9 @@ function shape(value,fields) {
       Object.keys(value).some(k=>!fields.includes(k))) invalid()
 }
 
-function names(entries,kind,reply) {
+function validateNames(entries,kind,reply) {
   const seen=new Set()
-  return entries.map(item=>{
+  entries.forEach(item=>{
     if (kind!=='directory') {
       const edit=reply && kind==='document' && !item?.create
       shape(item,reply ? ['name','create',edit ? 'edits' : 'text'] : ['name','create'])
@@ -33,7 +33,6 @@ function names(entries,kind,reply) {
     const key=name.normalize().toLowerCase()
     if (seen.has(key)) throw new Failure('请勿重复指定同名文件或目录。')
     seen.add(key)
-    return name
   })
 }
 
@@ -47,9 +46,9 @@ function inspect(workspace,threadId,{documents=[],directories=[],materials=[]},r
       Math.max(documents.length,directories.length,materials.length)>100) {
     throw new Failure('请指定文档、目录或文本素材，每类最多 100 项。')
   }
-  names(directories,'directory',reply)
-  names(documents,'document',reply)
-  names(materials,'material',reply)
+  validateNames(directories,'directory',reply)
+  validateNames(documents,'document',reply)
+  validateNames(materials,'material',reply)
   const paths=new Map()
   function folder(parts) {
     let dir=workspace.folder

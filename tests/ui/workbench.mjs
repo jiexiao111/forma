@@ -391,6 +391,76 @@ test('工作台离线交互', async t => {
     await poll()
   })
 
+  for (const [target,button] of [['main','#commentMain'],['side','#commentSide']]) {
+    await t.test('发送前暂存失败，重新保存只存草稿，再点发送才投递到'+(target==='main'?'主聊':'侧聊'),async t=>{
+      const prior=doc.session, at=requests.length
+      const item={id:'a',from:2,to:6,source:'一级标题',text:'一级标题',note:'原建议'}
+      doc.session={...prior,currentId:'main',pageId:'main',kind:'ordinary'}
+      doc.comments={revision:target==='main'?20:30,items:[item]}
+      const sent=[], receipt=Promise.withResolvers()
+      let fail=true
+      doc.comment=async(route,data)=>{
+        if (route==='./commentsave') {
+          if (fail) throw Error('暂存失败')
+          return doc.comments={revision:data.revision+1,items:data.items}
+        }
+        if (route==='./commenttargets') return {sides:[{id:'side',title:'讨论'}]}
+        sent.push([data.target,doc.comments.items[0].note])
+        await receipt.promise
+        return doc.comments={revision:data.revision+1,items:[]}
+      }
+      t.after(async()=>{
+        receipt.resolve()
+        if (!q('#commentsPanel').hidden) await click('#commentsClose')
+        requests.splice(at)
+        delete doc.comment
+        delete doc.comments
+        delete doc.notice
+        doc.session=prior
+        await poll()
+      })
+      await poll()
+      await click('#commentsToggle')
+      const field=q('#commentList textarea')
+      field.value='新建议'
+      field.dispatchEvent(new Event('input'))
+      await click(button)
+      assert.match(q('#notice span').textContent,/评论未保存/)
+      assert(!q('#commentRetry').hidden && q(button).disabled)
+      await click('#commentRetry')
+      assert.equal(q('#commentsStatus').textContent,'未保存')
+      assert.doesNotMatch(q('#commentMessage').textContent,/已暂存|正在发送/)
+      if (target==='side') {
+        doc.notice='其他操作的提示'
+        await poll()
+      }
+      fail=false
+      q('#commentRetry').focus()
+      await click('#commentRetry')
+      assert.equal(document.activeElement,q('#commentsClose'))
+      await poll()
+      await click('#commentsClose')
+      await click('#commentsToggle')
+      assert.equal(q('#commentsStatus').textContent,'已暂存')
+      assert.equal(q('#commentMessage').textContent,'评论已暂存，尚未发送。请再次点击「'+q(button).textContent+'」。')
+      assert(q('#commentRetry').hidden && !q(button).disabled)
+      if (target==='side') assert.equal(q('#notice span').textContent,doc.notice)
+      else assert(q('#notice').hidden)
+      assert.equal(doc.comments.items[0].note,'新建议')
+      assert.equal(field.value,'新建议')
+      assert.deepEqual(sent,[])
+      assert(!requests.slice(at).some(r=>r.route==='./commenttargets'))
+      await click(button)
+      assert.equal(q('#commentMessage').textContent,'正在发送…')
+      assert(q(button).disabled)
+      assert.deepEqual(sent,[[target,'新建议']])
+      receipt.resolve()
+      await poll()
+      assert.equal(q('#commentCount').textContent,'0')
+      assert.equal(text(),initial)
+    })
+  }
+
   await t.test('主聊投递失联后只核对。取消恢复、解绑后恢复、迟到的回执均不重发',async t=>{
     const prior=doc.session, at=requests.length, currentId='main'
     const item={id:'a',from:2,to:6,source:'一级标题',text:'一级标题',note:'换个标题'}
@@ -2410,6 +2480,26 @@ test('工作台离线交互', async t => {
     assert(doc.text.endsWith('第一段第二段'))
     assert.equal(requests.length - count, 2)
   })
+  await t.test('保存期间续写并再次保存，首次保存冲突时保留续写和磁盘改稿', async () => {
+    const before = text()
+    const release = service.holdSave()
+    append('第一段')
+    shortcut()
+    assert.equal(q('#save span').textContent, '保存中…')
+    append('续写')
+    const queued = q('#save').onclick()
+    service.external()
+    const disk = doc.text
+    release()
+    await queued
+    assert.equal(text(), before + '第一段续写')
+    assert.equal(doc.text, disk)
+    assert(!q('#changed').hidden)
+    assert.equal(q('#save span').textContent, '冲突')
+    assert.equal(q('#diskText').textContent, disk)
+    q('#reload').click()
+    assert.equal(text(), disk)
+  })
   await t.test('外部变更时暂停自动保存，明确覆盖或放弃后恢复', async () => {
     append('未保存内容')
     service.external()
@@ -2727,6 +2817,17 @@ test('工作台离线交互', async t => {
     assert.deepEqual(requests.at(-1),{route:'./trashdocument',name:'正文.md',version:doc.version,documentId:doc.id})
     assert.equal(q('#filename').textContent,doc.name)
     assert.equal(text(),doc.text)
+  })
+
+  await t.test('最近任务返回时保留已移到「全部任务」的焦点',async t=>{
+    t.after(()=>view.focus())
+    q('#chooseFolder').focus()
+    const opening=click('#chooseFolder')
+    assert.equal(q('#folderList').children.length,0)
+    q('#allTasks').focus()
+    await opening
+    assert.equal(q('#folderList').children.length,2)
+    assert.equal(document.activeElement,q('#allTasks'))
   })
 
   await t.test('全部任务可查找更早的任务，清空搜索或返回最近打开都不影响文稿',async()=>{

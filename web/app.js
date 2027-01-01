@@ -24,6 +24,7 @@ let editor, saved, draft, external, timer, writing, polling, sessionPending, dec
 let selected = null
 let revision = 0
 let notice = ''
+let noticeSequence = 0
 let sessionNotice = false
 let offline = false
 let pageExpired = false
@@ -215,11 +216,14 @@ function expirePage() {
   error(expiredMessage)
 }
 function inform(message, fromSession = false, warning = false) {
+  const sequence = ++noticeSequence
   sessionNotice = fromSession
   byId('notice').classList.toggle('warning',warning)
   byId('notice').hidden = !message
   byId('notice').querySelector('span').textContent = message || ''
   updateMessages()
+  // A recovered operation may dismiss its own notice, never a newer one.
+  return () => { if (sequence === noticeSequence) inform('') }
 }
 
 function renderStatus() {

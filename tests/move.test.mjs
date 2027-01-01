@@ -133,6 +133,97 @@ test('moving the original document transfers pending review and keeps both task 
   assert.equal(read(source.doc.path),'原任务')
 })
 
+test('a cross-task move to a subdirectory transfers review before anyone opens the file',async t=>{
+  const {app,open,restart,request,moveDoc,decide}=setup(t)
+  const from=await open(), to=await open()
+  const original=from.workspace.select('提纲.md',true), other=to.workspace.select('提纲.md',true)
+  const source=from.task.data.current, receiver=to.task.data.current
+  const dir=join(to.workspace.folder,'章节','二稿')
+  fs.mkdirSync(dir,{recursive:true})
+  const text='开头\n\n结尾\n\n[参考](assets/共享.txt)'
+  fs.mkdirSync(join(from.workspace.folder,'assets'))
+  const asset=join(from.workspace.folder,'assets','共享.txt')
+  fs.writeFileSync(asset,'共享素材')
+  await request(from,'save',{text})
+  original.suggest(original.synced,[{before:'开头',after:'引言'},{before:'结尾',after:'小结'}],source)
+  other.suggest(other.synced,[{before:'',after:'同名原稿的建议'}],receiver)
+  const ids=original.state().suggestions.map(s=>s.id)
+  await assert.rejects(decide(await moveDoc(from),to.workspace.folder),{status:409})
+  assert.equal(app.state(from).taskPendingCount,2)
+  assert.equal(app.state(to).taskPendingCount,1)
+  await decide(await moveDoc(from),dir)
+  assert.equal(app.state(from).taskPendingCount,0)
+  assert.deepEqual((await request(from,'taskreview')).documents,[])
+  assert.equal(from.task.data.current,source)
+  assert.equal(read(asset),'共享素材')
+  const moved=join(dir,original.name)
+  assert.equal(read(moved),text)
+  const verify=async (service,view)=>{
+    assert.equal(service.state(view).taskPendingCount,3)
+    const {scope,documents}=await request(view,'taskreview')
+    assert.equal(documents.length,2)
+    const item=documents.find(d=>d.id===original.id)
+    assert.equal(item.name,'章节/二稿/提纲.md')
+    assert.deepEqual(item.items.map(s=>s.id),ids)
+    assert.equal(view.doc.id,other.id)
+    assert.equal(view.task.data.current,receiver)
+    return {scope,selection:[{id:item.id,name:item.name,version:item.version,ids}]}
+  }
+  await verify(app,to)
+  const next=await restart(), restored=await open(receiver)
+  const selection=await verify(next,restored)
+  const result=await request(restored,'taskdecide',{...selection,decision:'accept'})
+  assert.equal(result.processed,2)
+  assert.equal(read(moved),'引言\n\n小结\n\n[参考](assets/共享.txt)')
+  assert.equal(read(other.path),'')
+  assert.equal(next.state(restored).taskPendingCount,1)
+  assert.equal(restored.doc.id,other.id)
+})
+
+for (const origin of ['outside','parent']) {
+  test('moving from the '+origin+' task only counts the draft in the closest nested task',async t=>{
+    const {app,open,moveDoc,decide,request}=setup(t)
+    const outer=await open(), inner=await open(), sibling=await open()
+    const from=origin==='parent' ? outer : await open()
+    const folder=join(outer.workspace.folder,'专题'), sub=join(folder,'章节')
+    fs.mkdirSync(sub,{recursive:true})
+    inner.workspace.bind(folder)
+    sibling.workspace.bind(folder)
+    const doc=from.doc
+    doc.suggest(doc.synced,[{before:'',after:'移入稿'}])
+    await decide(await moveDoc(from),sub)
+    for (const v of [inner,sibling]) {
+      assert.equal(app.state(v).taskPendingCount,1)
+      assert.deepEqual((await request(v,'taskreview')).documents.map(d=>d.id),[doc.id])
+    }
+    assert.equal(app.state(outer).taskPendingCount,0)
+    assert.deepEqual((await request(outer,'taskreview')).documents,[])
+  })
+}
+
+test('Files can move a pending draft into an offline task without enrolling its neighbors',async t=>{
+  const {app,events,restart}=setup(t)
+  const source=app.library.newDocument(), target=app.library.newDocument()
+  const sub=join(target.workspace.folder,'章节')
+  fs.mkdirSync(sub)
+  const loose=join(sub,'未登记.md')
+  fs.writeFileSync(loose,'原文')
+  const neighbor=app.library.open({path:loose})
+  neighbor.suggest(neighbor.synced,[{before:'原文',after:'其他建议'}])
+  source.suggest(source.synced,[{before:'',after:'移入稿'}])
+  const next=await restart()
+  const manage=(path,operation)=>next.command({action:'manageFile',file:{path,operation,folder:false}})
+  const {url}=await manage(target.path,'open')
+  const file=next.resolveView(new URL(url).pathname.split('/')[2])
+  assert.equal(next.state(file).taskPendingCount,0)
+  await manage(source.path,'move')
+  await next.command({action:'resolveMove',path:sub,decision:{token:events.at(-1).move.token,choice:'move'}})
+  assert.equal(next.state(file).taskPendingCount,1)
+  const {documents}=await next.request(file,'taskreview',{documentId:target.id})
+  assert.deepEqual(documents.map(d=>d.id),[source.id])
+  assert.equal(next.views.size,0)
+})
+
 test('moving a background document keeps the editor in place and moving the last leaves a usable empty task',async t=>{
   const {app,destination,open,restart,request,moveDoc,decide}=setup(t)
   const v=await open(), current=v.doc, thread=v.task.data.current, folder=v.workspace.folder

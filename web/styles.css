@@ -159,7 +159,7 @@ button,header,footer,#reviewTop {user-select:none;-webkit-user-select:none}
 #fileList[aria-busy=true] button {cursor:progress}
 #fileList button:focus-visible,#folderList button:focus-visible {outline-offset:-2px}
 #fileList button[aria-current=true],#folderList button[aria-current=true] {background:var(--track);font-weight:550}
-#folderList button svg {color:var(--muted)}
+#folderList .item-open svg {color:var(--muted)}
 #fileList button[aria-current=true] svg,#folderList button[aria-current=true] svg {color:var(--accent)}
 .file-name {flex:1;text-align:left}
 .item-row {display:flex;align-items:center;flex-wrap:wrap;border-radius:6px}
@@ -170,7 +170,6 @@ button,header,footer,#reviewTop {user-select:none;-webkit-user-select:none}
 }
 .item-actions {flex-basis:100%;padding:2px 4px 4px 21px}
 #folderList .item-action[aria-expanded=true],#fileList .item-action[aria-expanded=true] {color:var(--ink);background:var(--hover)}
-#folderList .item-actions svg {color:inherit}
 #folderList .trashfolder,#fileList .trashdocument {color:var(--removed)}
 #folderList .trashfolder:hover,#fileList .trashdocument:hover {background:var(--rose)}
 .file-pending {flex:none;font-size:.6875rem;color:var(--accent);background:var(--tint);padding:2px 5px;border-radius:4px}
@@ -615,22 +614,16 @@ body.keyboard #comparison:focus {outline:2px solid var(--ring)}
   #fileReader {--inset:clamp(40px,6vw,72px);--pad:38px}
 }
 @media(max-width:570px),(max-width:35em) {
-  #count {display:none}
-  .file-status {flex:none}
   .shortcuts {display:none}
 }
 @media(max-width:419px),(max-width:26em) {
   #taskTabs svg {display:none}
   #taskTabs {gap:12px}
-  #modes svg {display:none}
-  #modes button {padding-inline:8px}
 }
 @media(max-width:355px),(max-width:22em) {
   .top {gap:6px}
   #filesButton svg:first-child,#chooseFolder svg:first-child {display:none}
   #taskBar {gap:6px}
-  footer {gap:3px}
-  #modes button {padding-inline:6px}
   #connection {max-width:52%}
   #reviewTop {gap:1px}
   #reviewTop button {padding-inline:4px}
@@ -644,8 +637,6 @@ body.keyboard #comparison:focus {outline:2px solid var(--ring)}
 @media(max-width:16em) {
   #taskBar {flex-wrap:wrap;gap:2px}
   #filesButton {max-width:100%}
-  #modes span {display:none}
-  #modes svg {display:block}
   #modes button {min-width:28px}
 }
 @media(max-height:490px) {
@@ -808,20 +799,6 @@ body.keyboard #comparison:focus {outline:2px solid var(--ring)}
   .tr-change {margin-right:4px}
   .tr-actions button {padding-inline:8px}
 }
-@media(max-width:510px) {
-  footer:has(#taskPending:not([hidden])) #modes svg {display:none}
-  .review-entry button {gap:3px;padding-inline:4px}
-}
-@media(max-width:440px) {
-  footer:has(#taskPending:not([hidden])) #save span {display:none}
-  footer:has(#taskPending:not([hidden])) #save svg {display:block}
-  .review-label {padding-inline:3px}
-}
-@media(max-width:390px){
-  .review-entry {gap:0}
-  #modes button {padding-inline:4px}
-  footer:has(#taskPending:not([hidden])) {gap:3px;padding-inline:6px}
-}
 .retry-actions {display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding:0 6px 8px;font-size:.8125rem}
 .retry-actions button,#trRetry,.tr-change button {font-weight:550;color:var(--accent);background:var(--tint);padding:6px 9px}
 #retryStatus {color:var(--muted)}
@@ -878,17 +855,41 @@ body.keyboard #comparison:focus {outline:2px solid var(--ring)}
 #commentsPanel .draft-actions button {min-height:29px;border:1px solid var(--hair);border-radius:7px}
 #commentMain,#commentCheck,#commentMerge {background:var(--accent);color:var(--on-accent)}
 #commentMain:enabled:hover,#commentCheck:enabled:hover,#commentMerge:enabled:hover {background:var(--strong)}
-@media(max-width:630px) { #count {display:none} }
-@media(max-width:505px) { #save span {display:none} #save svg {display:block} }
-@media(max-width:430px) {
-  footer {padding-inline:6px;gap:3px}
-  #commentsToggle {gap:3px;padding-inline:4px}
-  footer:has(#taskPending:not([hidden])) #modes span {display:none}
-  footer:has(#taskPending:not([hidden])) #modes svg {display:block}
-  #modes button,#save {padding-inline:4px;min-width:24px;justify-content:center}
+
+/* Leave room for two four-digit review counts before dropping mode labels. */
+@media(max-width:700px) {
+  footer {gap:3px;padding-inline:10px}
+  #modes button {padding-inline:4px}
+  .review-entry button,#commentsToggle {gap:3px;padding-inline:4px}
+  .review-label {padding-inline:3px}
 }
-@media(max-width:365px) {
-  #modes span,.review-label {display:none}
-  #modes svg {display:block}
+@media(max-width:630px),(max-width:35em) { #count {display:none} }
+@media(max-width:570px),(max-width:35em) {
+  .file-status {flex:none}
+  :where(footer:has(#taskPending:not([hidden]))) #modes svg {display:none}
+}
+@media(max-width:505px) {
+  #save span {display:none}
+  #save svg {display:block}
+}
+@media(max-width:460px) {
+  .review-entry {gap:0}
   .review-entry button {padding-inline:3px}
+  .review-count {padding-inline:2px}
+}
+@media(max-width:430px) {
+  footer {padding-inline:6px}
+  #save {margin-left:-2px;padding-inline:4px;min-width:24px}
+  #modes button {min-width:24px}
+}
+@media(max-width:419px),(max-width:26em) { #modes svg {display:none} }
+@media(max-width:390px) {
+  .review-label {display:none}
+  #modes button {padding-inline:3px}
+}
+@media(max-width:355px),(max-width:22em) {
+  footer {gap:2px}
+  #modes span {display:none}
+  #modes svg {display:block}
+  .review-entry button,#commentsToggle {gap:2px;padding-inline:2px}
 }

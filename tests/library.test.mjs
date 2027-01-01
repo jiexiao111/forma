@@ -150,6 +150,17 @@ test('BOM, CRLF, file permissions and final newline are preserved',t=>{
   assert.equal(fromDisk(doc),'\uFEFF'+start.replaceAll('\n','\r\n')+'末尾')
   assert.equal(fs.statSync(doc.path).mode&0o777,0o640)
 })
+test('a valid replacement character survives polling while invalid UTF-8 blocks reading and saving',t=>{
+  const {doc}=fileDoc(t,'正文\uFFFD😀')
+  const state=doc.state()
+  assert.equal(state.text,'正文\uFFFD😀')
+  for (const invalid of [Buffer.from([0xe4,0xb8]),Buffer.from([0xed,0xa0,0x80])]) {
+    fs.writeFileSync(doc.path,invalid)
+    assert.throws(()=>doc.state(),/有效的 UTF-8/)
+    assert.throws(()=>doc.save(state),/有效的 UTF-8/)
+    assert.deepEqual(fs.readFileSync(doc.path),invalid)
+  }
+})
 test('missing files, binary files and redirected paths are not overwritten',t=>{
   const {doc,lib}=fileDoc(t)
   const original=doc.state()
