@@ -658,7 +658,7 @@ function desktopHistory(t) {
   return {config,client,calls,dir,thread,options,meta,record,moved,sql}
 }
 
-test('explicit archive of an unlisted first-message reader requires active ownership, an idle state and the original copy',
+test('the archive menu and the write independently verify an unlisted empty reader',
   {skip:!existsSync('/usr/bin/sqlite3')},async t=>{
   const {config,client,calls,dir,thread,moved,sql}=desktopHistory(t)
   mkdirSync(moved.path)
@@ -673,18 +673,36 @@ test('explicit archive of an unlisted first-message reader requires active owner
     ALTER TABLE threads ADD COLUMN attached_thread_parent_id;
     ALTER TABLE threads ADD COLUMN creator_user_id DEFAULT 'user';
     ALTER TABLE threads ADD COLUMN creator_account_id DEFAULT 'account';`)
+  const menu=async()=> (await client.sessionLabels([{id}],{archiveCandidates:new Set([id])}))[0].archived
+  assert.equal(await menu(),undefined)
   await assert.rejects(client.setArchived(id,true),{status:409})
   await client.create({cwd:dir,title:'测试',instructions:'只读',project:moved})
+  const start=calls().length
+  assert.equal(await menu(),false)
+  assert.equal((await client.sessionLabels([{id}]))[0].archived,undefined)
+  assert.equal((await client.sessionLabels([{id}],{archiveCandidates:new Set()}))[0].archived,undefined)
+  config({...data,archived:[{data:[{id}]}]})
+  assert.equal(await menu(),true)
+  for (const failed of [{fail:'thread/list'},{fail:'thread/turns/list'},
+    {archived:[{data:[],nextCursor:'0'}]},{active:[{data:[],nextCursor:'0'}]}]) {
+    config({...data,...failed})
+    assert.equal(await menu(),undefined)
+  }
+  assert(!calls().slice(start).some(r=>['thread/start','thread/resume','thread/archive','thread/unarchive'].includes(r.method)))
+  config(data)
   await assert.rejects(client.setArchived(id,false),{status:409})
   for (const override of [{accounts:{...accounts,activeSessionId:'other'}},
     {thread:{...data.thread,threadSource:'forma-doc:other'}},{thread:{...thread,status:{type:'active'}}},
     {thread},{turns:[turn(1,'inProgress')]}]) {
     config({...data,...override})
+    assert.equal(await menu(),undefined)
     await assert.rejects(client.setArchived(id,true),{status:409})
   }
   config(data)
+  assert.equal(await menu(),false)
   sql('UPDATE threads SET has_user_event=1')
   await assert.rejects(client.setArchived(id,true),{status:409})
+  assert.equal(await menu(),undefined)
   sql('UPDATE threads SET has_user_event=0')
   assert(!calls().some(r=>r.method==='thread/archive'))
   await client.setArchived(id,true)

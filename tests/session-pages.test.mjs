@@ -662,6 +662,28 @@ test('an unverifiable read-only page cannot inherit the connection or permission
   await state(one,[two,three])
 })
 
+test('the menu checks for empty readers only among its own unarchived bindings',async t=>{
+  const {pages,post,bridge,archiveCalls}=await setup(t)
+  const [first,second,ordinary]=pages
+  const checked=[]
+  bridge.sessionLabels=async (sessions,{archiveCandidates})=>{
+    checked.push(archiveCandidates)
+    return sessions.map(({id})=>({id,...(archiveCandidates.has(id) ? {archived:false} : {})}))
+  }
+  const menu=async()=> (await post(first,'sessionlabels',{})).labels
+  const before=await menu()
+  assert.deepEqual(checked[0],new Set([first.id,second.id]))
+  assert.equal(before.find(row=>row.id===first.id).archived,false)
+  assert.equal(before.find(row=>row.id===ordinary.id).archived,undefined)
+  assert.deepEqual(archiveCalls,[])
+  await post(first,'sessionarchive',{threadId:first.id,target:'current',archived:true})
+  const after=await menu()
+  assert.deepEqual(checked[1],new Set([second.id]))
+  assert.equal(after.find(row=>row.id===first.id).archived,true)
+  assert.equal(after.find(row=>row.id===second.id).archived,false)
+  assert.deepEqual(archiveCalls,[[first.id,true]])
+})
+
 test('a stale menu or implicit history target can neither archive nor unlink a different chat',async t=>{
   const {pages,post,archiveCalls}=await setup(t)
   const [one,two,three]=pages
