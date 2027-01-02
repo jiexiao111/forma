@@ -94,7 +94,10 @@ test('archiving current or history closes only its own connection and blocks rea
   const change=(id,archived,extra={})=>app.request(view,'sessionarchive',{
     documentId:view.doc.id,threadId:id,currentId:current,archived,...extra
   })
-  app.bridge.setArchived=async (...args)=>calls.push(args)
+  app.bridge.setArchived=async (id,archived,binding)=>{
+    assert.equal(binding,view.task.data.sessions.find(s=>s.id===id))
+    calls.push([id,archived])
+  }
   await assert.rejects(change(b,true),{status:403})
   await assert.rejects(change(a,true,{currentId:a}),{status:409})
   await assert.rejects(change(a,true,{documentId:'stale'}),{status:409})

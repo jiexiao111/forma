@@ -658,6 +658,67 @@ function desktopHistory(t) {
   return {config,client,calls,dir,thread,options,meta,record,moved,sql}
 }
 
+function addEmptyState(sql) {
+  sql(`ALTER TABLE threads ADD COLUMN archived DEFAULT 0;
+    ALTER TABLE threads ADD COLUMN archived_at;
+    ALTER TABLE threads ADD COLUMN has_user_event DEFAULT 0;
+    ALTER TABLE threads ADD COLUMN first_user_message DEFAULT '';
+    ALTER TABLE threads ADD COLUMN attached_thread_parent_id;
+    ALTER TABLE threads ADD COLUMN creator_user_id DEFAULT 'user';
+    ALTER TABLE threads ADD COLUMN creator_account_id DEFAULT 'account';`)
+}
+
+test('an unlisted ordinary chat needs a matching binding, owner, local record and zero turns on each archive check',
+  {skip:!existsSync('/usr/bin/sqlite3')},async t=>{
+  const {config,client,calls,thread,sql}=desktopHistory(t)
+  const owner={sessionId:'current',isActive:true,userId:'user',selectedWorkspaceAccountId:'account'}
+  const accounts={activeSessionId:owner.sessionId,sessions:[owner]}
+  Object.assign(thread,{threadSource:null,source:'vscode',status:{type:'notLoaded'}})
+  const data={thread,accounts}
+  const binding={id,kind:'ordinary'}
+  const menu=async()=> (await client.sessionLabels([binding],{archiveCandidates:new Map([[id,binding]])}))[0].archived
+  const archive=()=>client.setArchived(id,true,binding)
+  config(data)
+  addEmptyState(sql)
+  sql("UPDATE threads SET thread_source=NULL, approval_mode='on-request', sandbox_policy='{}'")
+  assert.equal(await menu(),false)
+  assert.equal((await client.sessionLabels([binding]))[0].archived,undefined)
+  assert.deepEqual(await client.activeThreadIds([id]),new Set())
+  await assert.rejects(client.setArchived(id,false,binding),{status:409})
+  for (const other of [undefined,{id},{...binding,id:'other'},{...binding,archived:true}]) {
+    await assert.rejects(client.setArchived(id,true,other),{status:409})
+  }
+  for (const change of [{ephemeral:true},{id:'other'},{source:{subAgent:{}}},{forkedFromId:id},
+    {parentThreadId:id},{attachedToThreadId:id},{threadSource:'forma-doc'},{projectId:null},
+    {cwd:'/'},{path:'/missing'},{status:{type:'active'}},{canAcceptDirectInput:false}]) {
+    config({...data,thread:{...thread,...change}})
+    assert.equal(await menu(),undefined,JSON.stringify(change))
+    await assert.rejects(archive(),{status:409})
+  }
+  for (const change of [{turns:[turn(1)]},{turns:[turn(1,'inProgress')]},
+    {accounts:{...accounts,sessions:[{...owner,userId:'other'}]}},
+    {accounts:{...accounts,sessions:[{...owner,selectedWorkspaceAccountId:'other'}]}},
+    {accounts:{...accounts,sessions:[owner,owner]}},{fail:'thread/read'},{fail:'thread/turns/list'},
+    {fail:'thread/list'},{fail:'accountSession/list'}]) {
+    config({...data,...change})
+    assert.equal(await menu(),undefined)
+    await assert.rejects(archive())
+  }
+  config(data)
+  sql('CREATE TABLE saved AS SELECT * FROM threads')
+  for (const change of ['archived=1','archived_at=12','has_user_event=1',"first_user_message='hello'",
+    "attached_thread_parent_id='other'","thread_source='forma-doc'","rollout_path='other'"]) {
+    assert.equal(await menu(),false)
+    sql('UPDATE threads SET '+change)
+    await assert.rejects(archive(),{status:409})
+    assert.equal(await menu(),undefined,change)
+    sql('REPLACE INTO threads SELECT * FROM saved;')
+  }
+  assert(!calls().some(r=>/thread\/(start|resume|archive|unarchive|settings|metadata)|turn\/start/.test(r.method)))
+  await archive()
+  assert.deepEqual(calls().filter(r=>r.method==='thread/archive').map(r=>r.p),[{threadId:id}])
+})
+
 test('the archive menu and the write independently verify an unlisted empty reader',
   {skip:!existsSync('/usr/bin/sqlite3')},async t=>{
   const {config,client,calls,dir,thread,moved,sql}=desktopHistory(t)
@@ -666,21 +727,15 @@ test('the archive menu and the write independently verify an unlisted empty read
   const accounts={activeSessionId:owner.sessionId,sessions:[owner]}
   const data={thread:{...thread,status:{type:'notLoaded'}},accounts}
   config(data)
-  sql(`ALTER TABLE threads ADD COLUMN archived DEFAULT 0;
-    ALTER TABLE threads ADD COLUMN archived_at;
-    ALTER TABLE threads ADD COLUMN has_user_event DEFAULT 0;
-    ALTER TABLE threads ADD COLUMN first_user_message DEFAULT '';
-    ALTER TABLE threads ADD COLUMN attached_thread_parent_id;
-    ALTER TABLE threads ADD COLUMN creator_user_id DEFAULT 'user';
-    ALTER TABLE threads ADD COLUMN creator_account_id DEFAULT 'account';`)
-  const menu=async()=> (await client.sessionLabels([{id}],{archiveCandidates:new Set([id])}))[0].archived
+  addEmptyState(sql)
+  const menu=async()=> (await client.sessionLabels([{id}],{archiveCandidates:new Map([[id,{id}]])}))[0].archived
   assert.equal(await menu(),undefined)
   await assert.rejects(client.setArchived(id,true),{status:409})
   await client.create({cwd:dir,title:'测试',instructions:'只读',project:moved})
   const start=calls().length
   assert.equal(await menu(),false)
   assert.equal((await client.sessionLabels([{id}]))[0].archived,undefined)
-  assert.equal((await client.sessionLabels([{id}],{archiveCandidates:new Set()}))[0].archived,undefined)
+  assert.equal((await client.sessionLabels([{id}],{archiveCandidates:new Map()}))[0].archived,undefined)
   config({...data,archived:[{data:[{id}]}]})
   assert.equal(await menu(),true)
   for (const failed of [{fail:'thread/list'},{fail:'thread/turns/list'},
@@ -727,13 +782,7 @@ for (const withProject of [false,true]) {
     assert.equal(await check(),false) // A valid ID alone is not a binding.
     await client.create({cwd:dir,title:'测试',instructions:'只读',project:withProject?moved:undefined})
     assert.equal(await check(),false) // Older DB without positive evidence.
-    sql(`ALTER TABLE threads ADD COLUMN archived DEFAULT 0;
-      ALTER TABLE threads ADD COLUMN archived_at;
-      ALTER TABLE threads ADD COLUMN has_user_event DEFAULT 0;
-      ALTER TABLE threads ADD COLUMN first_user_message DEFAULT '';
-      ALTER TABLE threads ADD COLUMN attached_thread_parent_id;
-      ALTER TABLE threads ADD COLUMN creator_user_id DEFAULT 'user';
-      ALTER TABLE threads ADD COLUMN creator_account_id DEFAULT 'account';`)
+    addEmptyState(sql)
     const start=calls().length
     assert.equal(await check(),true)
     assert.deepEqual(calls().slice(start).map(r=>r.method),['thread/list','accountSession/list','thread/read'])

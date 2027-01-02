@@ -662,7 +662,7 @@ test('an unverifiable read-only page cannot inherit the connection or permission
   await state(one,[two,three])
 })
 
-test('the menu checks for empty readers only among its own unarchived bindings',async t=>{
+test('the menu checks only its own unarchived bindings and the write uses the server-side kind',async t=>{
   const {pages,post,bridge,archiveCalls}=await setup(t)
   const [first,second,ordinary]=pages
   const checked=[]
@@ -672,16 +672,24 @@ test('the menu checks for empty readers only among its own unarchived bindings',
   }
   const menu=async()=> (await post(first,'sessionlabels',{})).labels
   const before=await menu()
-  assert.deepEqual(checked[0],new Set([first.id,second.id]))
+  assert.deepEqual(new Set(checked[0].keys()),new Set([first.id,second.id,ordinary.id]))
   assert.equal(before.find(row=>row.id===first.id).archived,false)
-  assert.equal(before.find(row=>row.id===ordinary.id).archived,undefined)
+  assert.equal(before.find(row=>row.id===ordinary.id).archived,false)
   assert.deepEqual(archiveCalls,[])
   await post(first,'sessionarchive',{threadId:first.id,target:'current',archived:true})
   const after=await menu()
-  assert.deepEqual(checked[1],new Set([second.id]))
+  assert.deepEqual(new Set(checked[1].keys()),new Set([second.id,ordinary.id]))
   assert.equal(after.find(row=>row.id===first.id).archived,true)
   assert.equal(after.find(row=>row.id===second.id).archived,false)
   assert.deepEqual(archiveCalls,[[first.id,true]])
+  const write=bridge.setArchived
+  bridge.setArchived=async (id,archived,binding)=>{
+    assert.equal(binding,checked[1].get(ordinary.id))
+    assert.equal(binding.kind,'ordinary')
+    await write(id,archived)
+  }
+  await post(ordinary,'sessionarchive',{threadId:ordinary.id,kind:'readonly',archived:true})
+  assert.deepEqual(archiveCalls,[[first.id,true],[ordinary.id,true]])
 })
 
 test('a stale menu or implicit history target can neither archive nor unlink a different chat',async t=>{

@@ -463,8 +463,8 @@ export class Workbench {
         const sessions=()=>sessionFolder(v,page) ? [...browserSessions(this,v,page).values()].map(item=>item.session) : task.data.sessions.slice()
         const before=new Map(task.data.sessions.map(s=>[s,s.archived]))
         // Other workbenches in the same folder may be shown for navigation.
-        // Only this task's bound readers can be archived from this menu.
-        const archiveCandidates=new Set(task.data.sessions.filter(s=>s.kind!=='ordinary' && !s.archived).map(s=>s.id))
+        // Only this task's own bindings qualify for the empty-chat check.
+        const archiveCandidates=new Map(task.data.sessions.filter(s=>!s.archived).map(s=>[s.id,s]))
         const labels=(await this.bridge.sessionLabels(sessions(),{archiveCandidates})).map(label=>({...label}))
         if (v.task!==task || v.doc!==doc) return {labels:[]}
         const bound=new Set(sessions().map(s=>s.id))
@@ -566,7 +566,7 @@ export class Workbench {
         if (archived && target.status==='archived') throw new Failure('会话已归档，请先取消归档。',409)
         v.sessionOperation='archive'
         try {
-          await this.bridge.setArchived(threadId,archived)
+          await this.bridge.setArchived(threadId,archived,binding)
           setSessionArchived(this.bridge,v,binding,archived)
           return threadId===currentId ? {archived,session:this.sessionState(v,page)} : {archived}
         } catch (error) {
