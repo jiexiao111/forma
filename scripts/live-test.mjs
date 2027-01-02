@@ -9,7 +9,7 @@ import {atomicWrite} from '../service/library.mjs'
 import {Workbench} from '../service/workbench.mjs'
 import {CodexBridge} from '../service/codex.mjs'
 import {serve} from '../service/http.mjs'
-import {removeProject,sideRegistration,withClient} from './live-project.mjs'
+import {ordinaryRegistration,ordinaryTestMain,removeProject,sideRegistration,withClient} from './live-project.mjs'
 
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 function scope() {
@@ -47,7 +47,8 @@ async function cleanup({base,owner},id,own=false) {
     catch (error) { if (error.code!=='ESRCH') throw error }
   }
   if (!Array.isArray(record.threads) || !record.threads.every(t=>uuid.test(t.id) &&
-      (t.parent!==undefined && uuid.test(t.parent) && t.source==='user' ||
+      (t.kind!==undefined ? ordinaryTestMain(t,roots) :
+       t.parent!==undefined && uuid.test(t.parent) && t.source==='user' ||
        t.source?.startsWith('forma-doc:') && uuid.test(t.source.slice(10)))) ||
       (record.project!==null && !uuid.test(record.project)) ||
       (!record.project && record.threads.length)) throw Error('测试资源登记不完整。')
@@ -87,7 +88,18 @@ export async function cleanupWorktree() {
   if (errors.length) throw new AggregateError(errors,'保留未核实的测试资源 '+context.base)
 }
 
-export async function withLiveTest(run,{codex=false}={}) {
+// Snapshot the approved project before awaiting thread creation. A test
+// callback can retain and change its options while the request is in flight.
+export function ordinaryTestProject(enabled,projectId,roots,options) {
+  const {project,cwd}=options
+  if (enabled!==true || !projectId || project?.id!==projectId ||
+      !roots.includes(cwd) || project.path!==cwd) {
+    throw Error('仅可在明确启用的临时工程根目录内创建普通会话。')
+  }
+  return {id:projectId,path:cwd}
+}
+
+export async function withLiveTest(run,{codex=false,ordinary=false}={}) {
   const context=scope(), {base,owner}=context
   fs.mkdirSync(base,{mode:0o700,recursive:true})
   check(base)
@@ -103,6 +115,12 @@ export async function withLiveTest(run,{codex=false}={}) {
   const save=()=>atomicWrite(file,JSON.stringify(record))
   save()
   let app,server
+  async function stopService() {
+    if (server) await new Promise(done=>{server.close(done);server.closeAllConnections()})
+    server=undefined
+    await app?.close()
+    app=undefined
+  }
   try {
     for (const dir of roots) fs.mkdirSync(dir,{mode:0o700})
     const home=join(root,'profile')
@@ -123,8 +141,21 @@ export async function withLiveTest(run,{codex=false}={}) {
     }
     const create=bridge.create.bind(bridge)
     bridge.create=async options=>{
+      if (record.creating) throw Error('上次创建结果未确认。')
+      if (options.kind==='ordinary') {
+        const target=ordinaryTestProject(ordinary,record.project,roots,options)
+        record.creating=true
+        save()
+        const threadId=await create({...options,project:target})
+        if (!uuid.test(threadId) || record.threads.some(t=>t.id===threadId)) throw Error('临时会话编号异常。')
+        const entry=await ordinaryRegistration(await bridge.commentClient(),target,threadId)
+        record.threads.push(entry)
+        record.creating=false
+        save()
+        return threadId
+      }
       if (!project || options.project?.id!==record.project || !roots.includes(options.project.path) ||
-          options.kind==='ordinary' || !uuid.test(basename(options.cwd)) ||
+          !uuid.test(basename(options.cwd)) ||
           options.cwd!==join(home,'Sessions',basename(options.cwd))) throw Error('仅可创建临时工程内的只读会话。')
       const threadId=await create(options)
       record.threads.push({id:threadId,source:'forma-doc:'+basename(options.cwd)})
@@ -144,10 +175,9 @@ export async function withLiveTest(run,{codex=false}={}) {
     const events=[]
     app=new Workbench({home,bridge,notify:event=>events.push(event)})
     server=await serve(app)
-    return await run({root,home,roots,app,events,project,registerSide})
+    return await run({root,home,roots:[...roots],app,events,project,registerSide,stopService})
   } finally {
-    if (server) await new Promise(done=>{server.close(done);server.closeAllConnections()})
-    await app?.close()
+    await stopService()
     await cleanup(context,id,true)
   }
 }

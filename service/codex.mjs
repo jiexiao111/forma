@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { CodexRPC, codexPath } from './codex-rpc.mjs'
 import { wakeComment } from './comment-wake.mjs'
 import { desktopProjects } from './desktop-projects.mjs'
-import { checkDesktopReadOnly } from './desktop-readonly.mjs'
+import { checkDesktopReadOnly, checkEmptyOrdinary } from './desktop-readonly.mjs'
 import { moveThread } from './move-thread.mjs'
 import { projectInstructions } from './review.mjs'
 import { Failure } from './failure.mjs'
@@ -21,6 +21,14 @@ const managed = tag => tag === source || (typeof tag === 'string' && tag.startsW
 const mainThread = thread => thread?.ephemeral === false && !thread.parentThreadId &&
   !thread.attachedToThreadId && thread.source?.subAgent === undefined
 const createdAt = thread => Number.isSafeInteger(thread.createdAt) ? thread.createdAt * 1000 : 0
+
+async function activeOwner(client) {
+  const {activeSessionId,sessions}=await client.call('accountSession/list',{refreshWorkspaceMetadata:false})
+  const active=sessions.filter(s=>s.isActive===true)
+  const owner=active[0]
+  if (active.length===1 && owner.sessionId===activeSessionId &&
+      [activeSessionId,owner.userId,owner.selectedWorkspaceAccountId].every(v=>typeof v==='string' && v.trim())) return owner
+}
 
 // Codex exposes archive state through scoped lists, not thread/read. Retain
 // only label metadata, including when an archived chat cannot be read.
@@ -209,7 +217,7 @@ export class CodexBridge {
           const {name,cwd,projectId} = thread
           const listed=threads.get(id)
           let archived=listed?.archived
-          if (unlisted.has(id) && await this.#canArchiveEmpty(client,thread).catch(()=>false)) {
+          if (unlisted.has(id) && await this.#canArchiveEmpty(client,id,archiveCandidates.get(id),thread).catch(()=>false)) {
             archived=false
           }
           threads.set(id,{name:name || listed?.name,cwd:cwd ?? listed?.cwd,
@@ -369,11 +377,8 @@ export class CodexBridge {
     const session=this.#verified.get(id)
     if (!session || session.observing || session.expected.desktop?.pending) return false
     const {expected}=session
-    const {activeSessionId,sessions}=await client.call('accountSession/list',{refreshWorkspaceMetadata:false})
-    const active=sessions.filter(s=>s.isActive===true)
-    const owner=active[0]
-    if (active.length!==1 || owner.sessionId!==activeSessionId ||
-        ![activeSessionId,owner.userId,owner.selectedWorkspaceAccountId].every(v=>typeof v==='string' && v.trim())) return false
+    const owner=await activeOwner(client)
+    if (!owner) return false
     thread ??= (await client.call('thread/read',{threadId:id,includeTurns:false})).thread
     checkIdentity(thread,expected,id)
     if (thread.canAcceptDirectInput===false || thread.status?.type==='systemError' ||
@@ -386,8 +391,14 @@ export class CodexBridge {
   }
 
   // The menu can reuse its metadata read. The write checks again from scratch.
-  async #canArchiveEmpty(client,thread) {
-    const {id}=thread
+  async #canArchiveEmpty(client,id,binding,thread) {
+    if (binding && (binding.id!==id || binding.archived)) return false
+    if (binding?.kind==='ordinary') {
+      thread ??= (await client.call('thread/read',{threadId:id,includeTurns:false})).thread
+      if (thread?.id!==id || !mainThread(thread) || thread.forkedFromId || !mainSources.includes(thread.source) ||
+          thread.canAcceptDirectInput===false || !['idle','notLoaded'].includes(thread.status?.type)) return false
+      return await checkEmptyOrdinary(this.#codexHome,thread,await activeOwner(client)) && !await this.#latestTurn(id)
+    }
     if (!await this.#unlistedReadOnly(client,id,{requireIdle:true,thread})) return false
     return (await this.#latestTurn(id))?.status!=='inProgress'
   }
@@ -420,7 +431,7 @@ export class CodexBridge {
     if (confirmActive && (await listedThreads(client,[id],false,visibleThreads)).has(id)) return false
   }
 
-  async setArchived(threadId,archived) {
+  async setArchived(threadId,archived,binding) {
     if (typeof threadId!=='string' || !uuid.test(threadId) || typeof archived!=='boolean') {
       throw new Failure('请选择要操作的会话。')
     }
@@ -430,13 +441,12 @@ export class CodexBridge {
       const before=await lookup(!archived)
       if (!before) {
         if (await lookup(archived)) return
-        // An empty Forma reader can be absent from both lists. Only an
-        // explicit archive may use positive account, policy and idle proof.
-        if (!archived || !await this.#unlistedReadOnly(client,threadId,{requireIdle:true}).catch(()=>false)) {
+        // Only explicit archive can use the empty-chat check. The binding
+        // comes from the workbench, never from the HTTP request body.
+        if (!archived || !await this.#canArchiveEmpty(client,threadId,binding).catch(()=>false)) {
           throw new Failure('无法核对会话状态，请在 Codex 中确认后重试。',409)
         }
-      }
-      if (archived && (before?.busy || (await this.#latestTurn(threadId))?.status==='inProgress')) {
+      } else if (archived && (before.busy || (await this.#latestTurn(threadId))?.status==='inProgress')) {
         throw new Failure('会话正在处理请求，请在完成后归档。',409)
       }
       const result=await client.call(archived ? 'thread/archive' : 'thread/unarchive',{threadId})

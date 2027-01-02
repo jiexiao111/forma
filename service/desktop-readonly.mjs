@@ -1,5 +1,5 @@
 import { open, realpath } from 'node:fs/promises'
-import { join, sep } from 'node:path'
+import { isAbsolute, join, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
 // Codex thread/read omits permissions and can omit environments. Accept
@@ -29,11 +29,27 @@ function permissionRecord(home,id,owner) {
   } finally { db.close() }
 }
 
-// Only parse the bounded first metadata record, never scan conversation items.
-async function sessionHeader(home,thread) {
+async function sessionPath(home,thread) {
   const path=await realpath(thread.path)
   if (!path.startsWith(join(await realpath(home),'sessions')+sep) ||
       !path.endsWith(thread.id+'.jsonl')) return
+  return path
+}
+
+// Ordinary chats keep their own permissions. This only establishes that
+// Codex and its local index identify the same empty, active main chat.
+export async function checkEmptyOrdinary(home,thread,owner) {
+  if (!owner || ![null,'user'].includes(thread.threadSource) ||
+      !isAbsolute(thread.cwd) || !isAbsolute(thread.path) || !await sessionPath(home,thread)) return false
+  const row=permissionRecord(home,thread.id,owner)
+  return !!row && row.thread_source===thread.threadSource && row.project_id===(thread.projectId ?? null) &&
+    row.cwd===thread.cwd && row.rollout_path===thread.path
+}
+
+// Only parse the bounded first metadata record, never scan conversation items.
+async function sessionHeader(home,thread) {
+  const path=await sessionPath(home,thread)
+  if (!path) return
   const file=await open(path,'r')
   try {
     if (!(await file.stat()).isFile()) return

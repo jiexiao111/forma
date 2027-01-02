@@ -5,7 +5,8 @@ import {tmpdir} from 'node:os'
 import {join,resolve} from 'node:path'
 import {spawnSync,execFileSync} from 'node:child_process'
 import {configure,script} from '../scripts/configure-cleanup.mjs'
-import {removeProject,sideRegistration} from '../scripts/live-project.mjs'
+import {ordinaryRegistration,removeProject,sideRegistration} from '../scripts/live-project.mjs'
+import {ordinaryTestProject} from '../scripts/live-test.mjs'
 
 test('cleanup configuration preserves setup and actions, and does not replace a custom cleanup',()=>{
   const old="[setup]\nscript = 'echo setup'\n[[actions]]\nname = 'Run'"
@@ -27,12 +28,15 @@ function fixture(t) {
     const body=`import {withLiveTest,cleanupWorktree} from ${JSON.stringify(new URL('../scripts/live-test.mjs',import.meta.url).href)}
       import fs from 'node:fs'
       import assert from 'node:assert/strict'
-      await withLiveTest(async ({app,root,home})=>{
+      await withLiveTest(async ({app,root,home,stopService})=>{
         console.log(JSON.stringify({root,origin:app.origin}))
         assert(fs.existsSync(home))
         if ('${mode}'==='crash') process.exit(52)
         await assert.rejects(cleanupWorktree(),/保留/)
         if ('${mode}'==='fail') throw Error('intentional failure')
+        await stopService()
+        await assert.rejects(fetch(app.origin))
+        assert(fs.existsSync(home))
       })`
     const result=spawnSync(process.execPath,['--input-type=module','-e',body],{env,cwd,encoding:'utf8'})
     assert.equal(result.status,mode==='crash'?52:mode==='fail'?1:0,result.stderr)
@@ -118,6 +122,69 @@ test('archive must be verified before deleting the registered project, even for 
     const {run,changes}=scenario({empty})
     await run()
     assert.deepEqual(changes,['thread/archive','project/delete'])
+  }
+})
+
+test('ordinary test creation requires explicit opt-in and the exact registered project root',()=>{
+  const project={id:'p',path:'/test'}, options={cwd:project.path,project}
+  const target=(enabled,params=options)=>ordinaryTestProject(enabled,'p',['/test','/second'],params)
+  for (const flag of [undefined,false,1,'true']) assert.throws(()=>target(flag),/明确启用/)
+  for (const params of [{cwd:'/second',project},{cwd:'/test',project:{...project,id:'other'}},
+    {cwd:'/elsewhere',project:{...project,path:'/elsewhere'}},{cwd:'/test'}]) {
+    assert.throws(()=>target(true,params),/临时工程/)
+  }
+  const result=target(true)
+  project.path='/elsewhere'
+  assert.deepEqual(result,{id:'p',path:'/test'})
+})
+
+test('ordinary test registration checks the created main chat once without reading its messages',async()=>{
+  const project={id:'p',path:'/test'},id='t'
+  const metadata={id,projectId:'p',cwd:'/test',threadSource:'user',ephemeral:false,forkedFromId:null}
+  const register=async change=>{
+    const requests=[]
+    const entry=await ordinaryRegistration({async call(method,p){
+      requests.push([method,p])
+      return {thread:{...metadata,...change}}
+    }},project,id)
+    assert.deepEqual(requests,[['thread/read',{threadId:id,includeTurns:false}]])
+    return entry
+  }
+  for (const source of ['user',null]) {
+    assert.deepEqual(await register({threadSource:source}),{id,kind:'ordinary',source,cwd:'/test'})
+  }
+  for (const change of [{id:'other'},{projectId:'other'},{cwd:'/second'},{threadSource:'forma-doc:copy'},
+    {threadSource:'other'},{ephemeral:true},{parentThreadId:'parent'},{attachedToThreadId:'parent'},
+    {source:{subAgent:{}}},{forkedFromId:'parent'}]) await assert.rejects(register(change),/归属|来源/)
+})
+
+test('ordinary test cleanup verifies both empty main chats, including an already archived one',async()=>{
+  const roots=['/test','/second']
+  const project={id:'p',name:'Temporary',metadata:{formaTest:'token'},roots:roots.map(path=>({path}))}
+  const threads=roots.map((cwd,i)=>({id:'t'+i,kind:'ordinary',source:i?null:'user',cwd}))
+  const record={id:'p',name:project.name,token:'token',roots,threads}
+  for (const change of [{cwd:'/second'},{source:null},{id:'foreign'},{archived:1},null]) {
+    const changes=[]
+    const indexed=()=>threads.map(({id,source,cwd},i)=>({id,source,cwd,archived:Number(i===1||changes.includes(id)),
+      ...(!i && change)}))
+    const client={async call(method,{threadId,archived}){
+      if (method==='project/read') return {project}
+      const thread={id:'t0',projectId:'p',cwd:'/test',threadSource:'user',forkedFromId:null,ephemeral:false}
+      if (method==='thread/list') return {data:!archived && change?.archived?[thread]:[]}
+      if (method==='thread/read') return {thread}
+      if (method==='thread/turns/list') return {data:[]}
+      if (method==='thread/archive') return changes.push(threadId)
+      assert.equal(method,'project/delete')
+      changes.push(method)
+    }}
+    if (change) {
+      await assert.rejects(removeProject(client,record,indexed))
+      assert.deepEqual(changes,[])
+    } else {
+      await assert.rejects(removeProject(client,{...record,threads:[{...threads[0],kind:undefined}]},indexed),/登记/)
+      await removeProject(client,record,indexed)
+      assert.deepEqual(changes,['t0','project/delete'])
+    }
   }
 })
 

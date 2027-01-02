@@ -29,21 +29,41 @@ function indexedMembers(projectId) {
         AND member.value->>'projectId'=?`)]
 }
 
-// Empty side chats can be absent from lists. Check the actual attachment,
+// Empty chats can be absent from lists. Check the actual attachment,
 // source and project, never a name or a newly discovered project member.
-async function testThread(client,projectId,roots,{id,source,parent,cwd}) {
-  const {thread}=await client.call('thread/read',{threadId:id,includeTurns:false})
-  if (thread.id!==id || thread.threadSource!==source || thread.projectId!==projectId ||
+function checkThread(thread,projectId,roots,{id,source,parent,cwd}) {
+  if (thread?.id!==id || (thread.threadSource ?? null)!==source || thread.projectId!==projectId ||
       !roots.includes(thread.cwd) || cwd!==undefined && thread.cwd!==cwd ||
       thread.ephemeral!==false || (thread.attachedToThreadId ?? undefined)!==parent ||
-      thread.parentThreadId || (source==='user' || thread.forkedFromId) && thread.forkedFromId!==parent) {
+      thread.parentThreadId || thread.source?.subAgent!==undefined ||
+      (parent ? (source==='user' || thread.forkedFromId) && thread.forkedFromId!==parent : thread.forkedFromId)) {
     throw Error('会话归属已变化。')
   }
   return thread
 }
 
+async function testThread(client,projectId,roots,entry) {
+  const {thread}=await client.call('thread/read',{threadId:entry.id,includeTurns:false})
+  return checkThread(thread,projectId,roots,entry)
+}
+
+export function ordinaryTestMain(entry,roots) {
+  return entry.kind==='ordinary' && entry.parent===undefined && roots.includes(entry.cwd) &&
+    (entry.source===null || entry.source==='user')
+}
+
+// Only the exact ID returned by creation in this run. A name or directory
+// match alone cannot authorize the cleanup of an ordinary conversation.
+export async function ordinaryRegistration(client,project,id) {
+  const {thread}=await client.call('thread/read',{threadId:id,includeTurns:false})
+  const entry={id,kind:'ordinary',cwd:project.path,source:thread.threadSource ?? null}
+  if (!ordinaryTestMain(entry,[project.path])) throw Error('临时普通会话来源异常。')
+  checkThread(thread,project.id,[project.path],entry)
+  return entry
+}
+
 export async function sideRegistration(client,projectId,roots,threads,parent,id) {
-  const main=threads.find(t=>t.id===parent && !t.parent && t.source.startsWith('forma-doc:'))
+  const main=threads.find(t=>t.id===parent && !t.parent && t.source?.startsWith('forma-doc:'))
   if (!main || threads.some(t=>t.id===id)) throw Error('请核对已登记的只读主聊及本次新建的侧聊。')
   const {cwd}=await testThread(client,projectId,roots,main)
   const entry={id,parent,cwd,source:'user'}
@@ -56,12 +76,13 @@ export async function removeProject(client,record,indexed=indexedMembers) {
   if (!token || !projectId || !name || !roots.length) throw Error('工程登记不完整。')
   const known=new Map(threads.map(t=>[t.id,t]))
   if (known.size!==threads.length || threads.some(t=>{
-    if (t.parent===undefined) return !t.source.startsWith('forma-doc:')
+    if (t.kind!==undefined) return !ordinaryTestMain(t,roots)
+    if (t.parent===undefined) return !t.source?.startsWith('forma-doc:')
     const main=known.get(t.parent)
-    return !main || main.parent!==undefined || !roots.includes(t.cwd) ||
+    return !main || main.kind==='ordinary' || main.parent!==undefined || !roots.includes(t.cwd) ||
       t.source!=='user' && t.source!==main.source
   })) {
-    throw Error('测试侧聊登记不完整。')
+    throw Error('测试会话登记不完整。')
   }
   async function inspect() {
     const {project}=await client.call('project/read',{projectId})
@@ -83,6 +104,8 @@ export async function removeProject(client,record,indexed=indexedMembers) {
               thread.status?.type==='active') {
             throw Error('工程有未登记、已变化或运行中的会话，保留现场。')
           }
+          const entry=known.get(thread.id)
+          if (entry.kind==='ordinary') checkThread(thread,projectId,roots,entry)
           const target=archived ? archivedIds : active
           target.add(thread.id)
         }
@@ -94,7 +117,9 @@ export async function removeProject(client,record,indexed=indexedMembers) {
     for (const row of indexed(projectId)) {
       if (!known.has(row.id)) throw Error('工程另有会话，保留现场。')
       if (row.archived===undefined) continue // desktop membership only
-      if (row.source!==known.get(row.id).source || !roots.includes(row.cwd) || ![0,1].includes(row.archived)) {
+      const entry=known.get(row.id)
+      if (row.source!==entry.source || !roots.includes(row.cwd) || ![0,1].includes(row.archived) ||
+          entry.cwd!==undefined && entry.cwd!==row.cwd) {
         throw Error('测试会话索引已变化。')
       }
       const target=row.archived ? archivedIds : active
