@@ -1,5 +1,5 @@
 import test from 'node:test'
-import assert from 'node:assert/strict'
+import assert from './workbench-assert.mjs'
 import fs from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {join} from 'node:path'
