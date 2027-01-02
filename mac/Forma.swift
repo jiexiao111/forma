@@ -297,6 +297,15 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSM
         service.shutdown()
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        // Command-Tab can activate the app without sending a Dock reopen.
+        // Let AppKit finish choosing a key window (including previews and panels).
+        DispatchQueue.main.async { [weak self] in
+            guard NSApp.isActive, NSApp.keyWindow == nil, NSApp.modalWindow == nil else { return }
+            self?.showFiles()
+        }
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         // A visible preview is not a substitute for the main window.
         showFiles()

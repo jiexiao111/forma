@@ -50,7 +50,8 @@ async function probe() {
 }
 
 async function trial(quitMode) {
-  const app=spawn(executable,['--test-control'],{stdio:['pipe','pipe','inherit']})
+  const background=quitMode==='测试管道退出'
+  const app=spawn(executable,background ? ['--test-control','--background'] : ['--test-control'],{stdio:['pipe','pipe','inherit']})
   let output=''
   app.stdout.setEncoding('utf8').on('data',chunk=>{output+=chunk})
   let home,port,servicePid
@@ -82,6 +83,19 @@ async function trial(quitMode) {
         if unix id of testApp is not ${app.pid} then error "wrong test process"
         if bundle identifier of testApp is not "com.github.jiexiao111.forma.test" then error "unexpected test identity"
         tell testApp
+          ${background ? `
+          -- Activate the existing process without a Dock reopen or global keystrokes.
+          if (count windows) is not 0 then error "unexpected background window"
+          set frontmost to true
+          repeat 40 times
+            if frontmost and (count windows) is 1 then
+              if (value of attribute "AXFocusedWindow") is not missing value then exit repeat
+            end if
+            delay 0.1
+          end repeat
+          if not frontmost or (count windows) is not 1 then error "activation did not open one window"
+          if (value of attribute "AXFocusedWindow") is missing value then error "missing keyboard focus"
+          ` : ''}
           repeat 60 times
             if exists (outline 1 of scroll area 1 of splitter group 1 of window "Forma Test · 退出后清空") then
               set tree to a reference to outline 1 of scroll area 1 of splitter group 1 of window "Forma Test · 退出后清空"
