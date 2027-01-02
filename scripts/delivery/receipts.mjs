@@ -61,14 +61,15 @@ function verify(root,{scope,group,authorHash,documents},home) {
   requireThat(agentScope(workspace)===scope)
   unique(db.record(owner.id).sessions.filter(s=>s.kind==='ordinary' && s.id===author))
   const members=new Set(grant.members),ids=new Set(),counts=new Map()
-  for (const {edits} of documents) {
-    requireThat(Array.isArray(edits) && edits.length>0 && edits.length<=100)
+  for (const {edits,history} of documents) {
+    requireThat(Array.isArray(edits) && (edits.length>0 || history?.length) && edits.length<=100)
     for (const {id,decision} of edits) {
       requireThat(uuid.test(id) && !ids.has(id) && typeof decision==='string' && decision)
       ids.add(id)
       counts.set(decision,(counts.get(decision) ?? 0)+1)
     }
   }
+  requireThat(ids.size>0)
   function checkDecision(item) {
     requireThat(item?.group===group && !item.stale && !item.casesStale &&
       item.count===counts.get(item.decision) && (item.caseCount===undefined || item.caseCount===ids.size))
@@ -76,7 +77,7 @@ function verify(root,{scope,group,authorHash,documents},home) {
   }
   const seen=new Set()
   let pending=false
-  for (const {name,edits,hash} of documents) {
+  for (const {name,edits,hash,history=[]} of documents) {
     const parts=name.split('/'),base=parts.pop()
     requireThat(parts.every(documentFolderName))
     const file=workspace.documentPath(join(root,...parts),base,false)
@@ -89,6 +90,18 @@ function verify(root,{scope,group,authorHash,documents},home) {
     const {text}=source
     const sources=new Map(doc.sources)
     requireThat(sources.get(revision(info.id,text))===text,'文档内容已变化，请重新核对。')
+    for (const prior of history) {
+      const missing=new Map(prior.edits.map(e=>[e.id,e.decision]))
+      requireThat(missing.size>0 && missing.size===prior.edits.length && prior.group!==group)
+      for (const origin of doc.specOrigins ?? []) {
+        if (origin.group!==prior.group) continue
+        requireThat(origin.scope===scope && origin.author===author && !origin.adjustRequested &&
+          !origin.stale && !origin.casesStale && origin.acceptedIds?.length)
+        for (const id of origin.acceptedIds)
+          requireThat(missing.get(id)===origin.decision && missing.delete(id))
+      }
+      requireThat(!missing.size,'前轮接受回执缺失或不完整。')
+    }
     const expected=new Map(edits.map(e=>[e.id,e.decision]))
     for (const origin of doc.specOrigins ?? []) {
       if (origin.group!==group) continue

@@ -2,6 +2,7 @@ import {closeSync,existsSync,lstatSync,openSync,readFileSync,renameSync,rmSync,w
 import {join} from 'node:path'
 import {advanceMain,baseline,git,remoteHeads,runGit} from './git.mjs'
 import {check,digest,readLocal,verifyTables} from './scope.mjs'
+import {changedDocuments} from './revision.mjs'
 
 const oid=value=>typeof value==='string' && /^[a-f0-9]{40}$/.test(value)
 const same=(a,b)=>a?.mode===b?.mode && a?.hash===b?.hash
@@ -12,7 +13,7 @@ const changed=(root,from,to)=>git(root,'diff','--no-renames','--name-only','-z',
 function delivered(root,plan,state,merge) {
   const {sha}=state
   check(git(root,'rev-parse',sha+'^')===plan.base,'交付提交不属于登记基线。')
-  const files=[...plan.files,...plan.documents.map(({name,hash,mode})=>({name,hash,mode})),
+  const files=[...plan.files,...changedDocuments(plan,n=>baseline(root,plan.base,n)).map(({name,hash,mode})=>({name,hash,mode})),
     ...verifyTables(plan,n=>baseline(root,plan.base,n),n=>baseline(root,sha,n))]
   const names=changed(root,plan.base,sha)
   check(digest(JSON.stringify(files))===state.scope && files.length===names.length,'提交范围与交付记录不符。')
