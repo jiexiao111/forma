@@ -14,6 +14,7 @@ import {projectFacts} from './doc-facts.mjs'
 import {indexPath,parseIndex} from '../service/decision-index.mjs'
 import {contributionPath,parseContributions} from '../service/contribution-index.mjs'
 import {inspectContributions} from './contribution-git.mjs'
+import {isSkillDocument} from './skill-document.mjs'
 
 const project = fileURLToPath(new URL('../',import.meta.url))
 const homes = {
@@ -184,7 +185,10 @@ export function checkDocs(root=project,gitRoot=root) {
   }
   const scripts=new Set(['tests/ui/reader.mjs','tests/ui/workbench.mjs','tests/images.test.mjs','tests/nested-materials.test.mjs'])
   function add(file) {
-    const text=read(file)
+    let text=read(file)
+    // The YAML header is not a Setext heading. Preserve diagnostic line numbers.
+    if (isSkillDocument(file)) text=text.replace(/^\uFEFF?---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/,
+      header=>header.replace(/[^\n]/g,''))
     // Prompt instructions also refer to the document by repository path in code blocks.
     if (file===promptFile && text.includes('docs/maintenance-prompts.md'))
       report(file,'周期整理指令仍引用旧路径')
@@ -254,6 +258,9 @@ export function checkDocs(root=project,gitRoot=root) {
       if (/^(?:\/|\w+:)/.test(path) || !regular(dest)) { report(at,'目标缺失、为空或越界 '+target); continue }
       if (image && !/\.(?:png|jpe?g|gif|webp|svg)$/i.test(dest)) report(at,'不支持的图片 '+target)
       if (markdown.test(dest)) {
+        // A referenced Skill may be the source of a decision. Only add the
+        // checked file, never scan siblings or follow symbolic links.
+        if (!pages.has(dest) && isSkillDocument(dest)) add(dest)
         if (!pages.has(dest)) report(at,'目标不在文档目录 '+target)
         else if (fragment && !pages.get(dest).anchors.has(fragment)) report(at,'锚点不存在 '+target)
       } else {

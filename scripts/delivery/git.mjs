@@ -14,13 +14,17 @@ export function git(root,...args) {
   return runGit(root,args)
 }
 
-export function runGit(root,args,{index}={}) {
+export function runGit(root,args,{index,input}={}) {
   const env=environment()
   if (index) env.GIT_INDEX_FILE=index
   try {
-    return execFileSync('git',['--literal-pathspecs',...args],{cwd:root,env,encoding:'utf8',
+    return execFileSync('git',['--literal-pathspecs',...args],{cwd:root,env,input,encoding:'utf8',
       stdio:'pipe',timeout:120000,maxBuffer:32*1024*1024}).trimEnd()
-  } catch { throw Error('Git '+args[0]+' 失败，请核对仓库状态、钩子与访问权限。') }
+  } catch (error) {
+    // merge-tree returns 1 together with the tree and conflicted paths.
+    if (args[0]==='merge-tree' && error.status===1 && error.stdout?.includes('\0')) return error.stdout
+    throw Error('Git '+args[0]+' 失败，请核对仓库状态、钩子与访问权限。')
+  }
 }
 
 // Have Git lock both refs and compare their old values before any checkout.
@@ -114,7 +118,7 @@ function counters(text) {
 
 // Never check out a branch, reset, stash, or change the index in the source tree.
 // Only this ephemeral detached worktree is removed on failure.
-export function verifyAndCommit(root,plan,files,{commit,stage,recheck,results}) {
+export function verifyAndCommit(root,plan,files,{commit,stage,recheck,results,readApproved=name=>readLocal(root,name)}) {
   const parent=join(root,'build')
   mkdirSync(parent,{recursive:true})
   check(lstatSync(parent).isDirectory(),'构建目录不能是链接。')
@@ -123,7 +127,7 @@ export function verifyAndCommit(root,plan,files,{commit,stage,recheck,results}) 
   git(root,'worktree','add','-q','--detach',work,plan.base)
   try {
     for (const {name,mode,hash} of files) {
-      const dest=join(work,name),content=readLocal(root,name)
+      const dest=join(work,name),content=readApproved(name)
       check((content?.hash ?? null)===hash,'复制前文件已变化。')
       readLocal(work,name) // Reject symlinks in the base tree as well.
       if (!content) rmSync(dest)

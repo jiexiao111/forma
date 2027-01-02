@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
-import {appendFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
+import {appendFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,renameSync,rmSync,symlinkSync,writeFileSync} from 'node:fs'
 import {dirname,join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {Library} from '../service/library.mjs'
@@ -19,7 +19,7 @@ import {verifyReceipts} from '../scripts/delivery/receipts.mjs'
 
 // Real Forma storage and real Git including a local bare origin. Only GitHub,
 // the command-line read transport and the nested regression suite are doubles.
-function fixture(t,{failure}={}) {
+function fixture(t,{failure,skill,next}={}) {
   const tmp=realpathSync(mkdtempSync(join(tmpdir(),'forma-deliver-')))
   t.after(()=>rmSync(tmp,{recursive:true,force:true}))
   const root=join(tmp,'project'),home=join(tmp,'forma'),remote=join(tmp,'remote.git')
@@ -37,6 +37,12 @@ function fixture(t,{failure}={}) {
   put(indexPath,indexHeader+'\n')
   put(contributionPath,contributionHeader+'\n')
   put('PRODUCT.md','\uFEFF甲\r\n乙')
+  if (next) put(next,'待测')
+  const evidence='docs/engineering/证据.md'
+  if (skill) {
+    put(evidence,'待测')
+    put(skill,'# Forma\n旧说明\n')
+  }
   put('scripts/inspect.mjs',failure==='gap'?"console.log('  请复核  未找到关联文档')":'')
   put('scripts/check-docs.mjs',failure==='docs'?'process.exit(1)':failure==='warning'?"console.warn('请复核  重复段落')":
     "console.warn('请复核  docs/collaboration/关键决策.md 约 900 字，超过 600 字，请按阅读场景复核')")
@@ -53,23 +59,30 @@ function fixture(t,{failure}={}) {
   const doc=library.open({path:join(root,'PRODUCT.md')},author)
   library.select(doc,{folder:root,activeId:doc.id,members:[doc.id]})
   const w=new Workspace(library,doc),scope=agentScope(w)
-  const evidence='docs/engineering/证据.md'
-  const docs=['PRODUCT.md',evidence]
   const decision='example'
-  submitDocuments(w,[{name:docs[0],version:doc.synced,decision,edits:[
-    {before:'甲',after:'乙'},{before:'乙',after:'丙'}]},
-    {name:evidence,create:true,text:'实测',decision}],[],author,{
+  const entries=[{name:'PRODUCT.md',version:doc.synced,decision,edits:[
+    {before:'甲',after:'乙'},{before:'乙',after:'丙'}]}]
+  if (skill) {
+    const [proof,manual]=readNamedDocuments(w,[evidence,skill],author)
+    entries.push({name:evidence,version:proof.version,decision,edits:[{before:'待测',after:'实测'}]},
+      {name:skill,version:manual.version,decision,edits:[{before:'旧说明',after:'新说明'}]})
+  } else entries.push({name:evidence,create:true,text:'实测',decision})
+  const docs=entries.map(e=>e.name)
+  const spec={
     feature:'测试',requests:['私密原话'],cases:[{action:'尝试',expected:'可见'}],
     decisions:[{id:decision,title:'工作台',review:{expected:'写入',findings:'核对'},evidence:'实测',
       index:{key:'rule',summary:'规则',source:docs[0]},contribution:{key:'proof',summary:'验证',evidence}}]
-  })
+  }
+  submitDocuments(w,entries,[],author,spec)
   const specDocs=readNamedDocuments(w,docs,author)
+  const recovery=skill && {group:specDocs[0].pendingEdits[0].spec.group,spec,
+    documents:entries.map(({name,edits})=>({name,edits:edits.map(e=>({...e,decision}))}))}
   const view={workspace:w,doc},context={documentId:doc.id,scope}
-  const accept=()=>{
-    const selection=taskReview(view,context,'taskreview').documents.map(({id,version,name,items})=>
-      ({id,version,name,ids:items.map(p=>p.id)}))
+  const accept=(only)=>{
+    const selection=taskReview(view,context,'taskreview').documents.filter(d=>!only || only===d.name)
+      .map(({id,version,name,items})=>({id,version,name,ids:items.map(p=>p.id)}))
     const result=taskReview(view,{...context,selection,decision:'accept'},'taskdecide')
-    assert.equal(result.processed,3)
+    assert.equal(result.processed,only?selection.flatMap(d=>d.ids).length:skill?4:3)
     assert(!result.warning)
   }
   const input={title:'自动交付测试',documents:docs,files:['scripts/change.mjs']}
@@ -88,7 +101,8 @@ function fixture(t,{failure}={}) {
     assert(!body.includes('私密原话'))
     return this.pr={number:7,url:'https://github.com/org/repo/pull/7',sha,state:'open'}
   }}
-  const deps={read:()=>({scope,authorHash:digest(author),docs:specDocs}),receipts:(root,plan)=>verifyReceipts(root,plan,{home}),
+  const deps={read:()=>({scope,authorHash:digest(author),docs:input.recovery?readNamedDocuments(w,docs,author):specDocs}),
+    receipts:(root,plan)=>verifyReceipts(root,plan,{home}),
     repoFor:()=>'org/repo',pulls:()=>api}
   const run=(action='run',slug='demo',signal)=>deliver(root,{action,slug,input,wait:!!signal,signal},deps)
   async function ready(){
@@ -108,7 +122,7 @@ function fixture(t,{failure}={}) {
     api.pr={...api.pr,state:'merged',mergeSha}
     return mergeSha
   }
-  return {run,accept,api,base,head,root,remote,put,git,ready,input,specDocs,deps,mergeRemote}
+  return {run,accept,api,base,head,root,remote,put,git,ready,input,specDocs,deps,mergeRemote,recovery,w,author}
 }
 
 async function published(t) {
@@ -284,6 +298,107 @@ test('scripts/deliver.mjs 仅发布明确登记且已全部接受的内容，保
   assert.equal((await run()).status,'needs-ai')
 })
 
+test('Skill 与普通文档同批登记，逐条接受后只交付登记的版本',async t=>{
+  const skill='skills/forma/SKILL.md'
+  const {root,git,run,head,input,accept}=fixture(t,{skill})
+  const result=await run('prepare')
+  assert.equal(result.status,'prepared',JSON.stringify(result))
+  const plan=JSON.parse(readFileSync(join(root,'.git/forma-delivery/demo.json'),'utf8'))
+  assert.deepEqual(plan.documents.map(d=>d.name),input.documents)
+  assert.equal(plan.documents.find(d=>d.name===skill).edits.length,1)
+  assert.equal((await run('prepare','repeat')).status,'needs-ai')
+  assert.equal((await run()).status,'pending')
+  assert.equal(head(),'')
+  accept()
+  const delivered=await run()
+  assert.equal(delivered.status,'awaiting-approval',JSON.stringify(delivered))
+  assert.equal(git('show',head()+':'+skill),'# Forma\n新说明')
+  assert.equal(git('show',head()+':PRODUCT.md'),'乙\r\n丙')
+  assert.equal(git('show',head()+':docs/engineering/证据.md'),'实测')
+})
+
+test('Skill 文档限规范入口，拒绝越界、符号链接和混入实现清单',async t=>{
+  const skill='skills/forma/SKILL.md'
+  validateNames(['skills/forma-test2/SKILL.md','skills/'+'a'.repeat(64)+'/SKILL.md'],[])
+  for (const name of ['skills/SKILL.md','skills/forma/README.md','skills/forma/skill.md',
+    'skills/forma/references/SKILL.md','skills/../SKILL.md','skills/.hidden/SKILL.md',
+    'skills/node_modules/SKILL.md','skills/assets/SKILL.md','skills/a--b/SKILL.md',
+    'skills/'+'a'.repeat(65)+'/SKILL.md','skills/forma\\SKILL.md','/skills/forma/SKILL.md'])
+    assert.throws(()=>validateNames([name],[]),/越界/,name)
+  assert.throws(()=>validateNames([skill,skill],[]),/重复/)
+  assert.throws(()=>validateNames(['PRODUCT.md'],[skill]),/越界/)
+  const {root,run,head}=fixture(t,{skill})
+  const dir=join(root,'skills/forma')
+  renameSync(dir,dir+'-original')
+  symlinkSync('forma-original',dir)
+  const result=await run('prepare')
+  assert.equal(result.status,'needs-ai')
+  assert.match(result.reason,/符号链接/)
+  assert.equal(head(),'')
+})
+
+test('恢复登记重放原送审稿、核对真实接受编号，混合 Skill 正文只交付一次',async t=>{
+  const skill='skills/forma/SKILL.md'
+  const {input,run,recovery,specDocs,accept,root,git,head,api}=fixture(t,{skill})
+  accept()
+  assert.equal((await run('prepare')).status,'needs-ai')
+  input.recovery=recovery
+  const result=await run('prepare')
+  assert.equal(result.status,'prepared',JSON.stringify(result))
+  assert.equal(head(),'')
+  const manifest=readFileSync(join(root,'.git/forma-delivery/demo.json'),'utf8')
+  assert(!manifest.includes('私密原话') && !manifest.includes('旧说明'))
+  const plan=JSON.parse(manifest)
+  assert.equal(plan.group,recovery.group)
+  assert.deepEqual(plan.documents.map(d=>d.edits.map(e=>e.id).sort()),
+    specDocs.map(d=>d.pendingEdits.map(e=>e.id).sort()))
+  assert.equal((await run('prepare','duplicate')).status,'needs-ai')
+  const delivered=await run()
+  assert.equal(delivered.status,'awaiting-approval',JSON.stringify(delivered))
+  assert.equal(git('show',head()+':'+skill),'# Forma\n新说明')
+  assert.equal(git('show',head()+':PRODUCT.md'),'乙\r\n丙')
+  assert.equal(api.calls,1)
+})
+
+test('恢复登记不能替代待审登记，部分接受也不能恢复',async t=>{
+  const skill='skills/forma/SKILL.md'
+  const {input,recovery,run,accept,head}=fixture(t,{skill})
+  input.recovery=recovery
+  assert.equal((await run('prepare')).status,'needs-ai')
+  accept(skill)
+  assert.equal((await run('prepare')).status,'needs-ai')
+  assert.equal(head(),'')
+})
+
+test('恢复登记拒绝缺失或改写的送审稿、与本地回执不符的编号和额外索引改动',async t=>{
+  const {input,recovery,run,accept,root,deps,put,head}=fixture(t,{skill:'skills/forma/SKILL.md'})
+  accept()
+  input.recovery={...recovery,documents:recovery.documents.slice(0,-1)}
+  assert.equal((await run('prepare')).status,'needs-ai')
+  input.recovery=structuredClone(recovery)
+  input.recovery.documents.at(-1).edits[0].after='另一份稿件'
+  assert.equal((await run('prepare')).status,'needs-ai')
+  input.recovery=recovery
+  const read=deps.read
+  for (const ids of [[],[randomUUID()]]) {
+    deps.read=()=>{
+      const result=structuredClone(read())
+      result.docs.at(-1).specOrigins[0].acceptedIds=ids
+      return result
+    }
+    assert.equal((await run('prepare')).status,'needs-ai')
+  }
+  deps.read=read
+  for (const path of [indexPath,contributionPath]) {
+    const previous=readFileSync(join(root,path))
+    appendFileSync(join(root,path),'\n其他批次的改动\n')
+    assert.equal((await run('prepare')).status,'needs-ai')
+    put(path,previous)
+  }
+  assert.equal(head(),'')
+  assert.equal((await run('prepare')).status,'prepared')
+})
+
 test('推送被拒后保留已验证提交，修复权限后重试只推同一个提交',async t=>{
   const {ready,run,remote,head,api}=fixture(t)
   await ready()
@@ -431,4 +546,181 @@ test('远端 main 变化和同名分支均不覆盖',async t=>{
   const result=await run()
   assert.equal(result.status,'needs-ai')
   assert.match(result.reason,/main/)
+})
+
+// Simulate a separately registered PR that started from the same ancestor.
+// Only the fixture's bare repository and index participate.
+function previous(f) {
+  const {git,base,root,input}=f
+  const folder=join(root,'.git','forma-delivery')
+  mkdirSync(folder)
+  const initial=readFileSync(join(root,'PRODUCT.md'))
+  f.put('PRODUCT.md','原先的一篇文档')
+  git('add','PRODUCT.md')
+  const origin=git('commit-tree',git('write-tree'),'-p',base,'-m','ancestor')
+  f.put('PRODUCT.md',initial)
+  git('add','PRODUCT.md')
+  const tip=git('commit-tree',git('write-tree'),'-p',origin,'-m','earlier PR')
+  const plan={version:1,root,repo:'org/repo',base:origin,scope:'prior',group:'original',decisions:[],
+    documents:[{name:'PRODUCT.md',hash:digest(initial),mode:'100644'}],files:[]}
+  const main=git('commit-tree',git('rev-parse',origin+'^{tree}'),'-p',origin,'-m','main advances')
+  git('push','origin',tip+':refs/heads/codex/prior',main+':refs/heads/main')
+  git('update-ref','HEAD',main,base)
+  git('read-tree',main)
+  const save=()=>{
+    const key=digest(JSON.stringify(plan))
+    writeFileSync(join(folder,'prior.json'),JSON.stringify(plan))
+    writeFileSync(join(folder,'batch-'+digest(plan.scope+'\n'+plan.group)),JSON.stringify({slug:'prior',key}))
+  }
+  save()
+  input.after={slug:'prior',commit:tip}
+  return {tip,main,plan,save}
+}
+
+test('前置 PR 未合入只登记，实际合入后以 main 为父提交且清单不重复前置改动',async t=>{
+  const f=fixture(t),{tip,main}=previous(f)
+  const {run,git,head,accept,api}=f
+  const prepared=await run('prepare')
+  assert.equal(prepared.status,'prepared',JSON.stringify(prepared))
+  assert.equal(prepared.base,main)
+  assert.equal(prepared.after.tree,git('rev-parse',tip+'^{tree}'))
+  accept()
+  assert.equal((await run()).status,'pending')
+  assert.equal(head(),'')
+  assert.equal(api.calls,0)
+  const merge=git('commit-tree',prepared.after.tree,'-p',main,'-p',tip,'-m','merge predecessor')
+  git('push','origin',merge+':refs/heads/main')
+  git('update-ref','HEAD',merge,main)
+  git('read-tree',merge)
+  const result=await run()
+  assert.equal(result.status,'awaiting-approval',JSON.stringify(result))
+  assert.equal(git('rev-parse',head()+'^'),merge)
+  assert.equal((await run()).status,'awaiting-approval')
+  assert.equal(api.calls,1)
+})
+
+test('前置清单、提交、合并历史和实际内容均须匹配，不放宽普通登记基线',async t=>{
+  const f=fixture(t),{tip,main,plan,save}=previous(f)
+  const {input,run,git,accept,head}=f
+  for (const after of [{slug:'../prior'},{slug:'prior',commit:main},{slug:'prior',commit:'bad'}]) {
+    input.after=after
+    assert.equal((await run('prepare')).status,'needs-ai')
+  }
+  input.after={slug:'prior',commit:tip}
+  const hash=plan.documents[0].hash
+  plan.documents[0].hash=digest('different')
+  save()
+  assert.equal((await run('prepare')).status,'needs-ai')
+  plan.documents[0].hash=hash
+  save()
+  const result=await run('prepare')
+  assert.equal(result.status,'prepared',JSON.stringify(result))
+  accept()
+  const fake=git('commit-tree',result.after.tree,'-p',main,'-m','similar content only')
+  const changed=git('commit-tree',git('rev-parse',main+'^{tree}'),'-p',fake,'-p',tip,'-m','changed result')
+  for (const sha of [fake,changed]) {
+    git('push','origin',sha+':refs/heads/main')
+    git('update-ref','HEAD',sha)
+    assert.equal((await run()).status,'needs-ai')
+    assert.equal(head(),'')
+  }
+})
+
+test('两条分支追加不同索引时按键合并，同键改写和正文冲突停止',async t=>{
+  const {publishedTree}=await import('../scripts/delivery/predecessor.mjs')
+  const {base,git,root,put}=fixture(t)
+  const row=(key,label)=>'| 2027-01-01 | 现行 | ['+label+'](../../PRODUCT.md "'+key+'") |\n'
+  const entry={key:'rule',summary:'前置规则',source:'PRODUCT.md',status:'现行'}
+  const plan={base,decisions:[{index:entry}],files:[],
+    documents:[{name:'PRODUCT.md',hash:digest('已审'),mode:'100644'}]}
+  const commit=(key,label,body)=>{
+    put(indexPath,indexHeader+'\n'+row(key,label))
+    put('PRODUCT.md',body)
+    git('add',indexPath,'PRODUCT.md')
+    return git('commit-tree',git('write-tree'),'-p',base,'-m',label)
+  }
+  git('read-tree',base)
+  const tip=commit('rule','前置规则','已审')
+  git('push','origin',tip+':refs/heads/codex/prior')
+  const project=main=>publishedTree(root,main,'prior',tip,plan)
+  const original='\uFEFF甲\r\n乙'
+  const main=commit('latest','主线规则',original),before=git('write-tree')
+  const result=project(main)
+  assert.equal(git('show',result+':'+indexPath),indexHeader+'\n'+row('latest','主线规则')+row('rule','前置规则').trim())
+  assert.equal(git('write-tree'),before)
+  assert.throws(()=>project(commit('rule','其他规则',original)),/同一索引/)
+  assert.throws(()=>project(commit('latest','主线规则','另一份原文')),/冲突/)
+})
+
+test('本地前置批次须收齐真实接受回执，只投影已登记的内容',async t=>{
+  const {root,git,run,input,accept,put}=fixture(t,{skill:'skills/forma/SKILL.md'})
+  assert.equal((await run('prepare','earlier')).status,'prepared')
+  input.after={slug:'earlier'}
+  assert.match((await run('prepare')).reason,/尚未全部接受/)
+  accept()
+  const {acceptedTree}=await import('../scripts/delivery/predecessor.mjs')
+  const prior=JSON.parse(readFileSync(join(root,'.git/forma-delivery/earlier.json')))
+  const tree=acceptedTree(root,prior,[...prior.documents,...prior.files])
+  assert.equal(git('show',tree+':scripts/other.mjs'),'other')
+  assert.equal(git('show',tree+':skills/forma/SKILL.md'),'# Forma\n新说明')
+  assert.match((await run('prepare')).reason,/清单含无变化/)
+  put(input.files[0],'手工修改')
+  assert.match((await run('prepare')).reason,/登记内容不符/)
+})
+
+test('本地两批均接受后只提交前批的索引，缺少后批登记或索引串改时停止',async t=>{
+  const next='docs/engineering/后续验证.md'
+  const {root,run,git,ready,accept,put,head,api,w,author,deps,mergeRemote,base}=fixture(t,{next})
+  await ready()
+  const tables=[indexPath,contributionPath]
+  const current=name=>readFileSync(join(root,name),'utf8')
+  const first=tables.map(current)
+  const [{version}]=readNamedDocuments(w,[next],author)
+  submitDocuments(w,[{name:next,version,decision:'second',edits:[{before:'待测',after:'验证完成'}]}],[],author,{
+    feature:'后续验证',requests:['登记下一批'],cases:[{action:'核对',expected:'单独交付'}],
+    decisions:[{id:'second',title:'后续交付',review:{expected:'隔离',findings:'已验证'},evidence:'实测',
+      index:{key:'second-rule',summary:'后批规则',source:next},
+      contribution:{key:'second-proof',summary:'后批验证',evidence:next}}]
+  })
+  const input={title:'后续交付',documents:[next],files:[],after:{slug:'demo'}}
+  const prepared=await deliver(root,{action:'prepare',slug:'second',input},{
+    ...deps,read:names=>({...deps.read(),docs:readNamedDocuments(w,names,author)})
+  })
+  assert.equal(prepared.status,'prepared',JSON.stringify(prepared))
+  accept(next)
+  assert.equal((await run('run','second')).status,'pending')
+  const both=tables.map(current)
+  for (const text of both) assert.match(text,/后批/)
+  const blocked=async()=>{
+    const result=await run()
+    assert.equal(result.status,'needs-ai',JSON.stringify(result))
+    assert.equal(head(),'')
+    assert.equal(api.calls,0)
+  }
+  const file=join(root,'.git/forma-delivery/second.json')
+  renameSync(file,file+'.saved')
+  try { await blocked() } finally { renameSync(file+'.saved',file) }
+  for (const [i,name] of tables.entries()) {
+    put(name,both[i].replace('后批','串改'))
+    await blocked()
+    put(name,both[i])
+  }
+  appendFileSync(join(root,indexPath),'| 2027-01-01 | 现行 | [未登记](../../PRODUCT.md "unrelated") |\n')
+  await blocked()
+  put(indexPath,both[0])
+  const result=await run()
+  assert.equal(result.status,'awaiting-approval',JSON.stringify(result))
+  assert.equal(git('rev-parse',head()+'^{tree}'),prepared.after.tree)
+  assert.deepEqual(tables.map(name=>git('show',head()+':'+name)),first.map(text=>text.trim()))
+  assert.deepEqual(tables.map(current),both)
+  assert.equal(git('show',head()+':'+next),'待测')
+  assert.equal(current(next),'验证完成')
+  const merge=mergeRemote()
+  git('fetch','origin','main')
+  git('update-ref','HEAD',merge,base)
+  git('read-tree',merge)
+  const verified=await run('check','second')
+  assert.equal(verified.status,'checked',JSON.stringify(verified))
+  assert.equal(verified.files,3)
+  assert.deepEqual(tables.map(current),both)
 })

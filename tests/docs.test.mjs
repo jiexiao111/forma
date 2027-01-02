@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {existsSync,mkdirSync,mkdtempSync,rmSync,cpSync,readFileSync,writeFileSync,appendFileSync,readdirSync} from 'node:fs'
+import {existsSync,mkdirSync,mkdtempSync,rmSync,cpSync,readFileSync,writeFileSync,appendFileSync,readdirSync,symlinkSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -18,7 +18,7 @@ test('文档链接、目录与架构资源', t=>{
 function fixture(t) {
   const root=mkdtempSync(join(tmpdir(),'forma-doc-fixture-'))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
-  for (const name of [...readdirSync(project).filter(s=>s.endsWith('.md')),'docs','tests','scripts','web','mac','service']) {
+  for (const name of [...readdirSync(project).filter(s=>s.endsWith('.md')),'docs','tests','scripts','web','mac','service','skills']) {
     cpSync(join(project,name),join(root,name),{recursive:true,filter:src=>!src.endsWith('/node_modules')})
   }
   return root
@@ -297,6 +297,36 @@ test('识别断链、导航缺口、架构图差异和无效脚本，忽略 Mark
   for (const message of ['缺页.md','缺少标题','无法直接预览','不存在.md','未配对.md','缺少 README.md',
     '从首页不可达','与 SVG','reader.mjs  [stdin]']) assert(result.includes(message),result)
   assert.doesNotMatch(result,/忽略|%E9%99%84/)
+})
+
+test('Skill 可作决策和贡献出处，核对锚点及正文链接，拒绝相邻文档和符号链接',async t=>{
+  const {indexPath,parseIndex}=await import('../service/decision-index.mjs')
+  const {contributionPath,parseContributions}=await import('../service/contribution-index.mjs')
+  const root=fixture(t),skill='skills/example-skill/SKILL.md',dir=join(root,'skills/example-skill')
+  mkdirSync(dir)
+  writeFileSync(join(root,skill),'---\nname: example-skill\n---\n\n# 示例\n\n[首页](../../README.md)\n')
+  const index=join(root,indexPath),work=join(root,contributionPath)
+  const decisions=parseIndex(readFileSync(index,'utf8')),contributions=parseContributions(readFileSync(work,'utf8'))
+  const link='[决策](../../'+skill+' "skill-test")'
+  decisions.rows.set('skill-test','| 2026-12-31 | 现行 | '+link+' |')
+  contributions.rows.set('test-proof','| 示例验证 | '+link+' | [验证](../engineering/开发与测试/构建与回归.md "test-proof") | 自动 |')
+  writeFileSync(index,decisions.render())
+  writeFileSync(work,contributions.render())
+  const home=join(root,'README.md')
+  appendFileSync(home,'\n[用法]('+skill+'#示例) · [Forma](skills/forma/SKILL.md)\n')
+  assert.deepEqual(checkDocs(root).errors,[])
+
+  writeFileSync(join(dir,'README.md'),'# 相邻文档\n')
+  symlinkSync(dir,join(root,'skills/other'))
+  mkdirSync(join(root,'skills/linked'))
+  symlinkSync(join(root,skill),join(root,'skills/linked/SKILL.md'))
+  appendFileSync(join(root,skill),'\n[缺失](missing.md)\n')
+  for (const target of [skill+'#不存在','skills/example-skill/README.md','skills/other/SKILL.md','skills/linked/SKILL.md'])
+    appendFileSync(home,'\n[异常]('+target+')\n')
+  const errors=checkDocs(root).errors.join('\n')
+  for (const issue of ['锚点不存在 '+skill+'#不存在','目标不在文档目录 skills/example-skill/README.md',
+    '越界 skills/other/SKILL.md','越界 skills/linked/SKILL.md',skill+':9  目标缺失、为空或越界 missing.md'])
+    assert(errors.includes(issue),errors)
 })
 
 test('关键决策索引核对来源、表头、日期、状态、重复标识和协作入口',async t=>{
