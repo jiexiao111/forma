@@ -33,6 +33,10 @@ function readingLength(text) {
     .replace(/[\s#|`*]/g,'')).length
 }
 
+function requiresIndex(dir) {
+  return !dir.startsWith('docs/backlog/')
+}
+
 function reviewStructure(pages,dirs,warnings,report) {
   const chinese=/\p{Script=Han}/u
   for (const [file,page] of pages) {
@@ -50,7 +54,7 @@ function reviewStructure(pages,dirs,warnings,report) {
       warnings.push(dir+' 请核对目录命名，分类用小写英文，场景用中文')
     if (depth>3) warnings.push(dir+' 目录超过三级，请复核是否可以简化')
     const children=[...pages.keys()].filter(f=>posix.dirname(f)===dir && posix.basename(f)!=='README.md')
-    if (children.length===1 && ![...dirs].some(d=>posix.dirname(d)===dir) &&
+    if (requiresIndex(dir) && children.length===1 && ![...dirs].some(d=>posix.dirname(d)===dir) &&
         pages.get(children[0]).length+(pages.get(dir+'/README.md')?.length ?? 0)<=readerLimit)
       warnings.push(dir+' 只有一篇短正文，可考虑并入目录首页')
   }
@@ -316,6 +320,7 @@ export function checkDocs(root=project,gitRoot=root) {
     requireLink(index,section==='backlog'?'docs/engineering/README.md':home)
   }
   for (const dir of dirs) {
+    if (!requiresIndex(dir)) continue
     const index=dir+'/README.md'
     if (!pages.has(index)) report(dir,'缺少 README.md')
     if (posix.dirname(dir)!=='docs') pair(posix.dirname(dir)+'/README.md',index)
@@ -326,7 +331,7 @@ export function checkDocs(root=project,gitRoot=root) {
   for (const [file,page] of pages) {
     if (!seen.has(file)) report(file,'从首页不可达')
     const dir=posix.dirname(file)
-    if (dirs.has(dir) && posix.basename(file)!=='README.md') pair(dir+'/README.md',file)
+    if (dirs.has(dir) && requiresIndex(dir) && posix.basename(file)!=='README.md') pair(dir+'/README.md',file)
     if (file.startsWith('docs/design/')) pair(file,file.replace('docs/design/','docs/design-spec/'))
     if (file.startsWith('docs/design-spec/') && !file.startsWith('docs/design-spec/通用规范/') &&
         !pages.has(file.replace('docs/design-spec/','docs/design/'))) report(file,'缺少对应设计说明')

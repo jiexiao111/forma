@@ -382,3 +382,22 @@ test('技术贡献须能沿决策标识回到对应原文，另有独立的工�
     assert(checkDocs(root).errors.some(e=>e.includes('技术贡献表头')))
   }
 })
+
+test('Backlog 只要求顶层索引，子目录仍检查可达性和链接',t=>{
+  const root=fixture(t)
+  const index=join(root,'docs/backlog/README.md')
+  const folder=join(root,'docs/backlog/需求/归档')
+  mkdirSync(folder,{recursive:true})
+  const file=join(folder,'清单.md')
+  writeFileSync(file,'# 清单\n')
+  assert(checkDocs(root).errors.some(e=>e.includes('清单.md') && e.includes('从首页不可达')))
+  appendFileSync(index,'\n[清单](需求/归档/清单.md)\n')
+  assert.deepEqual(checkDocs(root).errors,[])
+  appendFileSync(file,'\n[失效](缺页.md)\n')
+  mkdirSync(join(root,'docs/backlog-old/需求'),{recursive:true})
+  const errors=checkDocs(root).errors
+  assert(errors.some(e=>e.includes('缺页.md')))
+  assert(errors.some(e=>e.includes('docs/backlog-old/需求') && e.includes('缺少 README.md')))
+  rmSync(index)
+  assert(checkDocs(root).errors.some(e=>/^docs\/backlog\s+缺少 README\.md/.test(e)))
+})
