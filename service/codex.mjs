@@ -175,20 +175,27 @@ export class CodexBridge {
 
   // Display only. A renamed or moved chat must still be identifiable even
   // when its old binding can no longer pass the checks required for resume.
-  async sessionLabels(sessions) {
+  async sessionLabels(sessions,{archiveCandidates}={}) {
     const valid = sessions.filter(s => typeof s.id === 'string' && uuid.test(s.id))
     if (!valid.length) return []
     const desktopNames = this.#projectLabels(valid.map(s => s.id))
     const client = await this.#readClient(true).catch(() => null)
     const ids = [...new Set(valid.map(s=>s.id))]
-    const threads = new Map()
+    const threads = new Map(), unlisted = new Set()
     for (let i=0; client && !client.closed && i<ids.length; i+=100) {
       const batch=ids.slice(i,i+100)
+      let complete=true
       for (const archived of [true,false]) {
         const remaining=batch.filter(id=>!threads.has(id))
         if (!remaining.length) break
-        const listed=await listedThreads(client,remaining,archived).catch(()=>[])
+        const listed=await listedThreads(client,remaining,archived).catch(()=>null)
+        if (!listed) { complete=false; continue }
         for (const [id,thread] of listed) threads.set(id,thread)
+      }
+      // A failed lookup is not an empty list. Only the workbench menu
+      // requests the additional check, never automatic session selection.
+      if (complete && archiveCandidates) {
+        for (const id of batch) if (!threads.has(id) && archiveCandidates.has(id)) unlisted.add(id)
       }
     }
     // Missing from both lists is unknown, not proof of either state.
@@ -201,8 +208,12 @@ export class CodexBridge {
         if (thread?.id === id) {
           const {name,cwd,projectId} = thread
           const listed=threads.get(id)
+          let archived=listed?.archived
+          if (unlisted.has(id) && await this.#canArchiveEmpty(client,thread).catch(()=>false)) {
+            archived=false
+          }
           threads.set(id,{name:name || listed?.name,cwd:cwd ?? listed?.cwd,
-            projectId:projectId===undefined ? listed?.projectId : projectId,archived:listed?.archived})
+            projectId:projectId===undefined ? listed?.projectId : projectId,archived})
         }
       }))
     }
@@ -354,7 +365,7 @@ export class CodexBridge {
   // Before the first user message Codex omits even a named, open chat
   // from thread/list. Only check an already verified Forma binding by ID.
   // Never resume a writer or alter the permissions to make a check pass.
-  async #unlistedReadOnly(client,id,{requireIdle=false}={}) {
+  async #unlistedReadOnly(client,id,{requireIdle=false,thread}={}) {
     const session=this.#verified.get(id)
     if (!session || session.observing || session.expected.desktop?.pending) return false
     const {expected}=session
@@ -363,7 +374,7 @@ export class CodexBridge {
     const owner=active[0]
     if (active.length!==1 || owner.sessionId!==activeSessionId ||
         ![activeSessionId,owner.userId,owner.selectedWorkspaceAccountId].every(v=>typeof v==='string' && v.trim())) return false
-    const {thread}=await client.call('thread/read',{threadId:id,includeTurns:false})
+    thread ??= (await client.call('thread/read',{threadId:id,includeTurns:false})).thread
     checkIdentity(thread,expected,id)
     if (thread.canAcceptDirectInput===false || thread.status?.type==='systemError' ||
         requireIdle && !['idle','notLoaded'].includes(thread.status?.type)) return false
@@ -372,6 +383,13 @@ export class CodexBridge {
       {...expected,projectId:null,runtimeWorkspaceRoots:[expected.cwd]}
     const valid=await checkDesktopReadOnly(this.#codexHome,thread,target,{owner})
     return valid===true && this.#verified.get(id)===session && session.expected===expected
+  }
+
+  // The menu can reuse its metadata read. The write checks again from scratch.
+  async #canArchiveEmpty(client,thread) {
+    const {id}=thread
+    if (!await this.#unlistedReadOnly(client,id,{requireIdle:true,thread})) return false
+    return (await this.#latestTurn(id))?.status!=='inProgress'
   }
 
   // Automatic selection and history switches require explicit list membership.

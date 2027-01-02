@@ -462,7 +462,10 @@ export class Workbench {
         const page=pageKey && pageBinding(this,v,pageKey)
         const sessions=()=>sessionFolder(v,page) ? [...browserSessions(this,v,page).values()].map(item=>item.session) : task.data.sessions.slice()
         const before=new Map(task.data.sessions.map(s=>[s,s.archived]))
-        const labels=(await this.bridge.sessionLabels(sessions())).map(label=>({...label}))
+        // Other workbenches in the same folder may be shown for navigation.
+        // Only this task's bound readers can be archived from this menu.
+        const archiveCandidates=new Set(task.data.sessions.filter(s=>s.kind!=='ordinary' && !s.archived).map(s=>s.id))
+        const labels=(await this.bridge.sessionLabels(sessions(),{archiveCandidates})).map(label=>({...label}))
         if (v.task!==task || v.doc!==doc) return {labels:[]}
         const bound=new Set(sessions().map(s=>s.id))
         // Only apply a positive Codex result for an unchanged local binding.
