@@ -44,11 +44,13 @@ export function checkDocumentedControls(pages,read,report,html,buttons) {
     ...captures(task,/node\('summary','([^']+)'\)/g),
     ...captures(app,/total == null \? '(.)' : number\.format\(total\)/g)]
   const fileSessionButtons=captures(files,/codex\.title\s*=.*?needsSessionChoice \? "([^"]+)" : creating \? "([^"]+)" : "([^"]+)"/g)
+  const copyWidget=source('web/editor.js').match(/class CopyCode extends WidgetType\b[\s\S]*?\n}/)?.[0] ?? ''
+  const codeActions=captures(copyWidget,/\bshow\('([^']+)',/g)
   const controls=[
     ['协作改稿/README',pending],
     ['开始写作/打开文档',[...windowName,...projectActions,...fileSessionButtons,
       ...captures(mac,/add\(menu, "([^"]+)", "[^"]+", #selector\(createDraft\)/g)]],
-    ['编辑与排版/README',[...modes,...saved,...windowName]],
+    ['编辑与排版/README',[...codeActions,...modes,...saved,...windowName]],
     ['协作改稿/逐条审阅',[...pending,...reviewActions]],
     ['协作改稿/发送选文评论',[...comments,...modes,...windowName]],
     ['协作改稿/指定改稿范围',[...comments,...pending]],
@@ -89,8 +91,8 @@ export function checkDocumentedControls(pages,read,report,html,buttons) {
     ['product/AI 协作/协作改稿/审阅建议',single],
     ['product/AI 协作/协作改稿/批量审阅',bulk],
     ['product/AI 协作/协作改稿/修改冲突',conflicts],
-    ['design/写作与阅读/编辑模式',[...modes,...comments]],
-    ['design-spec/写作与阅读/编辑模式',[...modes,...comments,...saved,
+    ['design/写作与阅读/编辑模式',[...codeActions,...modes,...comments]],
+    ['design-spec/写作与阅读/编辑模式',[...codeActions,...modes,...comments,...saved,
       ...captures(source('web/editor.js'),/:\s*'(开始写作…)'/g)]],
     ['design/组织文档/任务与素材',materialActions],
     ['design-spec/组织文档/任务与素材',[...materialActions,...fileActions,...ids('allTasks','newFile'),
