@@ -84,7 +84,7 @@ test('concurrent first opens share an empty sidebar until the first manual creat
   assert.notEqual(next.state(next.current).session.kind,'ordinary')
 })
 
-test('archiving history and unarchiving never switch, archiving current resumes a bound ordinary chat',async t=>{
+test('archiving current or history closes only its own connection and blocks read-only references',async t=>{
   const {app,a,b,created}=setup(t)
   await openDraft(app,a)
   const view=app.current
@@ -110,125 +110,140 @@ test('archiving history and unarchiving never switch, archiving current resumes 
   assert.equal(view.connecting,false)
   assert.equal(view.task.data.current,current)
   app.bridge.setArchived=archive
-  app.bridge.preferredThread=async (ids,confirmed)=>{
-    assert.deepEqual(ids,[current,a])
-    assert.equal(confirmed,current)
-    return {id:a}
-  }
   const result=await change(current,true)
   assert.equal(result.archived,true)
-  assert.equal(result.created,false)
-  assert.equal(result.session.currentId,a)
-  assert.equal(result.session.kind,'ordinary')
-  assert.equal(new URL(result.openUrl).pathname,'/'+a)
-  assert.equal(new URL(result.openUrl).searchParams.get('browserUrl'),view.url)
+  assert.equal(result.session.currentId,current)
+  assert.equal(result.session.status,'archived')
+  assert.equal(result.openUrl,undefined)
   assert.deepEqual(calls,[[a,true],[a,false],[current,true]])
-  assert.deepEqual(view.task.data.sessions.map(s=>s.id),[a,current])
+  assert.deepEqual(view.task.data.sessions.map(s=>s.id),[current,a])
   assert(!view.watching.has(current))
   assert.equal(disk(app),'保留原稿')
   assert.equal(created.length,1)
+  for (const action of ['open','read','documents','materials','status']) {
+    await assert.rejects(app.fromThread({action,threadId:current}),/已归档/)
+  }
+  await restore(app,view,a)
+  assert.equal(view.task.data.current,a)
+  await assert.rejects(restore(app,view,current),/已归档/)
+  await change(current,false,{currentId:a})
+  assert.equal(view.task.data.current,a)
+  await restore(app,view,current)
+  assert.equal(view.session.status,'connected')
 })
 
-test('archive uses last use, not creation order, and retains the archived history',async t=>{
-  const {app,a,created}=setup(t)
-  await openDraft(app,a)
-  const v=app.current
-  await app.request(v,'session',{action:'new'})
-  const older=v.task.data.current
-  await app.request(v,'session',{action:'new'})
-  const newer=v.task.data.current
-  await restore(app,v,older)
-  await restore(app,v,a)
-  app.bridge.setArchived=async()=>{}
-  app.bridge.preferredThread=async ids=>({id:ids.find(id=>id!==a)})
-  const result=await app.request(v,'sessionarchive',{documentId:v.doc.id,currentId:a,threadId:a,archived:true})
-  assert.equal(result.session.currentId,older)
-  assert.deepEqual(result.session.history.map(s=>s.id),[a,newer])
-  assert.equal(created.length,2)
-})
-
-test('archiving the last active chat creates one read-only chat, including simultaneous clicks and stale retries',async t=>{
-  const {app,a,created,project}=setup(t)
+test('archiving the last ordinary chat survives restart, blocks Skill reads and permits explicit unarchive',async t=>{
+  const {app,a,created,restart,events}=setup(t)
+  app.addresses.pin(12345)
   await openDraft(app,a)
   await save(app,'继续编辑')
-  const v=app.current, documentId=v.doc.id
+  const v=app.current, documentId=v.doc.id, key=v.key
   const archive=()=>app.request(v,'sessionarchive',{documentId,currentId:a,threadId:a,archived:true})
   const {promise,resolve}=Promise.withResolvers()
   app.bridge.setArchived=async()=>promise
-  app.bridge.preferredThread=async()=>({allArchived:true})
   const first=archive()
   await assert.rejects(archive(),{status:409})
   resolve()
   const result=await first
   await assert.rejects(archive(),{status:409})
-  assert.equal(result.created,true)
-  assert.equal(created.length,1)
-  assert.equal(created[0].project.id,project.id)
-  assert.equal(v.doc.id,documentId)
-  assert.equal(disk(app),'继续编辑')
-  assert.notEqual(result.session.currentId,a)
-  assert.equal(result.session.status,'connected')
-  assert.deepEqual(result.session.history.map(s=>s.id),[a])
-  assert.equal(new URL(result.openUrl).pathname,'/'+result.session.currentId)
-  assert.equal(new URL(result.openUrl).searchParams.get('browserUrl'),v.url)
-  assert(v.watching.has(result.session.currentId))
-})
-
-test('cancelling the replacement picker keeps the last chat archived without opening a new one',async t=>{
-  const {app,a,project,created}=setup(t)
-  await openDraft(app,a)
-  const v=app.current, documentId=v.doc.id
-  let archived=false
-  app.bridge.setArchived=async(id,value)=>{ assert.equal(id,a); archived=value }
-  app.bridge.preferredThread=async()=>({allArchived:true})
-  app.bridge.projects=async()=>[project,{...project,id:randomUUID()}]
-  app.chooseProject=async()=>undefined
-  const result=await app.pageRequest(v,v.key,'sessionarchive',{documentId,currentId:a,threadId:a,archived:true})
-  assert.equal(archived,true)
-  assert.equal(result.archived,true)
   assert.equal(result.session.status,'archived')
-  assert.equal(result.created,false)
+  assert.equal(result.session.currentId,a)
   assert.equal(result.openUrl,undefined)
-  assert.match(result.warning,/已取消新建/)
+  assert.equal(v.key,key)
+  const count=events.length
+  const next=await restart()
+  const page=next.resolveView(key)
+  assert.equal(page.session.status,'archived')
+  assert.equal(page.doc.id,documentId)
+  assert.equal(next.state(page).text,'继续编辑')
+  for (const action of ['open','status','documents','read','suggest','batch','materials']) {
+    await assert.rejects(next.fromThread({action,threadId:a}),/已归档/)
+  }
+  await assert.rejects(next.pageRequest(page,key,'reconnect',{documentId}),/已归档/)
+  await assert.rejects(next.pageRequest(page,key,'create',{documentId,name:'无权新建'}),/已归档/)
+  assert.equal(events.length,count)
+  assert.equal(created.length,0)
+  await next.pageRequest(page,key,'sessionarchive',{documentId,currentId:a,threadId:a,archived:false})
+  await open(next,a)
+  assert.equal(next.current.key,key)
+  assert.equal((await read(next,a)).text,'继续编辑')
   assert.equal(created.length,0)
 })
 
-test('an explicit read-only choice overrides the default once and archiving uses the configured mode',async t=>{
-  const {app,created}=setup(t)
-  await app.command({action:'newDraft'})
-  const v=app.current
-  await app.command({action:'setDefaultSessionMode',mode:'ordinary'})
-  const manual=await app.request(v,'session',{action:'new',kind:'readonly',currentId:v.task.data.current})
-  assert.equal(manual.session.kind,'readonly')
-  const id=manual.session.currentId
+test('archiving on an empty sidebar never opens a project picker or creates a draft',async t=>{
+  const {app,a,created}=setup(t)
+  await open(app,a)
+  const v=app.current, documentId=v.doc.id
+  let prompts=0
   app.bridge.setArchived=async()=>{}
-  app.bridge.preferredThread=async()=>({allArchived:true})
-  const result=await app.request(v,'sessionarchive',{documentId:v.doc.id,currentId:id,threadId:id,archived:true})
-  assert.equal(result.created,true)
-  assert.equal(created[2].kind,'ordinary')
-  assert.equal(result.session.kind,'ordinary')
-  assert.equal(result.session.history[0].kind,'readonly')
-  assert.equal(app.list().defaultSessionMode,'ordinary')
+  app.chooseProject=()=>{ prompts++ }
+  const result=await app.pageRequest(v,v.key,'sessionarchive',{documentId,currentId:a,threadId:a,archived:true})
+  assert.equal(result.archived,true)
+  assert.equal(result.session.status,'archived')
+  assert.equal(prompts,0)
+  assert.equal(created.length,0)
+  assert.deepEqual(app.list().drafts,[])
+  await assert.rejects(open(app,a),/已归档/)
 })
 
-test('archive succeeds but an unknown history state or failed connection cannot trigger a new chat',async t=>{
+test('an explicit new conversation is still available after the last chat is archived',async t=>{
   const {app,a,created}=setup(t)
   await openDraft(app,a)
   const v=app.current
-  await app.request(v,'session',{action:'new'})
-  const currentId=v.task.data.current
+  await app.command({action:'setDefaultSessionMode',mode:'ordinary'})
   app.bridge.setArchived=async()=>{}
-  for (const preferred of [undefined,{id:a}]) {
-    app.bridge.preferredThread=async()=>preferred
-    app.bridge.checkOrdinary=async()=>{throw Error('暂时不可用')}
-    const result=await app.request(v,'sessionarchive',{documentId:v.doc.id,currentId,threadId:currentId,archived:true})
-    assert.equal(result.archived,true)
-    assert.match(result.warning,/已归档/)
-    assert.equal(result.openUrl,undefined)
-    assert.equal(result.session.status,'offline')
-    assert.equal(v.task.data.current,currentId)
-    assert.equal(created.length,1)
-  }
+  await app.request(v,'sessionarchive',{documentId:v.doc.id,currentId:a,threadId:a,archived:true})
+  assert.equal(created.length,0)
+  const result=await app.pageRequest(v,v.key,'session',{action:'new',kind:'readonly',currentId:a,documentId:v.doc.id})
+  assert.equal(created.length,1)
+  assert.equal(v.session.kind,'readonly')
+  assert.equal(result.session.currentId,a)
+  assert.equal(result.session.status,'archived')
+  assert.equal(new URL(result.openUrl).pathname,'/'+v.task.data.current)
+  assert.equal(app.library.defaultSessionMode,'ordinary')
+})
+
+test('an archive made in Codex closes the existing ordinary page without a fallback',async t=>{
+  const {app,a,created,restart}=setup(t)
+  await openDraft(app,a)
+  const v=app.current
+  app.bridge.isArchived=async id=>id===a
+  await assert.rejects(open(app,a),/已归档/)
+  assert.equal(v.session.status,'archived')
+  assert.equal(v.task.data.current,a)
+  const next=await restart()
+  next.bridge.isArchived=async()=>undefined
+  await assert.rejects(open(next,a),/已归档/)
+  next.bridge.isArchived=async()=>false
+  await open(next,a)
+  assert.equal(next.current.task.data.current,a)
+  assert.equal(next.current.session.status,'connected')
+  assert.equal(next.current.doc.id,v.doc.id)
+  assert.equal(created.length,0)
+})
+
+test('archive labels reconcile external changes but a late result never overrides a newer local archive',async t=>{
+  const {app,a,created}=setup(t)
+  await openDraft(app,a)
+  const v=app.current, documentId=v.doc.id
+  const lookup=()=>app.request(v,'sessionlabels',{documentId})
+  const pending=Promise.withResolvers()
+  app.bridge.sessionLabels=async()=>pending.promise
+  app.bridge.setArchived=async()=>{}
+  const stale=lookup()
+  await app.request(v,'sessionarchive',{documentId,threadId:a,currentId:a,archived:true})
+  pending.resolve([{id:a,archived:false}])
+  assert.equal((await stale).labels[0].archived,true)
+  assert.equal(v.session.status,'archived')
+  app.bridge.sessionLabels=async()=>[{id:a,archived:false}]
+  await lookup()
+  await open(app,a)
+  assert.equal(v.session.status,'connected')
+  app.bridge.sessionLabels=async()=>[{id:a,archived:true}]
+  await lookup()
+  assert.equal(v.session.status,'archived')
+  await assert.rejects(open(app,a),/已归档/)
+  assert.equal(created.length,0)
 })
 
 test('session labels are scoped to live bindings even if a lookup finishes after unbinding',async t=>{

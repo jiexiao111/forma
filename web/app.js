@@ -96,7 +96,7 @@ async function request(route, data, signal) {
   let res
   const body = data ? JSON.stringify({...data, documentId:saved?.id,listingId:saved?.listingId}) : undefined
   // Leave time for a one-time native project choice before Codex connects.
-  const mayPrompt=['linkfolder','sessionarchive','reconnect'].includes(route) ||
+  const mayPrompt=['linkfolder','reconnect'].includes(route) ||
     route==='session' && data?.action==='new' && saved.session.needsSelection
   const timeout=AbortSignal.timeout(mayPrompt ? 155000 : route==='regenerate' ? 145000 : data && route!=='sessiondetect' ? 35000 : 10000)
   try {
@@ -396,8 +396,7 @@ async function changeArchive() {
   if (typeof label?.archived !== 'boolean') return
   const archived = !label.archived
   const scope = labelsKey
-  const replace = archived && target==='current'
-  if (replace && (!await save() || dirty() || sessionMenu !== menu || scope !== labelsKey ||
+  if (archived && target==='current' && (!await save() || dirty() || sessionMenu !== menu || scope !== labelsKey ||
       !isCurrentChoice(menu) || sessionPending || switching || deciding || offline || external)) return
   const error = actions.querySelector('p')
   error.hidden = true
@@ -412,14 +411,7 @@ async function changeArchive() {
     nextLabelCheck = Date.now() + 10000
     if (sessionMenu === menu) closeSessionMenu()
     if (result.session) updatePageSession(result.session)
-    if (replace && (result.openUrl || result.browserUrl)) {
-      finishSessionAction(opened)
-      const kind = result.createdKind ?? (result.session?.currentId!==currentId ? result.session?.kind : undefined)
-      const message = kind === 'ordinary' ? '已归档并新建会话，权限沿用 Codex。'
-        : kind === 'readonly' ? '已归档并新建只读会话。' : '已归档并新建会话。'
-      inform(result.created ? message : '已归档并切换到最近使用的未归档会话。',{fromSession:true})
-      openSession(result)
-    } else inform(result.warning || (archived ? '会话已归档' : '已取消归档'),{fromSession:true,warning:!!result.warning})
+    inform(archived ? '会话已归档' : '已取消归档',{fromSession:true})
   } catch (e) {
     nextLabelCheck = 0
     if (sessionMenu === menu) {
@@ -570,6 +562,8 @@ function renderSession(labelsChanged = false) {
   const desc = byId('sessionDesc')
   const hint = s.currentId && kind === 'ordinary' ? '能否直接修改文件取决于 Codex 设置。' : ''
   const message = status === 'connecting' ? '' : offline ? '工作台已断开，请先恢复连接。'
+    : status === 'archived' ? '已停止连接。要继续这条会话，请在当前会话的「…」里取消归档。'
+    : s.selectedRoot ? '会话已切换到新文件夹。选好文档前，当前稿件仍保存到原处。'
     : s.browsing ? (s.currentId ? '浏览其他文件夹不会改变当前会话的文件权限。' : '正在独立浏览，选择会话后才会连接。')
     : identifying ? '正在识别当前会话，也可以在下方手动选择。'
     : s.needsSelection ? detectionHint(detectReason)
@@ -615,9 +609,9 @@ function renderSession(labelsChanged = false) {
   if (url) open.href = url
   else open.removeAttribute('href')
   const selectionOnly = !!s.browsing || !!s.needsSelection || pageExpired
-  byId('reconnect').hidden = selectionOnly || online || status === 'deleted' || !!s.detached
-  byId('bindThread').hidden = selectionOnly
-  byId('returnFolder').hidden = !s.browsing
+  byId('reconnect').hidden = selectionOnly || online || status === 'deleted' || status === 'archived' || !!s.detached
+  byId('bindThread').hidden = selectionOnly || status === 'archived'
+  byId('returnFolder').hidden = !s.browsing || s.selectedRoot
   byId('linkFolder').hidden = !s.canLink
   byId('newThread').hidden = !!s.browsing || pageExpired
   const disabled = !!sessionPending || offline || status === 'connecting' || !!external
@@ -681,8 +675,12 @@ function renderSession(labelsChanged = false) {
   }
   const actionsDisabled = !!(disabled || deciding || switching)
   for (const more of panel.querySelectorAll('.session-more')) {
-    more.disabled = selectionOnly || actionsDisabled
-    more.hidden = selectionOnly
+    const id = more.closest('.session-row')?.dataset.threadId
+    const externalSession = id && previous.some(item => item.id===id && item.external)
+    const retained = s.selectedRoot && !id
+    more.hidden = (selectionOnly && !retained) || !!externalSession
+    more.closest('.session-row').querySelector('.unbind-thread').hidden = !!retained
+    more.disabled = more.hidden || actionsDisabled
   }
   byId('returnFolder').disabled = byId('linkFolder').disabled = actionsDisabled
   updateSessionMenu(actionsDisabled)

@@ -43,7 +43,7 @@ export function checkDocumentedControls(pages,read,report,html,buttons) {
   const bulk=[...pending,...batch,...conflict,...windowName,
     ...captures(task,/node\('summary','([^']+)'\)/g),
     ...captures(app,/total == null \? '(.)' : number\.format\(total\)/g)]
-  const fileSessionButtons=captures(files,/codex\.title\s*=.*?creating \? "([^"]+)" : "([^"]+)"/g)
+  const fileSessionButtons=captures(files,/codex\.title\s*=.*?needsSessionChoice \? "([^"]+)" : creating \? "([^"]+)" : "([^"]+)"/g)
   const controls=[
     ['协作改稿/README',pending],
     ['开始写作/打开文档',[...windowName,...projectActions,...fileSessionButtons,

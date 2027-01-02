@@ -140,31 +140,35 @@ async function fileSession(app,{operation,docId,choice,hasFileSessions=false},ta
     if (!entry) throw stale()
     return entry
   })
-  const labels=new Map()
+  const labels=new Map(), previous=sessions.map(s=>s.archived)
   if (sessions.length && !kind) {
     try {
       for (const item of await app.bridge.sessionLabels(sessions)) labels.set(item.id,item)
     } catch { /* Local timestamps still identify chats while Codex is offline. */ }
   }
-  const preferred=automatic ? await currentFileSession(app,sessions,labels) : undefined
+  // A closed primary binding requires a user choice. Do not drop it during
+  // sorting or reinterpret a different visible chat as its replacement.
+  const closed=labels.get(sessions[0]?.id)?.archived ?? sessions[0]?.archived
+  const preferred=automatic && !closed ? await currentFileSession(app,sessions,labels) : undefined
   if (doc.path!==target() || (operation!=='sessions' && (order!==app.openOrder || selection!==app.fileSelection))) throw stale()
   const latest=[...bindings(app,doc)]
   if (latest.length!==owners.size || latest.some(([id,owner],i)=>
-    id!==sessions[i].id || owners.get(id).id!==owner.id)) throw stale()
+    id!==sessions[i].id || owners.get(id).id!==owner.id || sessions[i].archived!==previous[i])) throw stale()
   const choices=sessions.map(s=>{
     const label=labels.get(s.id)
     return {id:s.id,kind:sessionKind(s),title:label?.title || '会话 · '+date.format(s.createdAt)+' · '+s.id.slice(-4),
-      project:label?.project===null ? '未加入工程' : label?.project,archived:label?.archived}
+      project:label?.project===null ? '未加入工程' : label?.project,archived:label?.archived ?? s.archived}
   })
   const rank=s=>s.archived===false ? 0 : s.archived===true ? 2 : 1
   choices.sort((a,b)=>rank(a)-rank(b))
   if (operation==='sessions') return {docId,fileSessions:choices}
 
-  const selected=automatic
-    ? choices.find(s=>s.id===preferred && s.archived===false) ?? choices.find(s=>s.archived!==true)
+  const selected=automatic ? (closed ? undefined :
+    choices.find(s=>s.id===preferred && s.archived===false) ?? choices.find(s=>s.archived!==true))
     : choices.find(s=>s.id===choice)
   // Preview the same decision without activating, publishing, or creating a chat.
   if (preview) return {docId,hasFileSessions:choices.length>0,fileTarget:selected}
+  if (automatic && !selected) throw new Failure('会话已归档，请手动选择历史会话或新建会话。',409)
   if (selected?.archived) {
     // Viewing an archive must not resume it or replace the current binding.
     const url=app.origin+'/d/'+app.addresses.keyFor('file:'+docId)+'/'
@@ -175,7 +179,7 @@ async function fileSession(app,{operation,docId,choice,hasFileSessions=false},ta
   const fileLaunch={docId,validate() {
     if (order!==app.openOrder || selection!==app.fileSelection || doc.path!==target()) throw stale()
   }}
-  const v=await app.openSelection(current,task,{id:selected?.id,allArchived:automatic && !selected,
+  const v=await app.openSelection(current,task,{id:selected?.id,archived:selected?.archived,
     startNew:!!kind && hasFileSessions,fileLaunch,kind})
   if (v.doc.id!==docId || order!==app.openOrder || selection!==app.fileSelection || doc.path!==file) throw stale()
   if (!app.link(v)) throw new Failure(v.session.message || '暂时无法打开 Codex，请稍后再试。',503)

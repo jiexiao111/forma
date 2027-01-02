@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { pageComments } from './comments.mjs'
 import { Failure, MAX_BYTES } from './library.mjs'
 import { addMaterial, currentPreview, listMaterials, materialScope, previewImage, previewLink, previewMaterial } from './materials.mjs'
-import { pageBinding } from './session-pages.mjs'
+import { pageBinding } from './addresses.mjs'
 
 const assets = new Map([['','text/html'],['styles.css','text/css'],['fonts/font.css','text/css'],
   ['reviewdiff.js','text/javascript'],['names.js','text/javascript'],

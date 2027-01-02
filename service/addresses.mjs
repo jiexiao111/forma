@@ -3,6 +3,21 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { atomicWrite, Failure, isOrdinary } from './library.mjs'
 
+// Only the URL issued by the local service identifies a sidebar. Visibility
+// is a hint for polling, never authority to change the selected conversation.
+export function pageBinding(app,view,key) {
+  const {addresses}=app, {task}=view
+  if (addresses.owners.get(key)!==task.id) throw new Failure('此页面对应的会话已解绑，请从 Forma 菜单重新打开文档。',410)
+  const threadId=addresses.threads.get(key)
+  if (threadId) {
+    if (!task.data.sessions.some(s=>s.id===threadId)) throw new Failure('此页面对应的会话已解绑，请从 Forma 菜单重新打开文档。',410)
+    return {threadId,pinned:true}
+  }
+  // Shared addresses from earlier releases cannot identify their host chat.
+  if (task.data.sessions.length>1) return {threadId:null,needsSelection:true}
+  return {threadId:task.data.current ?? null}
+}
+
 // Sibling documents share one live workbench. Scope its tab to the chat
 // and the issued URL so a revoked address is never focused after rebinding.
 export function codexLink(threadId,browserUrl) {
@@ -77,6 +92,24 @@ export class WorkbenchAddresses {
     if (this.port) atomicWrite(this.file,JSON.stringify({port:this.port,keys:[...this.keys,[id,key]]}))
     this.#register(id,key,owner,thread)
     return key
+  }
+  // The user chose another folder on this pinned page. Keep its tab and
+  // URL, without forwarding the task URL or any sibling session's address.
+  movePage(key,owner,commit) {
+    const thread=this.threads.get(key)
+    const from=sessionId(this.owners.get(key),thread), to=sessionId(owner,thread)
+    if (this.keys.get(from)!==key || this.keys.has(to)) throw new Failure('请重新核对会话地址。',409)
+    const keys=new Map(this.keys)
+    keys.delete(from)
+    keys.set(to,key)
+    const save=entries=>{
+      if (this.port) atomicWrite(this.file,JSON.stringify({port:this.port,keys:[...entries]}))
+    }
+    save(keys)
+    try { commit() }
+    catch (error) { save(this.keys); throw error }
+    this.keys=keys
+    this.owners.set(key,owner)
   }
   // A task and its original file can share an ID but never a capability.
   retire(files,tasks) {

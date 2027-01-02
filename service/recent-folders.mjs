@@ -224,17 +224,10 @@ export async function openFolder(app,source,folder,decision) {
   }
   const order=++app.openOrder
   const {activeId}=task.workspace
-  let preferred
-  if (!decision && app.bridge.preferredThread) {
-    // Older libraries can have several bindings for a folder. A loose
-    // file in that directory does not give its chat access to the task.
-    const others=app.library.index.filter(item=>{
-      const w=item.workspace
-      return item.id!==task.id && w?.folder===folder && !w.single && !w.closed &&
-        (item.threadIds?.length || item.ordinaryThreadId || item.ordinaryThreadIds?.length || (!item.threadIds && w.openOrder))
-    }).sort((a,b)=>(b.workspace.openOrder??0)-(a.workspace.openOrder??0))
+  let archived
+  if (!decision && app.bridge.isArchived) {
     const current=task.data.current
-    preferred=await app.preferredSession(task,others)
+    archived=await app.selectedArchived(task)
     if (app.openOrder!==order || source.doc.id!==documentId || source.task.data.current!==threadId ||
         task.data.current!==current || task.workspace.folder!==folder || task.workspace.activeId!==activeId) {
       throw new Failure('任务已变化，请重新选择。',409)
@@ -247,17 +240,14 @@ export async function openFolder(app,source,folder,decision) {
   }
   // Validate the active file on disk even for a previously opened view.
   const doc=activeId===null ? undefined : app.library.open({docId:activeId})
-  // Keep the task's last document even if the preferred chat last viewed
-  // another file. This also applies when that chat already has a live view.
-  const selected=preferred?.task ?? task
-  if (selected.workspace?.folder!==folder || selected.workspace.single || selected.workspace.closed) {
+  if (task.workspace?.folder!==folder || task.workspace.single || task.workspace.closed) {
     throw new Failure('任务已变化，请重新选择。',409)
   }
-  const target=app.view(selected,doc)
+  const target=app.view(task,doc)
   if (target.connecting) throw new Failure('正在连接当前任务，请稍候。',409)
   if (doc && target.doc.id!==doc.id) target.workspace.activate(doc,true,folder)
   if (decision?.choice==='new') await app.connect(target,'new',{project:decision.project})
-  else await app.connect(target,'resume',{chosen:preferred?.id,allArchived:preferred?.allArchived,openFolder:folder})
+  else await app.connect(target,'resume',{archived,openFolder:folder})
   if (app.openOrder!==order || target.workspace.folder!==folder || target.task.workspace.activeId!==activeId ||
       source.doc.id!==documentId) throw new Failure('任务已变化，请重新选择。',409)
   target.workspace.mirror()

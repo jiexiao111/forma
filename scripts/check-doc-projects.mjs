@@ -25,7 +25,7 @@ export function checkProjectChoice(docs,read,report) {
     [sessions+'默认模式.md',/选择工程[^。\n]*取消[^。\n]*不(?:会)?新建/,'选择工程可中止自动新建'],
     [guide,/「取消」[^。\n]*不(?:会)?新建会话/,'取消不新建会话'],
     ['docs/guide/管理任务与文件/切换任务与文档.md',/取消选择[^。\n]*保留原关联[^。\n]*不[^。\n]*新建空稿/,'取消改绑保留关联和目录'],
-    [sessions+'归档与恢复.md',/取消选择工程[^。\n]*(?<!不)保留归档状态[^。\n]*不新建会话/,'取消补建保留已完成的归档'],
+    [sessions+'归档与恢复.md',/取消选择工程[^。\n]*(?<!不)保留归档状态[^。\n]*不新建会话/,'取消选择工程保留已完成的归档'],
     [matching,/内层附加目录优先于外层主目录/,'嵌套目录的回归依据'],
     [choicePage,/取消后保留评论/,'取消后保留评论的回归依据'],
   ]) check(file,pattern.test(docs.get(file) ?? ''),'缺少说明「'+what+'」')
@@ -43,7 +43,7 @@ export function checkProjectChoice(docs,read,report) {
     [matcher,choice,/if\s*\(!selected\)\s*throw new ProjectCancelled\(/,'取消选择处理'],
     ['service/workbench.mjs',workbench,/return matchProject\(this,\s*folder,\s*docId\)/,'工作台匹配入口'],
     ['service/workbench.mjs',workbench,/await this\.currentProject\(doc\)\s+if\s*\(project\)\s*return project/,'手动新建的当前工程优先规则'],
-    ['service/workbench.mjs',workbench,/instanceof ProjectCancelled\)\)\s*throw error\s*;?\s*return\s*\{archived,\s*created:\s*false/,'取消补建保留归档'],
+    ['service/workbench.mjs',workbench,/await this\.bridge\.setArchived\(threadId,archived\)\s+setSessionArchived\(this\.bridge,v,binding,archived\)\s+return\b/,'归档后直接返回，保留当前会话'],
     ['service/recent-folders.mjs',source('service/recent-folders.mjs'),/await app\.projectForFolder\(folder\)/,'任务改绑的工程匹配入口'],
     ['service/main.mjs',source('service/main.mjs'),/action\s*===\s*'projectResult'\)\s*\{\s*choices\.finish\(cmd\)/,'选择结果接收入口'],
   ]) check(file,pattern.test(code),'未找到'+what+'，请核对工程匹配与临时选择规则')

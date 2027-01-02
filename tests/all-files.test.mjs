@@ -50,7 +50,7 @@ const preview=(app,doc)=>app.command({action:'manageFile',file:{
   path:doc.path,docId:doc.id,folder:false,operation:'preview'
 }})
 
-test('the file window opens the selected sibling in the most recent active chat or a chosen history entry',async t=>{
+test('the file window requires an explicit choice when the primary chat is archived, even with active history',async t=>{
   const {app,calls}=setup(t)
   app.origin='http://127.0.0.1:12345'
   const task=app.library.newDocument()
@@ -95,7 +95,11 @@ test('the file window opens the selected sibling in the most recent active chat 
     assert.equal(app.current.doc.state().text,'# 要带到右侧的文档')
     return activeTab(url)
   }
-  const secondTab=await launch('recent',second)
+  assert.equal((await preview(app,doc)).fileTarget,undefined)
+  await assert.rejects(session(app,doc,'recent'),/已归档/)
+  assert.equal(task.data.current,archived)
+  assert.deepEqual(calls,[])
+  const secondTab=await launch(second,second)
   assert.equal(task.workspace.activeId,doc.id)
   assert.equal(app.current.task,task)
   assert.deepEqual(calls,['verify'])
@@ -127,7 +131,7 @@ function twoFileChats(t) {
   const recent={id:randomUUID(),title:'上次使用',project:'草稿',archived:false}
   const archived={id:randomUUID(),title:'归档',project:'写作',archived:true}
   const foreign={id:randomUUID(),title:'无关',project:'写作',archived:false}
-  for (const row of [current,recent,archived]) doc.attach(row.id)
+  for (const row of [archived,current,recent]) doc.attach(row.id)
   app.bridge.sessionLabels=async()=>[foreign,archived,current,recent]
   app.bridge.listThreads=async()=>({threads:[current]})
   const checks=[]
@@ -155,8 +159,10 @@ test('Files previews the actual launch target without activating it or reserving
   assert.equal(new URL(opened.url).pathname,'/'+before.fileTarget.id)
   current.archived=true
   const next=await preview(app,doc)
-  assert.equal(next.fileTarget.id,recent.id)
+  assert.equal(next.fileTarget,undefined)
+  await assert.rejects(session(app,doc,'recent'),/已归档/)
   assert.equal(doc.data.current,current.id)
+  assert.equal(new URL((await session(app,doc,recent.id)).url).pathname,'/'+recent.id)
 })
 
 test('Files previews the recent fallback and distinguishes new, unbound and unnamed sessions without creating chats',async t=>{
@@ -476,7 +482,10 @@ test('only the explicit new action creates the first Codex session and archived 
   assert.equal((await app.command({action:'allFiles',docId:doc.id})).hasFileSessions,true)
   await assert.rejects(session(app,doc,'new'))
   app.bridge.sessionLabels=async()=>[{id:first,archived:true}]
-  const next=new URL((await session(app,doc,'recent')).url).pathname.slice(1)
+  await assert.rejects(session(app,doc,'recent'),/已归档/)
+  assert.equal(doc.data.current,first)
+  assert.equal(calls.filter(c=>c==='create').length,1)
+  const next=new URL((await session(app,doc,'new-ordinary',{hasFileSessions:true})).url).pathname.slice(1)
   assert.equal(app.state(app.current).session.kind,'ordinary')
   assert.notEqual(first,next)
   assert.equal(doc.data.current,next)
@@ -1074,7 +1083,7 @@ test('a passive Files reload leaves an archived chat in place and cannot cancel 
   const next=await restart()
   const check=Promise.withResolvers()
   next.bridge.checkOrdinary=()=>check.promise
-  next.bridge.preferredThread=async ids=>ids.includes(history) ? {id:history} : {allArchived:true}
+  next.bridge.isArchived=async id=>id===current
   const pending=next.fromThread({action:'open',threadId:second})
   const order=next.openOrder
   const response=await fetch(url+'?surface=files')
@@ -1142,7 +1151,7 @@ test('the file window distinguishes unbound and linked tasks without attempting 
   assert.deepEqual(calls,[])
   const id=randomUUID()
   task.attach(id)
-  app.bridge.preferredThread=async()=>{calls.push('lookup');return {allArchived:true}}
+  app.bridge.isArchived=async()=>{calls.push('lookup');return true}
   await manage(app,task.path,'open')
   assert.equal(state().bound,true)
   assert.equal(state().status,'idle')
@@ -1260,7 +1269,8 @@ test('selecting a sibling never looks up a different chat or rolls back a later 
   const older=join(view.workspace.folder,'提纲.md')
   writeFileSync(older,'旧选择')
   writeFileSync(join(view.workspace.folder,'正文.md'),'最后选择')
-  app.bridge.preferredThread=async()=>{calls.push('lookup');return {id:history}}
+  const lookups=[]
+  app.bridge.isArchived=async id=>{lookups.push(id);return false}
   const file=await manage(app,older,'open')
   const local=app.resolveView(new URL(file.url).pathname.split('/')[2])
   assert.equal(app.state(local).session.status,'connected')
@@ -1270,13 +1280,14 @@ test('selecting a sibling never looks up a different chat or rolls back a later 
   assert.equal(task.data.current,current)
   assert.equal(app.state(local).text,'旧选择')
   assert.match(readFileSync(join(task.cwd,'current.md'),'utf8'),/最后选择/)
+  assert.deepEqual(lookups,[])
   const next=await restart()
   const restored=await (await fetch(url+'state?visible=1')).json()
   assert.equal(restored.id,selected.id)
   assert.equal(restored.text,'最后选择')
   assert.equal(next.current.task.data.current,current)
   assert(!calls.includes('create'))
-  assert(!calls.includes('lookup'))
+  assert.deepEqual(lookups,[current])
 })
 
 test('the native editor follows its document through renames and moves until it is trashed',async t=>{

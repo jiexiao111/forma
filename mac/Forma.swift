@@ -408,7 +408,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSM
                 alert("无法选择任务文件夹", "请重新打开工作台后再试。")
                 return
             }
-            chooseFolder(for: id, path: response.path)
+            chooseFolder(for: id, path: response.path, message: response.message)
             return
         }
         if response.event == "revealMaterials" {
@@ -685,11 +685,11 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSM
         request(.resolveRename, decision: FolderDecision(token: prompt.token, choice: choice))
     }
 
-    private func chooseFolder(for docId: String, path: String?) {
+    private func chooseFolder(for docId: String, path: String?, message: String?) {
         guard ready, !pending.values.contains(.browseFolder), !pending.values.contains(.resolveFolder) else { return }
         let picker = directoryPicker()
         picker.title = "选择任务文件夹"
-        picker.message = "仅浏览文件夹，不会打开或切换 Codex 会话。"
+        picker.message = message ?? "仅浏览文件夹，不会打开或切换 Codex 会话。"
         picker.prompt = "打开"
         if let path, path.hasPrefix("/") {
             picker.directoryURL = URL(fileURLWithPath: path, isDirectory: true)

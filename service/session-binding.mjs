@@ -68,9 +68,28 @@ export async function verifyOrdinary(bridge,id) {
   if (await bridge.checkOrdinary(id)===false) throw new Failure('无法核对当前任务的会话关联。',409)
 }
 
-// Both explicit switches and automatic replacements must pass the same
-// identity and permission checks before the task's current chat changes.
+export async function isArchived(bridge,id,known=false) {
+  try { return (await bridge.isArchived?.(id,known)) ?? known }
+  catch { return known }
+}
+
+// Close only this connection. A successful archive leaves the task, document,
+// history order and every other page's connection untouched.
+export function setSessionArchived(bridge,view,binding,archived) {
+  const {id}=binding
+  if (archived) {
+    if (view.task.data.current===id) clearTimeout(view.fallback)
+    view.watching.delete(id)
+    view.seenPages.delete(id)
+    view.connections.set(id,{status:'archived',busy:false})
+    bridge.forget?.(id)
+  }
+  view.task.rememberArchive(binding,archived)
+  if (!archived) view.connections.delete(id)
+}
+
 export async function verifyHistory(bridge,task,session) {
+  if (session.archived) throw new Failure('会话已归档，请先取消归档。',409)
   if (session.kind==='ordinary') {
     if (!isOrdinary(task,session.id)) throw expired()
     await verifyOrdinary(bridge,session.id)
@@ -122,7 +141,7 @@ export function activate(view,session,desktopReadOnly=false) {
 }
 
 async function replacementFor(bridge,task,id) {
-  const candidates=task.data.sessions.filter(s=>s.id!==id)
+  const candidates=task.data.sessions.filter(s=>s.id!==id && !s.archived)
   if (!candidates.length) return
   let active
   try { active=await bridge.activeThreadIds(candidates.map(s=>s.id),{listedOnly:true}) }

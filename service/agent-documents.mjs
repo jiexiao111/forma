@@ -12,7 +12,10 @@ export function agentScope(workspace) {
   const {bound,library,folder,owner}=workspace
   if (!bound || (library.isDraftRoot?.(folder) ?? folder===library.draftsPath)) return null
   const {dev,ino}=fs.statSync(workspace.checkedFolder(folder),{bigint:true})
-  return createHash('sha256').update([owner.id,folder,dev,ino].join('\0')).digest('base64url')
+  // Splitting a shared editor leaves the review batch in the same task.
+  // The canonical path and directory identity still pin every operation.
+  const taskId=owner.workspace?.scopeOwner ?? owner.id
+  return createHash('sha256').update([taskId,folder,dev,ino].join('\0')).digest('base64url')
 }
 
 // Validate raw segments before any normalization. Never traverse a symlink,
