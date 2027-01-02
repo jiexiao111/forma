@@ -319,7 +319,7 @@ test('a recent selection waits for a manual chat choice, preserving the original
   assert.equal(state.id,source.doc.id)
   assert.equal(state.session.currentId,source.task.data.current)
   assert.equal(events.length,0)
-  const manual=await post(source.url,'session',{documentId:state.id,currentId:state.session.currentId,action:'restore',threadId:ordinary})
+  const manual=await post(source.url,'session',{documentId:state.id,listingId:state.listingId,currentId:state.session.currentId,action:'restore',threadId:ordinary})
   assert.equal(manual.status,200)
   const event=events.at(-1)
   assert.equal(event.event,'openWorkbench')
@@ -334,11 +334,18 @@ test('a recent selection waits for a manual chat choice, preserving the original
   assert.equal(old.doc.id,source.doc.id)
   assert.equal(old.workspace.folder,source.workspace.folder)
   assert.equal(old.task.data.current,source.task.data.current)
-  const back=(await folders(next)).find(item=>item.name===source.workspace.name)
-  await select(next,next.current,back)
+  assert.equal(old.listing.folder,shared)
+  const selected=await next.fromThread({action:'documents',threadId:source.task.data.current})
+  assert.equal(selected.folder,'论文')
+  assert(selected.documents.every(item=>!item.current))
+  await next.fromThread({action:'open',threadId:source.task.data.current})
   assert.equal(new URL(events.at(-1).url).pathname,'/'+source.task.data.current)
   assert.equal(events.at(-1).browserUrl,source.url)
-  await pick(next,old,shared)
+  const reopened=next.resolveView(source.key)
+  assert.equal(reopened.listing.folder,shared)
+  assert.equal(reopened.doc.id,source.doc.id)
+  await next.pageRequest(reopened,source.key,'session',{documentId:reopened.doc.id,
+    currentId:source.task.data.current,threadId:ordinary,action:'restore',listingId:state.listingId})
   assert.equal(new URL(events.at(-1).url).pathname,'/'+ordinary)
   assert.equal(next.current.doc.name,'B.md')
   assert.equal(old.workspace.folder,source.workspace.folder)
@@ -595,7 +602,8 @@ for (const connected of [true,false]) test('folder and document browsing preserv
   const url=a.url
   const state=async()=> (await fetch(url+'state?visible=1')).json()
   const call=async(route,body={})=>{
-    const res=await post(url,route,{documentId:(await state()).id,...body})
+    const {id,listingId}=await state()
+    const res=await post(url,route,{documentId:id,listingId,...body})
     const data=await res.json()
     assert.equal(res.status,200,JSON.stringify(data))
     return data
@@ -603,7 +611,8 @@ for (const connected of [true,false]) test('folder and document browsing preserv
   const unchanged=async()=>{
     assert.equal((await state()).session.currentId,threadA)
     assert.equal(app.current,a)
-    assert.equal(a.doc,original)
+    if (!connected) assert.equal(a.doc,original)
+    else assert.equal(app.library.workbench(threadA).workspace.folder,app.resolveView(a.key).listing?.folder ?? a.workspace.folder)
     assert.equal(b.doc,originalB)
     assert.equal(created.length,connected ? 2 : 1)
     assert.deepEqual(checked,[])
@@ -638,7 +647,11 @@ for (const connected of [true,false]) test('folder and document browsing preserv
   const unlinked=await call('select',{name:'独立.md'})
   assert.equal(unlinked.text,'独立正文')
   await unchanged()
-  assert(unlinked.session.history.some(item=>item.id===threadB))
+  if (connected) {
+    assert.equal(a.doc.path,join(loose,'独立.md'))
+    assert(!unlinked.session.history.some(item=>item.id===threadB))
+    await pickLinked()
+  } else assert(unlinked.session.history.some(item=>item.id===threadB))
   await call('session',{action:'restore',currentId:threadA,threadId:threadB})
   assert.equal(app.current,b)
   assert.equal(events.at(-1).event,'openWorkbench')
@@ -649,12 +662,12 @@ for (const connected of [true,false]) test('folder and document browsing preserv
 test('returning to the source directory leaves the displayed document until an explicit selection and cancels a slow switch',async t=>{
   const {app,events}=await setup(t)
   const b=await draft(app), a=await draft(app)
-  const key=a.key, original=a.doc
+  const key=a.key, original=a.doc, source=a.workspace.name
   const page=()=>app.resolveView(key)
-  const request=(op,body={})=>app.pageRequest(page(),key,op,{documentId:page().doc.id,...body})
+  const request=(op,body={})=>app.pageRequest(page(),key,op,{documentId:page().doc.id,listingId:app.state(page()).listingId,...body})
   const browse=async task=>{
     const {folders}=await request('folders')
-    return request('switchfolder',{folderKey:folders.find(f=>f.name===task.workspace.name).key})
+    return request('switchfolder',{folderKey:folders.find(f=>f.name===(task===a ? source : task.workspace.name)).key})
   }
   await browse(b)
   await request('select',{name:b.doc.name})
@@ -671,9 +684,8 @@ test('returning to the source directory leaves the displayed document until an e
   assert.equal(state.folder,a.workspace.name)
   assert.equal(app.current,a)
   assert.equal(events.length,0)
-  const restored=await request('returnfolder',{currentId:a.task.data.current})
-  assert.equal(restored.id,original.id)
-  assert.equal(page(),a)
+  assert.equal(state.folder,source)
+  assert.equal(page().doc.id,shown.id)
   await browse(b)
   await browse(a)
   const selected=await request('select',{name:original.name,directoryKey:'root'})
@@ -775,7 +787,7 @@ test('choosing a recent task from an ordinary sidebar keeps the other conversati
   assert.equal(other.doc,original)
 })
 
-test('only the choosing ordinary page moves out of a shared task, keeping its pinned URL',async t=>{
+test('switching a workbench folder leaves its identity, credentials, sibling and URL in place',async t=>{
   const {app,root,events,restart}=await setup(t)
   const original=await draft(app), sibling=original.task.data.current
   const oldKey=original.key, oldFolder=original.workspace.folder
@@ -784,6 +796,7 @@ test('only the choosing ordinary page moves out of a shared task, keeping its pi
   app.library.bindSession(original.task,{kind:'ordinary',id:threadId,seen:[],createdAt:Date.now()})
   await app.fromThread({action:'open',threadId})
   const {url,key}=original
+  const board=app.library.workbench(threadId)
   const folder=join(root,'新目录')
   mkdirSync(folder)
   writeFileSync(join(folder,'乙.md'),'新任务')
@@ -793,14 +806,16 @@ test('only the choosing ordinary page moves out of a shared task, keeping its pi
   }
   await call('choose')
   await app.command({action:'browseFolder',docId:events.at(-1).docId,path:folder})
-  assert.equal(app.resolveView(oldKey),original)
-  assert.equal(original.workspace.folder,oldFolder)
-  assert.deepEqual(original.task.data.sessions.map(s=>s.id),[sibling])
+  const siblingPage=app.resolveView(oldKey)
+  assert.equal(siblingPage.workspace.folder,oldFolder)
+  assert.equal(app.library.workbench(threadId).id,board.id)
+  assert.equal(app.library.workbench(threadId).recordId,board.recordId)
+  assert.deepEqual(original.task.data.sessions.map(s=>s.id),[threadId,sibling])
   const {scope,outsideTask}=await app.fromThread({action:'documents',threadId})
   assert(scope && outsideTask)
   const shown=await app.pageState(app.resolveView(key),key,true)
   assert.equal(shown.folder,'新目录')
-  assert.equal(shown.id,original.doc.id)
+  assert.equal(shown.id,siblingPage.doc.id)
   assert(shown.session.selectedRoot)
   const opened=await call('select',{name:'乙.md',listingId:shown.listingId})
   assert.equal(opened.text,'新任务')

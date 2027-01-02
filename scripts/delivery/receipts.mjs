@@ -52,16 +52,15 @@ function snapshot(home) {
 function verify(root,{scope,group,authorHash,documents},home) {
   requireThat(uuid.test(group) && scope && Array.isArray(documents) && documents.length>0 && documents.length<=100)
   const db=snapshot(home), {library}=db
-  const tasks=library.index.filter(d=>d.workspace?.folder===root && !d.workspace.single && !d.workspace.closed)
-  const workspace=unique(tasks.map(owner=>Object.assign(new FileArea(library,root,true),{owner}))
-    .filter(w=>agentScope(w)===scope))
-  const {owner}=workspace
-  const author=unique(db.record(owner.id).sessions.filter(s=>s.kind==='ordinary' && uuid.test(s.id) &&
-    createHash('sha256').update(s.id).digest('hex')===authorHash)).id
-  requireThat(isOrdinary(owner,author) && (!owner.threadIds || owner.threadIds.includes(author)) &&
-    !library.index.some(d=>d!==owner &&
-    (isOrdinary(d,author) || d.threadIds?.includes(author))),'普通会话的任务关联已变化。')
-  const members=new Set(owner.workspace.members),ids=new Set(),counts=new Map()
+  const board=unique([...library.boards.values()].filter(b=>b.kind==='ordinary' && uuid.test(b.threadId) &&
+    createHash('sha256').update(b.threadId).digest('hex')===authorHash))
+  const author=board.threadId, owner=library.ordinaryOwner(author)
+  const grant=board.workspace
+  requireThat(owner && grant.folder===root && !grant.single && !grant.closed && isOrdinary(owner,author))
+  const workspace=Object.assign(new FileArea(library,root,true),{owner:{...owner,workspace:grant}})
+  requireThat(agentScope(workspace)===scope)
+  unique(db.record(owner.id).sessions.filter(s=>s.kind==='ordinary' && s.id===author))
+  const members=new Set(grant.members),ids=new Set(),counts=new Map()
   for (const {edits} of documents) {
     requireThat(Array.isArray(edits) && edits.length>0 && edits.length<=100)
     for (const {id,decision} of edits) {

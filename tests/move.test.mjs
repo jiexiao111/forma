@@ -510,6 +510,8 @@ test('moved task pages recheck only their own project without losing history or 
   for (let i=0;i<2;i++) await app.connect(v,'new',{kind:'readonly',project})
   const order=v.task.data.sessions.map(s=>s.id)
   const [current,other]=order, key=v.key, otherKey=v.keyFor(other), url=v.url
+  const ownCopy=v.task.directoryFor(v.task.data.sessions[0])
+  assert.notEqual(ownCopy,copy)
   v.task.data.sessions[0].desktop={previousProjectId:'prior'}
   v.task.data.sessions[0].seen.push('old-turn')
   v.task.persist()
@@ -537,7 +539,7 @@ test('moved task pages recheck only their own project without losing history or 
   assert.deepEqual(v.task.data.sessions[1].project,project)
   assert.equal((await app.pageState(v,otherKey,true)).session.status,'connected')
   assert.deepEqual(checks.map(c=>[c.threadId,c.project,c.cwd,c.current]),
-    [[current,project,copy,true],[other,project,copy,false]])
+    [[current,project,ownCopy,true],[other,project,copy,false]])
   const next=await restart()
   const restored=next.resolveView(key)
   await new Promise(resolve=>setImmediate(resolve))

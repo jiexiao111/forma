@@ -31,7 +31,7 @@ assert.equal(ps(parent,'comm'),'/Applications/Forma.app/Contents/MacOS/Forma')
 assert.equal(live.origin,'http://127.0.0.1:43821')
 assert(existsSync(join(release,'workbench.json')),'需要已有正式工作台地址才能验证双实例隔离。')
 const {keys}=read(release,'workbench')
-const key=(keys.find(([id])=>id.startsWith('session:')) ?? keys[0])?.[1]
+const key=(keys.find(([id])=>id.startsWith('board:') || id.startsWith('session:')) ?? keys[0])?.[1]
 assert.match(key,/^[\w-]{32}$/, '请保留已打开的正式工作台')
 const js=readFileSync('/Applications/Forma.app/Contents/Resources/web/app.js')
 const defaults=['default-project.json','default-session-mode.json','workbench.json','library.json']
@@ -68,7 +68,10 @@ async function trial(quitMode) {
     assert.match(test.origin,/^http:\/\/127\.0\.0\.1:\d+$/)
     assert.notEqual(test.origin,live.origin)
     port=new URL(test.origin).port
-    const [sample,...others]=read(home,'library')
+    const {version,records,workbenches}=read(home,'library')
+    assert.equal(version,2)
+    assert.deepEqual(workbenches,[])
+    const [sample,...others]=records
     assert(!others.length && sample.path===join(home,'Drafts/测试文档/测试文档.md'))
     // Service readiness can precede the window appearing in the accessibility tree.
     await promisify(execFile)('/usr/bin/osascript',['-e',`
@@ -77,9 +80,8 @@ async function trial(quitMode) {
           if exists (first process whose unix id is ${app.pid}) then exit repeat
           delay 0.1
         end repeat
-        -- Keep references by System Events ID. A resolved object may be re-selected by name.
-        set processKey to id of first application process whose unix id is ${app.pid}
-        set testApp to a reference to application process id processKey
+        -- Keep the PID predicate in the reference, including when two builds share a name.
+        set testApp to a reference to (first application process whose unix id is ${app.pid})
         if unix id of testApp is not ${app.pid} then error "wrong test process"
         if bundle identifier of testApp is not "com.github.jiexiao111.forma.test" then error "unexpected test identity"
         tell testApp
@@ -129,8 +131,7 @@ async function trial(quitMode) {
       // Never fall back to a global shortcut or a partial match on the title.
       await promisify(execFile)('/usr/bin/osascript',['-e',`
         tell application "System Events"
-          set processKey to id of first application process whose unix id is ${app.pid}
-          set testApp to a reference to application process id processKey
+          set testApp to a reference to (first application process whose unix id is ${app.pid})
           if unix id of testApp is not ${app.pid} then error "wrong test process"
           if bundle identifier of testApp is not "com.github.jiexiao111.forma.test" then error "unexpected test identity"
           tell testApp

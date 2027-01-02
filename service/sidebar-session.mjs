@@ -89,7 +89,7 @@ export async function detectSidebar(app,view,key,page,body) {
   const epoch=app.foregroundEpoch
   checks.set(url,ticket)
   const fresh=()=>checks.get(url)===ticket && !view.connecting && app.openOrder===order && app.foregroundEpoch===epoch &&
-    app.views.get(task.id)===view && view.doc===doc && app.addresses.owners.get(key)===task.id &&
+    app.views.get(task.id)===(view.rootView ?? view) && view.doc===doc && app.addresses.owners.get(key)===task.id &&
     bindings.length===task.data.sessions.length && bindings.every((s,i)=>task.data.sessions[i]===s)
 
   async function match() {

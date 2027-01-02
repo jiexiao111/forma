@@ -61,7 +61,8 @@ function currentPage(app,key,view,refresh=true) {
     if (view.local) return app.access.get(key)===view && app.addresses.owners.get(key)==='file:'+view.doc.id &&
       (!refresh || app.resolveView(key)===view)
     const source=view.source ?? view
-    if (app.views.get(view.task.id)!==source || (source.browsers.get(key) ?? source)!==view) return false
+    const root=app.views.get(view.task.id)
+    if (!root || root.forThread(app.addresses.threads.get(key))!==source || (source.browsers.get(key) ?? source)!==view) return false
     pageBinding(app,view,key)
     return true
   } catch { return false }
@@ -110,7 +111,7 @@ export async function serve(app,preferredPort=0) {
       view=app.resolveView(key)
       // Attach private drafts only to a full workbench document response,
       // including a file switch before the next poll. Never expose via CLI.
-      const withComments=state=>state?.session && state.id && state.id===view.doc.id
+      const withComments=state=>state?.session && state.id && (view.local || app.addresses.owners.has(key)) && state.id===view.doc.id
         ? {...state,comments:pageComments(view.doc)} : state
       if (req.method==='GET'&&route==='state') {
         const visible=new URL(req.url,app.origin).searchParams.get('visible')==='1'

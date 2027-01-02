@@ -77,7 +77,7 @@ function move(from,to,isDirectory) {
 // closest bound task receives it, including all bindings of that same root.
 function destinationTaskFolder(library,dir) {
   let root
-  for (const {workspace:w} of library.index) {
+  for (const {workspace:w} of library.fileIndex) {
     if (!w || w.closed || w.single || library.isDraftRoot(w.folder)) continue
     if (containsDirectory(w.folder,dir) && (!root || w.folder.length>root.length)) root=w.folder
   }
@@ -97,7 +97,7 @@ function transferDocument(view,source,target,patches,staged,switches) {
   // the new path is still inside its directory tree.
   const enteringTask=destination && !containsDirectory(destination,from)
   let adjacent
-  for (const owner of library.index) {
+  for (const owner of library.fileIndex) {
     // A legacy flat draft may have a chat but no explicit workspace.
     const w=owner.workspace ?? (owner.id===id && library.isDraftRoot(from)
       ? {folder:from,single:true,activeId:id,members:[id]} : null)
@@ -131,7 +131,7 @@ function transferSubtree(library,source,target,patches,switches) {
   const leaving=new Map()
   for (const [record,patch] of patches) if (patch.path) leaving.set(record.id,record.path)
   const transferred=new Map()
-  for (const owner of library.index) {
+  for (const owner of library.fileIndex) {
     const w=owner.workspace
     if (!w || w.single || w.closed || within(w.folder,source) ||
         !containsDirectory(w.folder,source) || containsDirectory(w.folder,target)) continue
@@ -166,7 +166,7 @@ export function relocate(app,view,{source,folder,dev,ino,ctimeNs},target) {
   const affected=p=>p===source || (folder && within(p,source))
   const moved=p=>target+p.slice(source.length)
   const patches=new Map(), switches=new Map(), staged=[]
-  for (const record of library.index) {
+  for (const record of library.fileIndex) {
     const patch={}
     if (record.path && affected(record.path)) {
       patch.path=moved(record.path)
@@ -176,13 +176,22 @@ export function relocate(app,view,{source,folder,dev,ino,ctimeNs},target) {
     if (folder && record.workspace) {
       const old=record.workspace.folder
       if (affected(old)) patch.workspace={...record.workspace,folder:moved(old)}
+      const {display,history}=record.workspace
+      if (display && affected(display.folder)) {
+        patch.workspace??={...record.workspace}
+        patch.workspace.display={...display,folder:moved(display.folder)}
+      }
+      if (history?.some(item=>affected(item.folder))) {
+        patch.workspace??={...record.workspace}
+        patch.workspace.history=history.map(item=>affected(item.folder) ? {...item,folder:moved(item.folder)} : item)
+      }
       else if (within(old,target)) throw occupied()
     }
     if (Object.keys(patch).length) patches.set(record,patch)
   }
   const item=!folder && library.index.find(r=>r.path===source)
   const standalone=item && (!view.workspace.bound || library.isDraftRoot(path.dirname(source)) ||
-    library.index.some(r=>r.workspace?.single && r.workspace.activeId===item.id))
+    library.fileIndex.some(r=>r.workspace?.single && r.workspace.activeId===item.id))
   if (standalone) {
     const old=path.parse(source).name+'.assets'
     if (moving) {

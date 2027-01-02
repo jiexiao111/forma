@@ -7,6 +7,7 @@ import {tmpdir} from 'node:os'
 import {Workbench} from '../service/workbench.mjs'
 import {listMaterials} from '../service/materials.mjs'
 import {openDraft} from './folder-actions.mjs'
+import {browseFolder} from '../service/folder-browser.mjs'
 
 async function setup(t) {
   const root=fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(),'forma-remove-')))
@@ -37,6 +38,27 @@ async function setup(t) {
   const folders=async v=>(await app.request(v,'folders',{})).folders
   return {app,root,first,open,restart,ask,decide,folders,threadId,bin}
 }
+
+test('trashing a selected folder preserves another folder’s editor, history and workbench address',async t=>{
+  const {app,first,ask,decide,folders,restart,threadId}=await setup(t)
+  app.addresses.pin(12345)
+  const original=first.doc, folder=first.workspace.folder, key=first.key
+  const board=app.library.workbench(threadId).id
+  const other=await openDraft(app)
+  const target=other.workspace.folder
+  browseFolder(app,first,key,target)
+  const choice=(await folders(other)).find(f=>f.current)
+  await decide(await ask(other,'trashfolder',{folderKey:choice.key}))
+  assert(!fs.existsSync(target))
+  const next=await restart()
+  const saved=next.library.workbench(threadId)
+  assert.equal(saved.id,board)
+  assert.equal(saved.workspace.single,true)
+  assert.equal(saved.workspace.display.document,original.id)
+  assert.deepEqual(saved.workspace.history.map(w=>w.folder),[folder])
+  assert.equal(next.resolveView(key).doc.id,original.id)
+  assert(fs.existsSync(original.path))
+})
 
 test('removing a recent folder survives restart, preserving its files, drafts and binding until reopened',async t=>{
   const {app,first,open,folders,restart,threadId}=await setup(t)
@@ -231,7 +253,7 @@ test('a lost Trash acknowledgement never reconnects a replacement file to the ol
     throw Error('response lost')
   }
   await assert.rejects(decide(await ask(first,'trashdocument',{name:first.doc.name})))
-  assert(!JSON.parse(fs.readFileSync(app.library.indexPath)).some(item=>item.path===file))
+  assert(!JSON.parse(fs.readFileSync(app.library.indexPath)).records.some(item=>item.path===file))
   assert.throws(()=>app.library.requireCurrentIndex(),/重启/)
   assert.throws(()=>app.state(first),/重启/)
   const next=await restart(), restored=await open()

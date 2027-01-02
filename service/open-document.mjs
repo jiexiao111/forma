@@ -98,9 +98,9 @@ export async function openingDocument(area,name) {
     // Restoring the originating session may wait on Codex. Do not select
     // a same-named replacement that arrived during that wait.
     const original=identity(file)
-    return commit=>{
+    return ()=>{
       if (agentScope(area)!==scope || !original || identity(file)!==original) throw stale()
-      return area.selectExisting(file,commit)
+      return area.selectExisting(file)
     }
   }
   if (specified) throw missing

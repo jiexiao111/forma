@@ -997,8 +997,8 @@ test('a verified directory change follows only the selected read-only chat acros
     assert.deepEqual(sessions.find(s=>s.id===moved).project,updated)
     assert.deepEqual(sessions.find(s=>s.id===older).project,original)
     assert.deepEqual(attempts,[
-      {threadId:moved,cwd:v.task.cwd,current:false,project:original},
-      {threadId:moved,cwd:v.task.cwd,current:true,project:updated}
+      {threadId:moved,cwd:created[1].cwd,current:false,project:original},
+      {threadId:moved,cwd:created[1].cwd,current:true,project:updated}
     ])
     assert.equal(created.length,2)
   })

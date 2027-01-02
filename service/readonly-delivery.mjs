@@ -139,16 +139,25 @@ function publish(view,author,batch,base,request) {
   }
 }
 
+// A background reply can arrive while another editor on the same record is
+// active. Verify the watched thread's editor and live directory grant together.
+export function readonlyBinding({task,workspace},threadId) {
+  const {owner,library}=workspace
+  if (!threadId || owner.original!==task || owner.boardThread!==threadId ||
+      library.managedBinding(threadId)!==task.id) return
+  const grant=owner.workspace
+  if (grant.closed || grant.single || !workspace.bound || grant.folder!==workspace.folder) return
+  return task.data.sessions.find(s=>s.id===threadId && !s.archived &&
+    (s.kind===undefined || s.kind==='readonly'))
+}
+
 export function collectReadonly(view,threadId,turn,observing) {
   const text=turn.text?.trim()
   if (!text || !/^```forma\b/m.test(text)) return false
   // A quoted example, even alongside a diff, is not a delivery.
   if (!text.startsWith('```forma')) return true
   const {task,workspace}=view
-  const binding=task.data.sessions.find(s=>s.id===threadId)
-  if (observing || !binding || binding.kind==='ordinary' || binding.archived ||
-      task!==workspace.owner || !turn.request?.trim() ||
-      workspace.library.managedBinding(threadId)!==task.id) {
+  if (observing || !turn.request?.trim() || !readonlyBinding(view,threadId)) {
     throw new Failure('无法核对只读会话和任务的关联，已暂停收稿。',403)
   }
   if (text.length>2_000_000) throw new Failure('本次回复过长，请分批送审。',413)

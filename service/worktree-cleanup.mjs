@@ -37,7 +37,8 @@ function discover(library) {
 // Only retire the task when its own directory and every member agree. A
 // mixed binding must not become exclusive just because we pruned a member.
 function exclusive(w,records) {
-  if (w.shared || w.closed || !w.worktree || w.activeId!=null && !w.members.includes(w.activeId)) return false
+  if (w.display || w.history?.length || w.shared || w.closed || !w.worktree ||
+      w.activeId!=null && !w.members.includes(w.activeId)) return false
   return w.members.every(id=>{
     const file=records.get(id)
     return within(file?.path,w.folder) && sameTree(file.worktree,w.worktree)
@@ -52,6 +53,21 @@ function busy(app,id) {
 
 function plan(app,unregistered,previous) {
   const {index}=app.library, records=new Map(index.map(item=>[item.id,item]))
+  // An inactive workbench can still refer to an unrelated folder or a
+  // shared document. A sweep cannot revoke all credentials of that record.
+  const shared=new Set()
+  for (const board of app.library.boards.values()) {
+    const record=records.get(board.recordId)
+    if (!record || record.threadIds.length<2) continue
+    const main=record.workspace, w=board.workspace
+    // Legacy credentials can all belong to one retired directory. Require
+    // independent proof for every page, including those not currently open.
+    if (!main || main.folder!==w.folder || !!main.single!==!!w.single ||
+        !sameTree(main.worktree,w.worktree) || !exclusive(w,records) ||
+        !unregistered.has(main.worktree) || !confirmedMissing(main.worktree,main.folder)) {
+      shared.add(board.recordId)
+    }
+  }
   const seen=new Set(), files=new Set(), tasks=new Set(), removed=new Set(), reset=new Set(), patches=new Map()
   const owners=new Map()
   function twice(kind,id,file,tree) {
@@ -66,8 +82,13 @@ function plan(app,unregistered,previous) {
   }
   // A conversation may be hosted by a different record than its last
   // document. Defer both sides of an in-flight selection or binding.
-  for (const {id,workspace:w} of index) {
-    if (w && busy(app,id)) for (const member of w.members) files.delete(member)
+  for (const {id,recordId,workspace:w} of app.library.fileIndex) {
+    const owner=recordId ?? id
+    if (w && (shared.has(owner) || !records.has(owner) || busy(app,owner))) {
+      for (const member of w.members) files.delete(member)
+      if (w.display) files.delete(w.display.document)
+      for (const row of w.history ?? []) for (const member of row.members) files.delete(member)
+    }
   }
   for (const item of index) {
     const {id,workspace:w}=item, file=files.has(id)
@@ -76,7 +97,7 @@ function plan(app,unregistered,previous) {
       draftRoot:undefined,attachmentFolder:undefined})
     if (w) {
       const members=w.members.filter(member=>!files.has(member))
-      const dedicated=(w.single || owners.get(w.folder)===1) && exclusive(w,records)
+      const dedicated=!shared.has(id) && (w.single || owners.get(w.folder)===1) && exclusive(w,records)
       const gone=dedicated && unregistered.has(w.worktree) && (w.single ?
         w.members.some(member=>files.has(member)) : confirmedEmpty(w.worktree,w.folder))
       if (gone && (w.single || twice('task',id,w.folder,w.worktree)) && !members.length &&
@@ -90,6 +111,23 @@ function plan(app,unregistered,previous) {
           patch.workspace.activeId=null
           reset.add(id)
         }
+      }
+      // A lost directory cannot retire a workbench with other grants. Clear
+      // just that selection so a restart need not open the missing directory.
+      if ((w.display || w.history?.length) && !shared.has(id) && !w.closed && !busy(app,id) &&
+          unregistered.has(w.worktree) && confirmedMissing(w.worktree,w.folder) &&
+          twice('folder',id,w.folder,w.worktree) && !members.length) {
+        patch.workspace={folder:w.folder,single:true,closed:true,activeId:null,members:[],
+          display:w.display,history:w.history}
+        reset.add(id)
+      }
+      if (files.has(w.display?.document)) {
+        patch.workspace??={...w}
+        delete patch.workspace.display
+      }
+      if (w.history?.some(row=>row.members.some(member=>files.has(member)))) {
+        patch.workspace??={...w}
+        patch.workspace.history=w.history.map(row=>({...row,members:row.members.filter(member=>!files.has(member))}))
       }
     }
     if (file && !w || tasks.has(id) && (file || !item.path)) {
@@ -202,7 +240,7 @@ export function finishCleanup(app,retry=false) {
 
 function commit(app,{files,tasks,removed,reset,patches},remaining) {
   const {library}=app
-  if (!files.size && !tasks.size) return
+  if (!files.size && !tasks.size && !reset.size) return
   const paths=library.index.filter(item=>files.has(item.id)).map(item=>item.path)
   const rows=[...new Set([...files,...tasks,...reset])].map(id=>({
     id,file:files.has(id),task:tasks.has(id),reset:reset.has(id),removed:removed.has(id)

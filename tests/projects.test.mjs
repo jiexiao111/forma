@@ -350,7 +350,9 @@ test('new chats follow the active task across files and a restart, independently
   await select(app,b.id)
   await app.request(v,'session',{action:'new'})
   assert.equal(created.at(-1).project.id,a.id)
-  assert.equal(created.at(-1).cwd,created[0].cwd)
+  assert.notEqual(created.at(-1).cwd,created[0].cwd)
+  assert.equal(created.at(-1).cwd,v.task.directoryFor(v.task.data.sessions[0]))
+  assert.equal(dirname(created.at(-1).cwd),dirname(created[0].cwd))
   assert.equal(v.doc.name,'正文.md')
   const next=await restart()
   await next.command({action:'open',docId:v.doc.id})
@@ -382,7 +384,9 @@ test('an ungrouped session uses the newly selected default project without movin
   await select(app,a.id)
   await app.request(app.current,'session',{action:'new'})
   assert.equal(created.at(-1).project.id,a.id)
-  assert.equal(created.at(-1).cwd,created[0].cwd)
+  assert.notEqual(created.at(-1).cwd,created[0].cwd)
+  assert.equal(created.at(-1).cwd,app.current.task.directoryFor(app.current.task.data.sessions[0]))
+  assert.equal(dirname(created.at(-1).cwd),dirname(created[0].cwd))
   assert.equal(app.current.doc.path,original)
 })
 
@@ -433,7 +437,9 @@ for (const kind of ['ordinary','managed']) {
       // Issue the menu action from the original page while the new folder
       // is still the most recently presented view.
       await app.request(source,'session',{action:'new',documentId:source.doc.id})
-      assert.equal(created[count+1].cwd,source.task.cwd)
+      assert.equal(created[count+1].cwd,source.task.directoryFor(source.task.data.sessions[0]))
+      assert.equal(created[count+1].cwd===source.task.cwd,kind==='ordinary')
+      assert.notEqual(created[count+1].cwd,target.task.cwd)
       assert.equal(created.length,count+2)
       const expected=current ?? fallback
       assert.equal(created[count+1].project?.id,expected?.id)

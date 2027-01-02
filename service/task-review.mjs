@@ -14,11 +14,14 @@ export function reviewContext(app,view) {
   if (!view.local) return view
   const {doc}=view,selection=app.fileSelection
   if (selection?.doc!==doc || !doc.path) return
-  const owner=selection.owner ? app.library.index.find(item=>item.id===selection.owner) : app.taskOwners(doc)[0]
+  const board=selection.threadId && app.library.workbench(selection.threadId)
+  if (selection.threadId && board?.recordId!==selection.owner) return
+  const record=app.library.index.find(item=>item.id===selection.owner)
+  const owner=board ? {...record,workspace:board.workspace} : record
   const task=owner?.workspace
   if (!task || task.closed || task.single || !task.members.includes(doc.id) ||
       app.library.isDraftRoot(task.folder) || !containsDirectory(task.folder,path.dirname(doc.path))) return
-  const live=app.views.get(owner.id)?.workspace
+  const live=app.views.get(owner.id)?.forThread(selection.threadId).workspace
   if (live) {
     if (live.bound && live.folder===task.folder) return {doc,workspace:live}
     return

@@ -47,7 +47,8 @@ export async function bindOptions(app,view,{documentId,query='',cursor}) {
     if (!id || choices.ids.has(id) || task.data.sessions.some(s=>s.id===id)) continue
     const other=app.library.ordinaryOwner(id)
     if (!other && app.library.managedBinding(id)) continue
-    const source=other?.workspace?.folder ?? other?.path
+    const board=other && app.library.workbench(id)
+    const source=board?.workspace.folder ?? other?.path
     let boundTo=other && (basename(source || '') || other.name || '其他任务')
     if (boundTo===view.workspace.name && source) {
       const parent=folderParent(source,app.recentRoots,app.library)
@@ -55,7 +56,7 @@ export async function bindOptions(app,view,{documentId,query='',cursor}) {
     }
     const key=randomUUID()
     choices.ids.add(id)
-    choices.keys.set(key,{id,kind,other,source})
+    choices.keys.set(key,{id,kind,other,source,boardId:board?.id,selection:board?.workspace.selection})
     const fallback='会话 · '+(createdAt ? date.format(createdAt)+' · ' : '')+id.slice(-4)
     items.push({key,title:title || fallback,project,kind,boundTo})
   }
@@ -96,7 +97,7 @@ export async function verifyHistory(bridge,task,session) {
     return {session}
   }
   const {id,project,projectTag,desktop}=session
-  const mode=await bridge.verify({cwd:task.cwd,threadId:id,current:false,project,projectTag,desktop,history:true})
+  const mode=await bridge.verify({cwd:task.directoryFor(session),threadId:id,current:false,project,projectTag,desktop,history:true})
   if (mode===false || mode==='observing') throw new Failure('无法确认会话的只读权限。请在 Codex 中检查权限后重试。',403)
   return {session,project:mode?.project,desktopReadOnly:mode?.desktopReadOnly}
 }
@@ -211,8 +212,10 @@ export async function bindSession(app,view,{documentId,threadKey,currentId,trans
   const checkOwner=(locked=false)=>{
     checkSelection(view,choices)
     if (library.ordinaryOwner(id)!==other || library.managedBinding(id)) throw expired()
+    const board=library.workbench(id)
     if (other && (kind!=='ordinary' || !locked && app.views.get(other.id)?.connecting ||
-        (other.workspace?.folder ?? other.path)!==source)) throw expired()
+        board?.id!==selected.boardId || board?.workspace.selection!==selected.selection ||
+        (board?.workspace.folder ?? other.path)!==source)) throw expired()
   }
   checkOwner()
   const order=++app.openOrder
@@ -231,7 +234,7 @@ export async function bindSession(app,view,{documentId,threadKey,currentId,trans
       const original=task.data.unlinkedReadonly?.find(s=>s.id===id) ??
         await bridge.originalSession(id,task.cwd)
       if (original?.id!==id || original.kind==='ordinary') throw expired()
-      const seen=await bridge.reverify({...original,cwd:task.cwd,threadId:id})
+      const seen=await bridge.reverify({...original,cwd:task.directoryFor(original),threadId:id})
       session={...original,seen:[...new Set([...(original.seen || []),...seen])]}
     } else throw expired()
     checkOwner()

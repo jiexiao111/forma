@@ -3,6 +3,7 @@ import {randomUUID} from 'node:crypto'
 import * as fs from 'node:fs'
 import {join} from 'node:path'
 import {test} from 'node:test'
+import {collectReadonly} from '../service/readonly-delivery.mjs'
 import {fixture} from './readonly-fixture.mjs'
 
 const targets=[{name:'原稿.md'},{name:'子目录/原稿.md'},{name:'新稿.md',create:true}]
@@ -89,6 +90,9 @@ test('a receipt is bound to its session even when two read-only chats share a ta
   assert.notEqual(other,threadId)
   const {receipt}=cli(['prepare'],{scope,documents:targets},other)
   assert.notEqual(receipt,payload.receipt)
+  // Even a valid receipt must not be collected via another editor on the
+  // same record. Polling below uses the original verified watcher.
+  assert.throws(()=>collectReadonly(view,threadId,reply(payload),false),{status:403})
   await poll(reply({...payload,receipt}))
   assert.deepEqual((await review()).documents,[])
   assert.deepEqual(disk(),['正文甲','正文乙',null])

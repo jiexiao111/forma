@@ -63,7 +63,7 @@ function replacement(view,target,staged) {
   if (target.folder || !view.workspace.bound) return
   const {workspace}=view
   const record=target.records[0]
-  if (!record || !workspace.library.index.some(r=>r.workspace?.activeId===record.id && !r.workspace.single)) return
+  if (!record || !workspace.library.fileIndex.some(r=>r.workspace?.activeId===record.id && !r.workspace.single)) return
   return workspace.adjacent(target.file,staged)
 }
 
@@ -82,7 +82,7 @@ export function resolveTrash(app,decision) {
     const next=replacement(view,current,staged)
     // A task and its original document can share an ID. Keep its chat
     // record, but never attach old suggestions to a later same-name file.
-    for (const item of library.index) {
+    for (const item of library.fileIndex) {
       const patch={}
       if (removed.has(item.id)) Object.assign(patch,{path:undefined,name:undefined})
       const w=item.workspace
@@ -91,6 +91,7 @@ export function resolveTrash(app,decision) {
         removed.has(item.id) && (item.ordinaryThreadId || item.threadIds?.length || app.views.has(item.id))
       if (closesFolder || closesFile) {
         patch.workspace={folder:w?.folder ?? path.dirname(item.path),activeId:null,members:[],single:true,closed:true}
+        if (w?.display) patch.workspace.display=w.display
         switches.set(item.id,null)
       } else if (w && (removed.has(w.activeId) || w.members.some(id=>removed.has(id)))) {
         const members=w.members.filter(id=>!removed.has(id))
@@ -99,6 +100,17 @@ export function resolveTrash(app,decision) {
           patch.workspace.activeId=next?.id ?? null
           if (next && !members.includes(next.id)) members.push(next.id)
           switches.set(item.id,next)
+        }
+      }
+      if (w?.display && removed.has(w.display.document)) {
+        patch.workspace??={...w}
+        delete patch.workspace.display
+      }
+      if (w?.history?.length) {
+        const history=w.history.filter(row=>!target.folder || !inside(row.folder,target.file))
+        if (closesFolder || closesFile || history.length!==w.history.length || history.some(row=>row.members.some(id=>removed.has(id)))) {
+          patch.workspace??={...w}
+          patch.workspace.history=history.map(row=>({...row,members:row.members.filter(id=>!removed.has(id))}))
         }
       }
       if (patch.workspace || removed.has(item.id)) patches.set(item,patch)
