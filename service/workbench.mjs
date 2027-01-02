@@ -1,6 +1,7 @@
 import { WorkbenchAddresses, codexLink, pageBinding } from './addresses.mjs'
 import { readPage, requestFromPage, restoreFailure } from './session-pages.mjs'
 import { allFiles, fileBindings, fileConnection, localFileView, manageFile, restoreFileTask } from './all-files.mjs'
+import { fileVisibility } from './file-visibility.mjs'
 import { Library, Failure, isOrdinary, sessionKind } from './library.mjs'
 import { savePageProject, activate, bindOptions, bindSession, isArchived, markConnected, setSessionArchived, unbindSession, verifyHistory, verifyOrdinary } from './session-binding.mjs'
 import { projectInstructions } from './review.mjs'
@@ -384,6 +385,7 @@ export class Workbench {
     const directory=listing===v.workspace ? v.workspace.directory :
       [v.workspace.name,v.workspace.directory].filter(Boolean).join('/')
     return {...state,folder:listing.name,directory,folderBound:v.workspace.bound,materialScope:materialScope(v),
+      directoryView:v.doc.empty && listing.owner.workspace?.directoryView || undefined,
       taskPendingCount:v.workspace.bound ? taskPendingCount(v) : undefined,
       materialRevision:v.materialRevision,
       images:imageReferences(v,state.version),imageWindow:!!this.notify,
@@ -451,7 +453,15 @@ export class Workbench {
         const target=browseFolder(this,v,key,folderChoice(this,v,body).folder)
         return {state:this.state(target,pageBinding(this,target,key))}
       }
-      case 'documents': return listing.documentMenu(body.directoryKey)
+      case 'documents': {
+        if (!body.contents || !listing.bound || !v.doc.empty || !listing.owner.workspace?.directoryView)
+          return listing.documentMenu(body.directoryKey)
+        const items=listing.list(body.directoryKey)
+        const root=listing.resolveDirectory(items.directoryKey), ignored=fileVisibility(this)
+        items.directories=items.directories.filter(({name})=>!ignored.folder(path.join(root,name),name))
+        items.documents=items.documents.filter(({name})=>!ignored.file(path.join(root,name),name))
+        return items
+      }
       case 'bindoptions': return bindOptions(this,v,body)
       case 'bindsession':
         await bindSession(this,v,body)

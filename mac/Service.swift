@@ -60,6 +60,7 @@ struct RenameConfirmation: Decodable {
 }
 
 struct FileGroup: Decodable {
+    let folderKey: String?
     let path, name: String
     let parent: String?
     let bound, manageable, removable, inProject: Bool
@@ -81,6 +82,7 @@ struct FileSession: Decodable {
 
 struct FileRequest: Encodable, Equatable {
     enum Operation: String, Encodable {
+        case createFolder, createDocument
         case open, openPicked, sessions, preview, launch, rename, move, remove, trash
         case ignore, restore, ignoreGlobal, restoreGlobal
 

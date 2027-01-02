@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { codexLink } from './addresses.mjs'
 import { currentFileSession } from './sidebar-session.mjs'
 import { Failure, sessionKind } from './library.mjs'
-import { FileArea, validName } from './workspace.mjs'
+import { FileArea, Workspace, validName } from './workspace.mjs'
 import { reviewContext } from './task-review.mjs'
 import { containsDirectory, documentFolderName } from './task-directories.mjs'
 import { catalogRoots } from './file-catalog.mjs'
@@ -16,6 +16,11 @@ import { requestRelocation } from './move.mjs'
 import { askTrash } from './trash.mjs'
 
 const stale=()=>new Failure('文件或任务已变化，请刷新「所有文件」后重试。',409)
+function directoryKey(folder) {
+  const {dev,ino}=fs.statSync(folder,{bigint:true})
+  return 'directory-'+dev+'-'+ino
+}
+
 const order=new Intl.Collator('zh-CN',{numeric:true,sensitivity:'base'})
 
 function regular(file) {
@@ -112,19 +117,61 @@ export function fileCommentTarget(app,local,key,token) {
   return {view,comment,threadId,stillSelected}
 }
 
+function folderBindings(library,folder) {
+  const matches=[]
+  for (const owner of library.index) {
+    if (library.cleanupBlocked.has(owner.id)) continue
+    for (const id of owner.threadIds ?? []) {
+      const board=library.boards.get(id), w=board?.workspace
+      if (board?.recordId===owner.id && !w.closed && !w.single && w.folder===folder)
+        matches.push({id,owner,order:w.openOrder ?? 0})
+    }
+  }
+  return new Map(matches.sort((a,b)=>b.order-a.order).map(({id,owner})=>[id,owner]))
+}
+
+async function launchFolder(app,folder,docId,selected,owner,kind,order,target) {
+  const validate=()=>{
+    if (order!==app.openOrder || target()!==folder) throw stale()
+  }
+  validate()
+  if (selected?.archived) return {docId,url:'codex://threads/'+selected.id}
+  // Resolve ambiguous projects before registering any task for this directory.
+  const project=kind ? await app.projectForFolder(folder,docId) : undefined
+  validate()
+  const task=owner ? app.library.record(owner) :
+    app.library.independentWorkspace({folder,activeId:null,members:[],selection:randomUUID()})
+  const v=app.view(task,undefined,undefined,selected?.id)
+  await app.connect(v,kind ? 'new' : 'resume',{chosen:selected?.id,kind,project,
+    fileLaunch:{docId,validate}})
+  validate()
+  if (!app.link(v) || selected && task.data.current!==selected.id)
+    throw new Failure(v.session.message || '暂时无法打开 Codex，请稍后再试。',503)
+  const {workspace}=v
+  if (workspace.folder!==folder || !workspace.bound) throw stale()
+  // Preserve membership and pending reviews, but never reopen the last article.
+  const binding={...workspace.owner.workspace,activeId:null,selection:randomUUID(),directoryView:true}
+  delete binding.display
+  const next=new Workspace(app.library,workspace.owner,undefined,binding)
+  app.library.select(workspace.owner,binding)
+  v.workspace=next
+  return {...app.present(v,false,order),docId,fileTarget:selected}
+}
+
 const date=new Intl.DateTimeFormat('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})
-async function fileSession(app,{operation,docId,choice,hasFileSessions=false},target) {
+async function fileSession(app,{operation,folder,docId,choice,hasFileSessions=false},target) {
   const {library}=app, doc=library.opened.get(docId)
   const file=target()
-  if (!doc || doc.path!==file) throw stale()
-  const owners=fileBindings(library,doc)
+  if (!folder && (!doc || doc.path!==file)) throw stale()
+  const bindings=()=>folder ? folderBindings(library,file) : fileBindings(library,doc)
+  const owners=bindings()
   const preview=operation==='preview'
   const lookup=operation==='sessions' || preview
   const automatic=preview || (operation==='launch' && choice==='recent')
   const kind=choice==='new-ordinary' ? 'ordinary' : choice==='new' ? 'readonly' : undefined
   if (kind && !lookup) {
     // A first-chat menu must not silently become an add-chat menu (or vice versa).
-    if (hasFileSessions!==(owners.size>0) || app.fileSelection && app.fileSelection.doc!==doc) throw stale()
+    if (hasFileSessions!==(owners.size>0) || !folder && app.fileSelection && app.fileSelection.doc!==doc) throw stale()
   } else if (!lookup && (!owners.size || !automatic && !owners.has(choice))) {
     throw stale()
   }
@@ -142,10 +189,10 @@ async function fileSession(app,{operation,docId,choice,hasFileSessions=false},ta
   }
   // A closed primary binding requires a user choice. Do not drop it during
   // sorting or reinterpret a different visible chat as its replacement.
-  const closed=labels.get(sessions[0]?.id)?.archived ?? sessions[0]?.archived
-  const preferred=automatic && !closed ? await currentFileSession(app,sessions,labels) : undefined
-  if (doc.path!==target() || (operation!=='sessions' && (order!==app.openOrder || selection!==app.fileSelection))) throw stale()
-  const latest=[...fileBindings(library,doc)]
+  const closed=!folder && (labels.get(sessions[0]?.id)?.archived ?? sessions[0]?.archived)
+  const preferred=!folder && automatic && !closed ? await currentFileSession(app,sessions,labels) : undefined
+  if ((folder ? file : doc.path)!==target() || (operation!=='sessions' && (order!==app.openOrder || selection!==app.fileSelection))) throw stale()
+  const latest=[...bindings()]
   if (latest.length!==owners.size || latest.some(([id,owner],i)=>
     id!==sessions[i].id || owners.get(id).id!==owner.id || sessions[i].archived!==previous[i])) throw stale()
   const choices=sessions.map(s=>{
@@ -154,7 +201,7 @@ async function fileSession(app,{operation,docId,choice,hasFileSessions=false},ta
       project:label?.project===null ? '未加入工程' : label?.project,archived:label?.archived ?? s.archived}
   })
   const rank=s=>s.archived===false ? 0 : s.archived===true ? 2 : 1
-  choices.sort((a,b)=>rank(a)-rank(b))
+  choices.sort((a,b)=>folder ? Number(a.archived===true)-Number(b.archived===true) : rank(a)-rank(b))
   if (operation==='sessions') return {docId,fileSessions:choices}
 
   const selected=automatic ? (closed ? undefined :
@@ -163,6 +210,7 @@ async function fileSession(app,{operation,docId,choice,hasFileSessions=false},ta
   // Preview the same decision without activating, publishing, or creating a chat.
   if (preview) return {docId,hasFileSessions:choices.length>0,fileTarget:selected}
   if (automatic && !selected) throw new Failure('会话已归档，请手动选择历史会话或新建会话。',409)
+  if (folder) return launchFolder(app,file,docId,selected,owners.get(selected?.id),kind,order,target)
   if (selected?.archived) {
     // Viewing an archive must not resume it or replace the current binding.
     const url=app.origin+'/d/'+app.addresses.keyFor('file:'+docId)+'/'
@@ -199,6 +247,7 @@ async function scanFiles(app,ignored) {
     // A disconnected Codex must not prevent browsing local files.
     app.fileRoots ??= new Set(library.projectPath ? [library.projectPath] : [])
   }
+  const grants=new Map()
   const defaults=app.fileRoots, roots=new Set(), files=new Map(), directories=new Map()
   const {index,catalog}=library, known=catalogRoots(library)
   const hidden=new Set(catalog.folders.filter(row=>row.hidden).map(row=>row.path))
@@ -220,6 +269,9 @@ async function scanFiles(app,ignored) {
           area.checkedFolder(folder)
           entries=await fs.promises.readdir(folder,{withFileTypes:true})
           area.checkedFolder(folder)
+          if (showEmpty && !library.isDraftRoot(folder)) {
+            grants.set(folder,directoryKey(folder))
+          }
         } catch { return }
         if (defaults.has(folder)) roots.add(folder)
         const names=new Set(), selected=known.get(folder)?.bound
@@ -250,7 +302,7 @@ async function scanFiles(app,ignored) {
   const local=[]
   for (const [folder,group] of known) if (group.bound && !directories.has(folder)) local.push(folder)
   await walk(local,false)
-  return {roots,files,known,directories,index,catalog}
+  return {roots,files,known,directories,index,catalog,grants}
 }
 
 // Project roots stay independent, even inside another project or folder.
@@ -303,7 +355,7 @@ function directoryTree(roots,local,rows) {
 
 export async function allFiles(app,docId) {
   const revision=app.visibilityRevision, ignored=fileVisibility(app)
-  const {roots,files,known,directories,index,catalog:grants}=await scanFiles(app,ignored)
+  const {roots,files,known,directories,index,catalog:grants,grants:scanned}=await scanFiles(app,ignored)
   // The native window coalesces refreshes. Do not publish a scan that was
   // already in progress when an ignore, restore or file operation completed.
   const {library}=app
@@ -335,6 +387,17 @@ export async function allFiles(app,docId) {
   for (const row of folders) {
     if (!row.inProject) row.parent=folderParent(row.path,app.recentRoots,library)
   }
+  const available=new Map()
+  function authorize(row) {
+    const grant=scanned.get(row.path)
+    if (grant) {
+      row.folderKey=grant
+      available.set(row.path,grant)
+    }
+    row.directories.forEach(authorize)
+  }
+  folders.forEach(authorize)
+  app.directoryGrants=available
   app.catalogFiles=files
   app.fileTree=folders
   app.ignoredPaths=ignored.entries
@@ -355,6 +418,35 @@ export function manageFile(app,selection) {
   if (!path.isAbsolute(file)) throw stale()
   if (operation==='ignore' || operation==='ignoreGlobal' || operation==='restore') return changeVisibility(app,selection)
   const {library}=app, dir=folder ? file : path.dirname(file)
+  if (folder && ['createFolder','createDocument','sessions','preview','launch'].includes(operation)) {
+    const area=new FileArea(library,dir,true)
+    const target=()=>{
+      const grant=app.directoryGrants?.get(dir)
+      if (!grant || grant!==selection.docId || fileVisibility(app).hidden(dir)) throw stale()
+      if (directoryKey(area.checkedFolder(dir))!==grant) throw stale()
+      return dir
+    }
+    target()
+    if (operation==='createFolder' || operation==='createDocument') {
+      const ignored=fileVisibility(app)
+      const child=typeof name==='string' && name.trim()
+      const directory=operation==='createFolder'
+      if (!child || !(directory ? documentFolderName(child) : validName(child)) || Buffer.byteLength(child)>255)
+        throw new Failure('请使用有效的'+(directory ? '文件夹名称。' : ' Markdown 文档名。'))
+      const dest=path.join(dir,child)
+      if (directory ? ignored.folder(dest,child) : ignored.file(dest,child))
+        throw new Failure('该名称已忽略，请换个名称或先恢复显示。')
+      if (directory) {
+        try { fs.mkdirSync(dest) } catch (error) {
+          if (error.code==='EEXIST') throw new Failure('该名称已存在，请换个名称。',409)
+          throw error
+        }
+      } else area.openDocument(dir,child,true)
+      app.visibilityRevision=(app.visibilityRevision ?? 0)+1
+      return {path:dest}
+    }
+    return fileSession(app,selection,target)
+  }
   const openFile=path=>{
     const doc=library.open({path})
     if (selection.docId && selection.docId!==doc.id) throw stale()

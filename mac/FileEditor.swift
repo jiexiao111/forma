@@ -10,10 +10,12 @@ private final class FileViewPreferences: NSObject, WKScriptMessageHandlerWithRep
 
     private var reviewState: String?
 
-    init(documentID: String, reviewState: String?) {
+    init(documentID: String, reviewState: String?, editing: Bool) {
         self.reviewState = reviewState
         modeKey = "files.mode." + documentID
         positionKey = "files.position." + documentID
+        super.init()
+        if editing { self[modeKey] = "edit" }
     }
 
     #if FORMA_TEST
@@ -119,7 +121,7 @@ final class FileEditor: NSView, WKNavigationDelegate, WKUIDelegate {
         message.stringValue = text
     }
 
-    func display(address: String, id: String, reviewState: String? = nil) {
+    func display(address: String, id: String, reviewState: String? = nil, editing: Bool = false) {
         guard address.range(of: #"^http://127\.0\.0\.1:[0-9]{1,5}/d/[\w-]{32}/$"#, options: .regularExpression) != nil,
               let url = URL(string: address + "?surface=files") else {
             reset("文档地址无效，请刷新文件列表后重试。")
@@ -131,7 +133,7 @@ final class FileEditor: NSView, WKNavigationDelegate, WKUIDelegate {
         page = url
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        let preferences = FileViewPreferences(documentID: id, reviewState: reviewState)
+        let preferences = FileViewPreferences(documentID: id, reviewState: reviewState, editing: editing)
         for name in ["formaFileMode", "formaFilePosition", "formaReviewState"] {
             config.userContentController.addScriptMessageHandler(preferences, contentWorld: .page, name: name)
         }

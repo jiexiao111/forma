@@ -1575,3 +1575,112 @@ test('Finder drafts appear without a chat and a changed target cannot complete a
   assert.equal(app.current,null)
   assert.deepEqual(calls,['projects'])
 })
+
+const directoryAction=(app,row,operation,options={})=>app.command({action:'manageFile',file:{
+  path:row.path,docId:row.folderKey,folder:true,operation,...options
+}})
+
+test('directory selection stays passive, creates at the selected level and opens only exact chats',async t=>{
+  const {app,root,calls}=setup(t)
+  app.origin='http://127.0.0.1:12345'
+  const path=join(root,'项目')
+  mkdirSync(path)
+  app.bridge.projects=async()=>[{path,id:'project',name:'项目'}]
+  const [project]=await list(app)
+  await directoryAction(app,project,'createFolder',{name:'资料'})
+  const [child]=(await list(app))[0].directories
+  assert.equal((await directoryAction(app,child,'preview')).hasFileSessions,false)
+  assert.equal(calls.includes('create'),false)
+  const launch=(row,choice,hasFileSessions=false)=>directoryAction(app,row,'launch',{choice,hasFileSessions})
+  await launch(project,'new-ordinary')
+  const parent=app.current
+  assert.equal((await directoryAction(app,child,'sessions')).fileSessions.length,0)
+  assert.equal(app.current,parent)
+  await launch(child,'new')
+  const first=app.current.task.data.current
+  assert.equal(app.current.doc.empty,true)
+  assert.equal(app.current.workspace.folder,child.path)
+  assert.deepEqual(app.current.workspace.names(child.path),[])
+  await directoryAction(app,child,'createDocument',{name:'草稿.md'})
+  assert.equal(readFileSync(join(child.path,'草稿.md'),'utf8'),'')
+  assert.equal(app.current.task.data.current,first)
+  app.current.workspace.select('草稿.md')
+  await launch(child,'new-ordinary',true)
+  const second=app.current.task.data.current
+  assert.notEqual(first,second)
+  assert.equal((await directoryAction(app,child,'preview')).fileTarget.id,second)
+  await launch(child,first,true)
+  assert.equal(app.current.task.data.current,first)
+  assert.equal(app.current.doc.empty,true)
+  assert.equal((await directoryAction(app,child,'preview')).fileTarget.id,first)
+  assert.equal((await directoryAction(app,project,'sessions')).fileSessions.length,1)
+  assert.equal(app.state(app.current).directoryView,true)
+  const data=await app.request(app.current,'documents',{contents:true,directoryKey:'root'})
+  assert.deepEqual(data.documents.map(d=>d.name),['草稿.md'])
+})
+
+test('directory creation rejects stale grants, duplicate and unsafe names and ignored entries',async t=>{
+  const {root,app}=setup(t)
+  const path=join(root,'目录')
+  mkdirSync(path)
+  app.bridge.projects=async()=>[{path}]
+  const [row]=await list(app)
+  const create=name=>directoryAction(app,row,'createDocument',{name})
+  await create('保留.md')
+  writeFileSync(join(path,'保留.md'),'原稿')
+  await assert.rejects(create('保留.md'))
+  assert.equal(readFileSync(join(path,'保留.md'),'utf8'),'原稿')
+  await assert.rejects(create('../越界.md'))
+  await assert.rejects(directoryAction(app,row,'createFolder',{name:'..'}))
+  await list(app)
+  await manage(app,join(path,'保留.md'),'ignoreGlobal')
+  await assert.rejects(create('保留.md'),/忽略/)
+  renameSync(path,path+'旧')
+  mkdirSync(path)
+  await assert.rejects(create('失效.md'))
+  assert.equal(existsSync(join(path,'失效.md')),false)
+})
+
+test('directory launch restores the listing after restart and skips archived chats without reviving them',async t=>{
+  const {app,root,restart}=setup(t)
+  const path=join(root,'写作')
+  mkdirSync(join(path,'空目录'),{recursive:true})
+  writeFileSync(join(path,'正文.md'),'版本一')
+  writeFileSync(join(path,'隐藏.md'),'隐藏')
+  app.origin='http://127.0.0.1:12345'
+  app.bridge.projects=async()=>[{path,id:'p',name:'写作'}]
+  const [row]=await list(app)
+  await manage(app,join(path,'隐藏.md'),'ignore')
+  await list(app)
+  await directoryAction(app,row,'launch',{choice:'new-ordinary'})
+  const first=app.current.task.data.current
+  await directoryAction(app,row,'launch',{choice:'new-ordinary',hasFileSessions:true})
+  const second=app.current.task.data.current
+  const next=await restart()
+  const [again]=await list(next)
+  assert.equal(row.folderKey,again.folderKey)
+  next.bridge.sessionLabels=async entries=>entries.map(({id})=>({id,archived:id===second}))
+  assert.equal((await directoryAction(next,again,'preview')).fileTarget.id,first)
+  const archived=await directoryAction(next,again,'launch',{choice:second})
+  assert.equal(archived.url,'codex://threads/'+second)
+  const result=await directoryAction(next,again,'launch',{choice:'recent'})
+  assert.equal(next.current.task.data.current,first)
+  const view=next.resolveView(new URL(result.browserUrl).pathname.split('/')[2])
+  const items=await next.request(view,'documents',{contents:true,directoryKey:'root'})
+  assert.deepEqual(items.documents.map(d=>d.name),['正文.md'])
+  assert.deepEqual(items.directories.map(d=>d.name),['空目录'])
+  assert.equal(next.state(view).directoryView,true)
+})
+
+test('a loose file does not authorize its displayed parent for directory actions',async t=>{
+  const {app,root,calls}=setup(t)
+  const path=join(root,'散稿.md')
+  writeFileSync(path,'独立')
+  await manage(app,path,'openPicked')
+  const [row]=await list(app)
+  assert.equal(row.folderKey,undefined)
+  for (const op of ['launch','createFolder','createDocument'])
+    await assert.rejects(directoryAction(app,row,op,{choice:'new',name:'相邻.md'}))
+  assert.equal(calls.includes('create'),false)
+  assert.equal(existsSync(join(root,'相邻.md')),false)
+})

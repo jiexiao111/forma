@@ -649,10 +649,12 @@ export class Library {
   // Reopening it must neither move that session back nor duplicate the file.
   independentTask(doc,{folderBound=false}={}) {
     const folder=path.dirname(doc.path)
+    return this.independentWorkspace({folder,activeId:doc.id,members:[doc.id],
+      single:!folderBound && !this.isDraftRoot(folder) && !this.isDraftTask(folder)})
+  }
+  independentWorkspace(binding) {
     this.requireCurrentIndex()
-    const task={id:randomUUID(),threadIds:[],workspace:trackFolder({
-      folder,activeId:doc.id,members:[doc.id],single:!folderBound && !this.isDraftRoot(folder) && !this.isDraftTask(folder)
-    })}
+    const task={id:randomUUID(),threadIds:[],workspace:trackFolder(binding)}
     const updated=[task,...this.index]
     this.#writeIndex(updated)
     this.index=updated

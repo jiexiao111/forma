@@ -7,6 +7,7 @@ private final class FileRow: NSObject {
     let folder: Bool
     let children: [FileRow]
     var visible: [FileRow]
+    let totalCount: Int
     private(set) var documentCount = 0
 
     init(_ group: FileGroup, document: String? = nil) {
@@ -17,6 +18,7 @@ private final class FileRow: NSObject {
         children = document == nil
             ? group.directories.map { FileRow($0) } + group.documents.map { FileRow(group, document: $0) }
             : []
+        totalCount = document == nil ? children.reduce(0) { $0 + $1.totalCount } : 1
         visible = children
     }
 
@@ -111,12 +113,12 @@ private final class FileCell: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func display(_ row: FileRow) {
+    func display(_ row: FileRow, filtered: Bool = true) {
         title.stringValue = row.name
         title.font = .systemFont(ofSize: 13, weight: row.folder ? .medium : .regular)
         detail.stringValue = row.folder ? row.group.parent ?? "" : ""
         detailMinimum.constant = min(42, detail.intrinsicContentSize.width)
-        amount.stringValue = row.folder ? "\(row.documentCount) 篇" : ""
+        amount.stringValue = row.folder ? "\(filtered ? row.documentCount : row.totalCount) 篇" : ""
         symbol.image = NSImage(systemSymbolName: row.folder ? "folder.fill" : "doc.text", accessibilityDescription: nil)
         symbol.contentTintColor = row.folder ? Self.folderColor : .secondaryLabelColor
         toolTip = row.path
@@ -126,8 +128,123 @@ private final class FileCell: NSTableCellView {
 }
 
 @MainActor
+private final class DirectoryPane: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate {
+    private let path = NSPathControl()
+    private var crumbs = [FileRow]()
+    private let list = FileOutline()
+    private let empty = NSTextField(labelWithString: "此目录暂无文档或文件夹")
+    private let document = NSButton(title: "新建文档", target: nil, action: nil)
+    private let folder = NSButton(title: "新建文件夹", target: nil, action: nil)
+    private(set) var current: FileRow?
+    var navigate: ((String) -> Void)?
+    var create: ((Bool) -> Void)?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        isHidden = true
+        autoresizingMask = [.width, .height]
+        path.isEditable = false
+        path.target = self
+        path.action = #selector(goUp)
+        path.setAccessibilityLabel("当前目录路径")
+        for button in [document, folder] {
+            button.target = self
+            button.action = #selector(addItem(_:))
+            button.image = NSImage(systemSymbolName: button === document ? "doc.badge.plus" : "folder.badge.plus", accessibilityDescription: nil)
+            button.imagePosition = .imageLeading
+            button.bezelStyle = .rounded
+        }
+        let actions = NSStackView(views: [document, folder])
+        let column = NSTableColumn(identifier: .init("Contents"))
+        list.addTableColumn(column)
+        list.outlineTableColumn = column
+        list.headerView = nil
+        list.style = .inset
+        list.rowHeight = 36
+        list.dataSource = self
+        list.delegate = self
+        list.target = self
+        list.action = #selector(openRow)
+        list.activate = { [weak self] in self?.openRow() }
+        list.setAccessibilityLabel("目录内容")
+        let scroll = NSScrollView()
+        scroll.documentView = list
+        scroll.hasVerticalScroller = true
+        empty.textColor = .secondaryLabelColor
+        for view in [path, actions, scroll, empty] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            path.topAnchor.constraint(equalTo: topAnchor, constant: 18),
+            path.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
+            path.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
+            actions.leadingAnchor.constraint(equalTo: path.leadingAnchor),
+            actions.topAnchor.constraint(equalTo: path.bottomAnchor, constant: 12),
+            scroll.topAnchor.constraint(equalTo: actions.bottomAnchor, constant: 12),
+            scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            scroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
+            empty.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
+            empty.centerYAnchor.constraint(equalTo: scroll.centerYAnchor)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func display(_ row: FileRow?, ancestors: [FileRow] = []) {
+        let changed = current?.path != row?.path
+        current = row
+        isHidden = row == nil
+        guard let row else { crumbs = []; list.reloadData(); return }
+        crumbs = ancestors + [row]
+        path.pathItems = crumbs.map { item in
+            let crumb = NSPathControlItem()
+            crumb.title = item.name
+            return crumb
+        }
+        path.toolTip = row.path
+        empty.isHidden = !row.children.isEmpty
+        for button in [document, folder] {
+            button.isEnabled = row.group.folderKey != nil
+            button.toolTip = button.isEnabled ? nil : "请先授权访问此文件夹"
+        }
+        list.reloadData()
+        if changed {
+            list.deselectAll(nil)
+            if !row.children.isEmpty { list.scrollRowToVisible(0) }
+        }
+    }
+
+    @objc private func goUp() {
+        if let item = path.clickedPathItem, let index = path.pathItems.firstIndex(of: item) { navigate?(crumbs[index].path) }
+    }
+    @objc private func addItem(_ sender: NSButton) { create?(sender === folder) }
+    @objc private func openRow() {
+        guard list.selectedRow >= 0, let row = list.item(atRow: list.selectedRow) as? FileRow else { return }
+        navigate?(row.path)
+    }
+    func outlineView(_ view: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
+        item == nil ? current?.children.count ?? 0 : 0
+    }
+    func outlineView(_ view: NSOutlineView, child index: Int, ofItem item: Any?) -> Any { current!.children[index] }
+    func outlineView(_ view: NSOutlineView, isItemExpandable item: Any) -> Bool { false }
+    func outlineView(_ view: NSOutlineView, viewFor column: NSTableColumn?, item: Any) -> NSView? {
+        let id = NSUserInterfaceItemIdentifier("DirectoryCell")
+        let cell = view.makeView(withIdentifier: id, owner: self) as? FileCell ?? FileCell(frame: .zero)
+        cell.identifier = id
+        cell.display(item as! FileRow, filtered: false)
+        cell.more.isHidden = true
+        return cell
+    }
+}
+
+@MainActor
 final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutlineViewDataSource, NSOutlineViewDelegate, NSSearchFieldDelegate {
     private let editor = FileEditor(frame: .zero)
+    private let directory = DirectoryPane(frame: .zero)
+    private var sessionID: String? { directory.current?.group.folderKey ?? documentID }
+    private var createdPath: String?
     private let split = NSSplitView()
     private let sidebar = NSView()
     private let sidebarButton = NSButton()
@@ -203,6 +320,10 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
         sidebar.widthAnchor.constraint(lessThanOrEqualToConstant: 540).isActive = true
         editor.widthAnchor.constraint(greaterThanOrEqualToConstant: 390).isActive = true
         split.setPosition(330, ofDividerAt: 0)
+        directory.frame = editor.bounds
+        editor.addSubview(directory)
+        directory.navigate = { [weak self] path in self?.navigate(to: path) }
+        directory.create = { [weak self] folder in self?.createItem(folder) }
         installFileList(in: sidebar)
         initialFirstResponder = search
     }
@@ -382,13 +503,13 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
     }
 
     private func refreshTarget(clear: Bool = false) {
-        if clear || !linked || documentID == nil {
+        if clear || !linked || sessionID == nil {
             previewRequest = nil
             displayTarget(nil)
         }
-        guard linked, !closing, requestedPath == nil, sessionRequest == nil,
-              let id = documentID, let path = activePath else { return }
-        let request = FileRequest(operation: .preview, path: path, folder: false, name: nil,
+        guard linked || directory.current != nil, !closing, requestedPath == nil, sessionRequest == nil,
+              let id = sessionID, let path = activePath else { return }
+        let request = FileRequest(operation: .preview, path: path, folder: directory.current != nil, name: nil,
                                   docId: id, previewID: UUID())
         previewRequest = request
         if sessionTitle.stringValue.isEmpty { displayTarget(nil, fallback: "正在确认会话…") }
@@ -398,8 +519,8 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
     func previewResult(_ response: Response, for request: FileRequest) {
         guard previewRequest == request else { return }
         previewRequest = nil
-        guard !closing, requestedPath == nil, request.docId == documentID, request.path == activePath else { return }
-        if response.docId == documentID, let bound = response.hasFileSessions {
+        guard !closing, requestedPath == nil, request.docId == sessionID, request.path == activePath else { return }
+        if response.docId == sessionID, let bound = response.hasFileSessions {
             linked = bound
             displayTarget(response.fileTarget, fallback: bound ? "会话已归档" : "")
             needsSessionChoice = bound && response.fileTarget == nil
@@ -410,15 +531,16 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
     }
 
     private func updateCodex() {
-        let available = documentID != nil && activePath != nil && requestedPath == nil && !closing
+        let available = sessionID != nil && activePath != nil && requestedPath == nil && !closing
         let launching = sessionRequest?.operation == .launch
-        let creating = documentID != nil && !linked
+        let creating = sessionID != nil && !linked
         codex.title = launching ? "正在打开…" : needsSessionChoice ? "选择会话" : creating ? "新建 Codex 会话" : "在 Codex 中打开"
         codex.image = NSImage(systemSymbolName: creating ? "plus" : "arrow.up.right", accessibilityDescription: nil)
         codex.toolTip = creating ? "新建会话，选择只读或沿用 Codex" : needsSessionChoice ? history.toolTip : "优先沿用 Codex 当前会话，未关联此任务时打开最近使用的未归档会话"
-        codex.isEnabled = available && sessionRequest == nil
+        if directory.current != nil && linked && !needsSessionChoice { codex.toolTip = "打开此目录最近使用的未归档会话" }
+        codex.isEnabled = available && sessionRequest == nil && !(directory.current != nil && previewRequest != nil)
         sessionTitle.isHidden = !linked || !available
-        history.isHidden = !linked || documentID == nil
+        history.isHidden = !linked || sessionID == nil
         history.isEnabled = codex.isEnabled
         history.image = NSImage(systemSymbolName: sessionRequest?.operation == .sessions ? "ellipsis" : "chevron.down",
                                 accessibilityDescription: nil)
@@ -427,7 +549,7 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
     @objc private func openCodex() {
         if linked && needsSessionChoice { showSessions(); return }
         if linked { launch("recent"); return }
-        guard let id = documentID, let path = activePath else { return }
+        guard let id = sessionID, let path = activePath else { return }
         let menu = newSessionMenu(id: id, path: path, linked: false)
         menu.popUp(positioning: nil, at: NSPoint(x: codex.bounds.maxX - menu.size.width, y: codex.bounds.maxY + 4), in: codex)
     }
@@ -439,7 +561,7 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
             entry.target = self
             mode.configure(entry)
             entry.representedObject = { [weak self] in
-                guard let self, self.linked == linked, self.documentID == id, self.activePath == path else { return }
+                guard let self, self.linked == linked, self.sessionID == id, self.activePath == path else { return }
                 self.launch(mode == .readonly ? "new" : "new-ordinary")
             } as () -> Void
         }
@@ -447,22 +569,22 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
     }
 
     @objc private func showSessions() {
-        guard history.isEnabled, let path = activePath, let id = documentID else { return }
-        let request = FileRequest(operation: .sessions, path: path, folder: false, name: nil, docId: id)
+        guard history.isEnabled, let path = activePath, let id = sessionID else { return }
+        let request = FileRequest(operation: .sessions, path: path, folder: directory.current != nil, name: nil, docId: id)
         sessionRequest = request
         send(request)
     }
 
     private func launch(_ choice: String) {
-        guard codex.isEnabled, let path = activePath, let id = documentID else { return }
+        guard codex.isEnabled, let path = activePath, let id = sessionID else { return }
         previewRequest = nil
-        let request = FileRequest(operation: .launch, path: path, folder: false, name: nil,
+        let request = FileRequest(operation: .launch, path: path, folder: directory.current != nil, name: nil,
                                   docId: id, choice: choice, hasFileSessions: linked)
         sessionRequest = request
         Task {
             let saved = await editor.save()
             guard sessionRequest == request else { return }
-            guard saved, !closing, requestedPath == nil, id == documentID, path == activePath else {
+            guard saved, !closing, requestedPath == nil, id == sessionID, path == activePath else {
                 sessionRequest = nil
                 return
             }
@@ -473,7 +595,7 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
     func chooseProject(_ picker: ProjectPicker, for id: String) -> String? {
         guard let request = sessionRequest, request.operation == .launch, request.docId == id else { return nil }
         func current() -> Bool {
-            sessionRequest == request && documentID == id && activePath == request.path &&
+            sessionRequest == request && sessionID == id && activePath == request.path &&
                 requestedPath == nil && !closing && isKeyWindow
         }
         guard current() else { return nil }
@@ -504,7 +626,7 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
             entry.image = NSImage(systemSymbolName: session.archived == true ? "archivebox" : "bubble.left",
                                   accessibilityDescription: nil)
             entry.representedObject = { [weak self] in
-                guard let self, self.documentID == request.docId, self.activePath == request.path else { return }
+                guard let self, self.sessionID == request.docId, self.activePath == request.path else { return }
                 self.launch(session.id)
             } as () -> Void
         }
@@ -516,14 +638,14 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
         guard sessionRequest == request else { return nil }
         sessionRequest = nil
         if response.cancelled == true { return nil }
-        guard !closing, requestedPath == nil, request.docId == documentID, request.path == activePath else { return nil }
-        if response.docId == documentID, let items = response.fileSessions, request.operation == .sessions {
+        guard !closing, requestedPath == nil, request.docId == sessionID, request.path == activePath else { return nil }
+        if response.docId == sessionID, let items = response.fileSessions, request.operation == .sessions {
             linked = !items.isEmpty
             updateCodex()
             guard linked, isKeyWindow else { return nil }
             let menu = sessionMenu(items, for: request)
             menu.popUp(positioning: nil, at: NSPoint(x: history.bounds.maxX - menu.size.width, y: history.bounds.maxY + 4), in: history)
-        } else if request.operation == .launch, response.docId == documentID, let raw = response.url,
+        } else if request.operation == .launch, response.docId == sessionID, let raw = response.url,
                   let url = URL(string: raw), url.scheme == "codex", url.host == "threads",
                   UUID(uuidString: url.lastPathComponent) != nil {
             linked = true
@@ -576,6 +698,9 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
         }
         all = groups.map { FileRow($0) }
         filter()
+        if let row = directory.current {
+            displayDirectory(row.path)
+        }
     }
 
     private var selection: FileRow? {
@@ -671,11 +796,82 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
 
     @objc private func refresh() { reloadFiles() }
 
+    private func lineage(_ path: String) -> [FileRow] {
+        var rows = all.sorted { $0.path.count > $1.path.count }, result = [FileRow]()
+        while let row = rows.first(where: { $0.path == path || ($0.folder && path.hasPrefix($0.path + "/")) }) {
+            result.append(row)
+            if row.path == path { return result }
+            rows = row.children
+        }
+        return []
+    }
+
+    private func navigate(to path: String) {
+        guard let row = lineage(path).last else { return }
+        search.stringValue = ""
+        revealParents(of: path)
+        if row.folder { browse(row) } else { submit(.open, row) }
+        filter()
+        if outline.selectedRow >= 0 { outline.scrollRowToVisible(outline.selectedRow) }
+    }
+
+    private func displayDirectory(_ path: String) {
+        let chain = lineage(path)
+        let row = chain.last.flatMap { $0.folder ? $0 : nil }
+        let changed = directory.current?.group.folderKey != row?.group.folderKey
+        activePath = row?.path
+        editor.reset(row == nil ? "目录已变化，请重新选择。" : "")
+        directory.display(row, ancestors: Array(chain.dropLast()))
+        if changed { linked = false }
+        refreshTarget(clear: changed)
+        updateCodex()
+    }
+
+    private func browse(_ row: FileRow) {
+        pendingOpen?.cancel()
+        requestedPath = row.path
+        pendingOpen = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 70_000_000)
+            guard !Task.isCancelled, let self, !self.closing else { return }
+            let saved = await self.editor.save()
+            guard !Task.isCancelled, self.requestedPath == row.path else { return }
+            self.requestedPath = nil
+            guard saved else { self.filter(); return }
+            self.sessionRequest = nil
+            self.displayDirectory(row.path)
+        }
+    }
+
+    private func createItem(_ folder: Bool) {
+        guard let row = directory.current, let key = row.group.folderKey, requestedPath == nil else { return }
+        let panel = NSAlert()
+        panel.messageText = folder ? "新建文件夹" : "新建文档"
+        panel.informativeText = row.path
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        input.placeholderString = folder ? "文件夹名称" : "文档名称，默认添加 .md"
+        input.setAccessibilityLabel(folder ? "文件夹名称" : "文档名称")
+        panel.accessoryView = input
+        panel.window.initialFirstResponder = input
+        panel.addButton(withTitle: "新建")
+        panel.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+        guard panel.runModal() == .alertFirstButtonReturn, sessionID == key else { return }
+        var name = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !folder && !name.isEmpty && !["md","markdown"].contains((name as NSString).pathExtension.lowercased()) {
+            name += ".md"
+        }
+        send(FileRequest(operation: folder ? .createFolder : .createDocument, path: row.path,
+                         folder: true, name: name, docId: key))
+    }
+
+    func openCreated(_ path: String, for request: FileRequest) {
+        guard sessionID == request.docId, requestedPath == nil, isVisible else { return }
+        createdPath = path
+        openPicked(path)
+    }
+
     @objc private func openSelection() {
         guard let row = selection else { return }
-        if !row.folder { submit(.open, row) }
-        else if outline.isItemExpanded(row) { outline.collapseItem(row) }
-        else { outline.expandItem(row) }
+        if row.folder { browse(row) } else { submit(.open, row) }
     }
 
     func openReview(_ event: Response) {
@@ -749,7 +945,10 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
             requestedPath = nil
             guard saved else { filter(); return }
             activePath = path
-            editor.display(address: address, id: id, reviewState: review?.state)
+            directory.display(nil)
+            sessionRequest = nil
+            editor.display(address: address, id: id, reviewState: review?.state, editing: path == createdPath)
+            createdPath = nil
             if review != nil || request.operation == .openPicked {
                 revealParents(of: path)
                 filter()
@@ -931,8 +1130,7 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
         updateSelection()
         guard !filtering, !closing, let row = selection else { return }
         if row.folder {
-            requestedPath = nil
-            pendingOpen?.cancel()
+            browse(row)
         } else { submit(.open,row) }
     }
     func outlineViewItemDidExpand(_ notification: Notification) {
