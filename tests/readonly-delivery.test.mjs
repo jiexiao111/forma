@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict'
+import assert from './workbench-assert.mjs'
 import {randomUUID} from 'node:crypto'
 import * as fs from 'node:fs'
 import {join} from 'node:path'

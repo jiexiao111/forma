@@ -1,6 +1,6 @@
 import {folderChoice,linkFolder} from '../service/recent-folders.mjs'
 import test from 'node:test'
-import assert from 'node:assert/strict'
+import assert from './workbench-assert.mjs'
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, realpathSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -8,6 +8,18 @@ import { join } from 'node:path'
 import { Workbench } from '../service/workbench.mjs'
 import { serve } from '../service/http.mjs'
 import { bind, decideFolder, openDraft } from './folder-actions.mjs'
+
+test('a failed page identity check never walks the workbench',()=>{
+  const visits=[]
+  const view=new Proxy({workspace:{}},{
+    get(target,key){ visits.push('get'); return Reflect.get(target,key) },
+    ownKeys(target){ visits.push('ownKeys'); return Reflect.ownKeys(target) },
+    getOwnPropertyDescriptor(target,key){ visits.push('descriptor'); return Reflect.getOwnPropertyDescriptor(target,key) }
+  })
+  const sidebar=Object.create(view)
+  assert.throws(()=>assert.equal(sidebar,view),{code:'ERR_ASSERTION',actual:false,expected:true})
+  assert.deepEqual(visits,[])
+})
 
 async function setup(t) {
   const root=realpathSync(mkdtempSync(join(tmpdir(),'forma-recent-')))
