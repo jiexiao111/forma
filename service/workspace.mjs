@@ -26,7 +26,8 @@ export function applyFileChanges(app,patches,switches) {
   const changed=[]
   for (const [record,{workspace:binding}] of patches) {
     if (!binding) continue
-    const workspace=app.views.get(record.id)?.workspace
+    const view=app.views.get(record.recordId ?? record.id)
+    const workspace=view?.editors.get(record.threadId ?? record.threadIds?.[0] ?? null) ?? (!record.threadId && view?.workspace)
     if (!workspace) continue
     workspace.folder=binding.folder
     workspace.bound=!binding.single
@@ -145,7 +146,7 @@ export class Workspace extends FileArea {
     this.owner=owner
     const active=binding?.activeId
     this.doc=selected ?? (active===null ? emptyDocument(owner,binding) :
-      active && active!==owner.id ? library.open({docId:active,background:true}) : owner)
+      active && active!==owner.id ? library.open({docId:active,background:true}) : owner.original ?? owner)
     this.folder=binding?.folder ?? path.dirname(this.doc.path)
     this.bound=binding ? !binding.single :
       library.isDraftRoot(this.folder) || library.isDraftTask(this.folder)
@@ -322,28 +323,31 @@ export class Workspace extends FileArea {
     if (!key) throw new Failure('子目录已变化，请重新打开文档列表。',409)
     return this.select(name,create,key)
   }
-  select(name,create=false,directoryKey,commit) {
-    const folder=create && this.unbound && directoryKey===undefined ? this.folder : this.resolveDirectory(directoryKey)
+  select(name,create=false,directoryKey) {
+    // A flat legacy draft may start a new draft directory, without gaining
+    // permission to enumerate other single files in the inbox.
+    const start=create && directoryKey===undefined &&
+      (this.unbound || this.library.isDraftRoot(this.folder) && !this.owner.workspace?.closed)
+    const folder=start ? this.folder : this.resolveDirectory(directoryKey)
     if (create && typeof name==='string') {
       name=name.trim()
       if (!name) throw new Failure('请输入文档名称。')
       if (!markdown.test(name)) name+='.md'
       if (this.library.isDraftRoot(this.folder)) return this.#choose(staged=>this.startDraft(name,staged))
     }
-    return this.#choose(staged=>this.openDocument(folder,name,create,staged),this.folder,commit)
+    return this.#choose(staged=>this.openDocument(folder,name,create,staged),this.folder)
   }
-  selectExisting(file,commit) {
+  selectExisting(file) {
     const folder=path.dirname(file)
     if (!this.bound || !containsDirectory(this.folder,folder)) throw new Failure('文档不在当前任务中。',403)
-    return this.#choose(staged=>this.openDocument(folder,path.basename(file),false,staged),this.folder,commit)
+    return this.#choose(staged=>this.openDocument(folder,path.basename(file),false,staged),this.folder)
   }
   // The new file and working copy must both be ready before the index
   // announces a new selection. A failed choice can be retried by name.
-  #choose(open,folder,commit) {
+  #choose(open,folder) {
     const staged=[]
     try {
       const doc=open(staged)
-      if (commit) return commit(doc,staged)
       return this.activate(doc,true,folder,staged)
     } catch (error) {
       try { this.mirror() } finally { this.library.discardStaged(staged) }
@@ -380,6 +384,7 @@ export class Workspace extends FileArea {
     if (this.folder===folder && !this.doc.empty) members.add(this.doc.id)
     members.add(doc.id)
     this.library.select(this.owner,{folder,activeId:doc.id,members:[...members],single,
+      ...(previous?.history ? {history:previous.history} : {}),
       ...(previous?.selection ? {selection:previous.selection} : {}),
       ...(previous?.scopeOwner ? {scopeOwner:previous.scopeOwner} : {}),
       openOrder:previous?.openOrder,recentOrder:previous?.recentOrder,

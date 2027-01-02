@@ -8,7 +8,9 @@ import {promises as fs} from 'node:fs'
 import {dirname, join} from 'node:path'
 import {setImmediate} from 'node:timers/promises'
 import {Workbench} from '../service/workbench.mjs'
+import {managedReferences} from '../service/material-reader.mjs'
 import {serve} from '../service/http.mjs'
+import {taskFolders} from '../service/recent-folders.mjs'
 import { openDraft } from './folder-actions.mjs'
 
 function setup(t) {
@@ -108,9 +110,13 @@ test('the file window requires an explicit choice when the primary chat is archi
   assert.equal(await launch('recent',first),firstTab)
   const local=app.resolveView(new URL(open.url).pathname.split('/')[2])
   await app.request(local,'save',{documentId:doc.id,version:app.state(local).version,text:'最新修改'})
-  assert.match(readFileSync(join(task.cwd,'current.md'),'utf8'),/最新修改/)
+  assert.match(readFileSync(join(task.cwd,'current.md'),'utf8'),/scripts\/forma read/)
+  assert.equal(managedReferences(app.library.home,{action:'read',threadId:first}).text,'最新修改')
+  assert.equal(app.library.workbench(archived).workspace.activeId,task.id)
   await session(app,doc,'recent')
-  assert.match(readFileSync(join(task.cwd,'current.md'),'utf8'),/最新修改/)
+  assert.match(readFileSync(join(task.cwd,'current.md'),'utf8'),/scripts\/forma read/)
+  assert.equal(managedReferences(app.library.home,{action:'read',threadId:first}).text,'最新修改')
+  assert.equal(app.library.workbench(archived).workspace.activeId,task.id)
   const history=new URL((await session(app,doc,archived)).url)
   assert.equal(history.pathname,'/'+archived)
   assert.equal(history.searchParams.get('browserUrl'),open.url)
@@ -179,6 +185,73 @@ test('Files previews the recent fallback and distinguishes new, unbound and unna
   assert.equal(empty.hasFileSessions,false)
   assert.equal(empty.fileTarget,undefined)
   assert.deepEqual(calls,[])
+})
+
+test('Files resolves each workbench of one record independently before and after a restart',async t=>{
+  const {app,root,restart}=setup(t)
+  const {library}=app, a=randomUUID(), b=randomUUID()
+  const first=library.newDocument()
+  first.attach(a)
+  first.attach(b)
+  const folder=join(root,'第二个目录'),path=join(folder,first.name)
+  mkdirSync(folder)
+  writeFileSync(path,'另一篇同名稿')
+  const second=library.open({path})
+  const nested=join(dirname(first.path),'章节')
+  mkdirSync(nested)
+  const inside=join(nested,first.name)
+  writeFileSync(inside,'已登记的子稿')
+  const member=library.open({path:inside})
+  // These editors share a credential record, but not the subdirectory review scope.
+  library.select(library.editorOwner(first,a),{folder:dirname(first.path),activeId:member.id,
+    scopeOwner:member.id,members:[first.id,member.id]})
+  assert.deepEqual((await session(app,first)).fileSessions.map(item=>item.id),[b,a])
+  assert.deepEqual((await session(app,member)).fileSessions.map(item=>item.id),[a])
+  library.select(library.editorOwner(first,b),{folder,activeId:second.id,members:[second.id]})
+  const check=async target=>{
+    for (const [doc,id,wrong] of [[first,a,b],[member,a,b],[second,b,a]]) {
+      assert.equal((await manage(target,doc.path,'open')).hasFileSessions,true)
+      assert.equal(target.fileSelection.threadId,id)
+      assert.deepEqual((await session(target,doc)).fileSessions.map(item=>item.id),[id])
+      assert.equal((await preview(target,doc)).fileTarget.id,id)
+      await assert.rejects(session(target,doc,wrong),{status:409})
+    }
+    assert.equal(target.current,null)
+    assert.equal(target.library.boards.get(a).workspace.activeId,member.id)
+    assert.equal(target.library.boards.get(b).workspace.activeId,second.id)
+  }
+  await check(app)
+  const next=await restart()
+  await check(next)
+  await manage(next,first.path,'open')
+  assert.equal(new URL((await session(next,first,a)).url).pathname,'/'+a)
+  assert.equal(next.current.doc.id,first.id)
+  assert.equal(next.fileSelection.threadId,a)
+  assert.equal(next.library.boards.get(b).workspace.activeId,second.id)
+})
+
+test('single-file workbenches sharing a record do not inherit one another’s files or an unselected sibling',async t=>{
+  const {app,root}=setup(t)
+  const [first,second,other]=['甲.md','乙.md','丙.md'].map(name=>{
+    const path=join(root,name)
+    writeFileSync(path,name)
+    return app.library.open({path})
+  })
+  const a=randomUUID(), b=randomUUID()
+  first.attach(a)
+  first.attach(b)
+  const select=doc=>app.library.select(app.library.editorOwner(first,a),{
+    folder:root,single:true,activeId:doc.id,members:[doc.id]
+  })
+  select(second)
+  assert.deepEqual((await session(app,first)).fileSessions.map(item=>item.id),[b])
+  assert.deepEqual((await session(app,second)).fileSessions.map(item=>item.id),[a])
+  assert.equal((await manage(app,other.path,'open')).hasFileSessions,false)
+  assert.deepEqual((await session(app,other)).fileSessions,[])
+  await manage(app,second.path,'open')
+  app.bridge.sessionLabels=async()=>{select(first);return []}
+  await assert.rejects(session(app,second,a),{status:409})
+  assert.equal(app.current,null)
 })
 
 test('Files rejects an old preview after switching to a different file',async t=>{
@@ -570,6 +643,132 @@ test('the catalog merges known files with unopened Markdown under default projec
   assert.deepEqual(events,[])
 })
 
+test('legacy folder and file grants migrate once without reviving hidden roots or expanding single files',async t=>{
+  const {root,app,restart}=setup(t)
+  const folders=['共享','已移除','仅单篇','已关闭'].map(name=>join(root,name))
+  const [shared,hidden,single,closed]=folders
+  for (const folder of folders) {
+    mkdirSync(folder)
+    writeFileSync(join(folder,'邻稿.md'),'邻稿')
+  }
+  const loose=join(single,'选择.md')
+  writeFileSync(loose,'单篇')
+  const row=(folder,extra)=>({id:randomUUID(),threadIds:[],workspace:{folder,activeId:null,members:[],...extra}})
+  const file=row(single,{single:true})
+  Object.assign(file,{path:loose,name:'选择.md'})
+  Object.assign(file.workspace,{activeId:file.id,members:[file.id]})
+  const legacy=[row(shared,{openOrder:2,taskRemovedAt:2}),row(shared,{openOrder:4}),
+    row(hidden,{openOrder:3,taskRemovedAt:3}),row(closed,{closed:true}),file]
+  writeFileSync(app.library.indexPath,JSON.stringify(legacy))
+  const next=await restart()
+  const catalog={folders:[{path:shared},{path:hidden,hidden:true}],documents:[file.id]}
+  assert.deepEqual(JSON.parse(readFileSync(next.library.indexPath,'utf8')).catalog,catalog)
+  const rows=await list(next)
+  assert.deepEqual(rows.map(row=>row.path),[shared,single])
+  assert.deepEqual(rows.find(row=>row.path===shared).documents,['邻稿.md'])
+  assert.deepEqual(rows.find(row=>row.path===single).documents,['选择.md'])
+  for (const folder of [single,closed,hidden]) await assert.rejects(manage(next,join(folder,'邻稿.md'),'open'))
+  await manage(next,shared,'remove',true)
+  const reopened=await restart()
+  assert.deepEqual((await list(reopened)).map(row=>row.path),[single])
+  const recent=taskFolders(reopened.library).find(row=>row.folder===shared)
+  assert.equal(recent.taskRemovedAt,recent.order)
+  assert.equal(reopened.library.index.length,legacy.length)
+  assert.equal(readFileSync(loose,'utf8'),'单篇')
+})
+
+test('the catalog preserves an empty folder after its last workbench leaves, including across a restart',async t=>{
+  const {root,app,restart}=setup(t)
+  const first=join(root,'甲'),second=join(root,'乙')
+  mkdirSync(first)
+  mkdirSync(second)
+  const path=join(second,'原稿.md')
+  writeFileSync(path,'正文')
+  const doc=app.library.open({path})
+  app.library.select(doc,{folder:first,activeId:null,members:[]})
+  app.library.select(doc,{folder:second,activeId:doc.id,members:[doc.id]})
+  t.mock.method(app.library,'folderOwners',()=>assert.fail('rendering the file tree consulted a workbench owner'))
+  const check=async target=>{
+    const rows=await list(target)
+    assert.deepEqual(rows.map(row=>row.path),[first,second])
+    assert.deepEqual(rows[0].documents,[])
+    assert(rows[0].manageable && rows[0].removable)
+    assert.deepEqual(rows[1].documents,['原稿.md'])
+  }
+  await check(app)
+  const next=await restart()
+  await check(next)
+  await manage(next,first,'rename',true,'丙')
+  const renamed=join(root,'丙')
+  mkdirSync(first)
+  assert.deepEqual(new Set((await list(next)).map(row=>row.path)),new Set([renamed,second]))
+  const read=fs.readdir
+  let removed=false
+  t.mock.method(fs,'readdir',async (...args)=>{
+    const entries=await read(...args)
+    if (args[0]===renamed && !removed) {
+      removed=true
+      await manage(next,renamed,'remove',true)
+    }
+    return entries
+  })
+  assert.deepEqual((await list(next)).map(row=>row.path),[second])
+  const reopened=await restart()
+  assert.deepEqual((await list(reopened)).map(row=>row.path),[second])
+  assert(existsSync(renamed))
+  assert.equal(reopened.library.index.find(item=>item.id===doc.id).workspace.folder,second)
+})
+
+test('empty directories follow authorized filesystem paths without granting access to siblings',async t=>{
+  const {root,app}=setup(t)
+  const project=join(root,'项目'),outside=join(root,'手册'),loose=join(root,'单篇')
+  for (const folder of [project,outside,loose]) {
+    mkdirSync(join(folder,'正文','留空'),{recursive:true})
+    writeFileSync(join(folder,'选择.md'),'正文')
+    writeFileSync(join(folder,'正文','邻稿.md'),'邻稿')
+    for (const name of ['node_modules','assets','.git']) mkdirSync(join(folder,name,'留空'),{recursive:true})
+    symlinkSync(root,join(folder,'链接'))
+  }
+  app.bridge.projects=async()=>[{path:project}]
+  const doc=app.library.open({path:join(outside,'选择.md')})
+  app.library.select(doc,{folder:outside,activeId:doc.id,members:[doc.id]})
+  app.library.open({path:join(loose,'选择.md')})
+  const rows=await list(app)
+  for (const folder of [project,outside]) {
+    const row=rows.find(item=>item.path===folder)
+    assert.deepEqual(row.directories.map(item=>item.name),['正文'])
+    const [body]=row.directories
+    assert.deepEqual(body.documents,folder===project ? ['邻稿.md'] : [])
+    assert.deepEqual(body.directories.map(item=>item.name),['留空'])
+    const [empty]=body.directories
+    assert(!empty.manageable && !empty.removable && !empty.bound)
+    await assert.rejects(manage(app,empty.path,'trash',true))
+  }
+  assert.deepEqual(rows.find(item=>item.path===loose).directories,[])
+  for (const folder of [loose,outside]) await assert.rejects(manage(app,join(folder,'正文','邻稿.md'),'open'))
+  await manage(app,join(outside,'正文'),'ignore',true)
+  assert.deepEqual((await list(app)).find(item=>item.path===outside).directories,[])
+})
+
+test('a removed nested empty folder does not reappear through its parent, but a project may still show it',async t=>{
+  const {root,app}=setup(t)
+  const folder=join(root,'手册'),child=join(folder,'留空')
+  mkdirSync(child,{recursive:true})
+  for (const dir of [folder,child]) {
+    const filename=join(folder,dir===folder ? '提纲.md' : '笔记.md')
+    writeFileSync(filename,'正文')
+    const doc=app.library.open({path:filename})
+    app.library.select(doc,{folder:dir,activeId:null,members:[]})
+  }
+  assert.equal((await list(app))[0].directories[0].path,child)
+  await manage(app,child,'remove',true)
+  assert.deepEqual((await list(app))[0].directories,[])
+  app.bridge.projects=async()=>[{path:folder}]
+  const [visible]=(await list(app))[0].directories
+  assert.equal(visible.path,child)
+  assert(!visible.bound && !visible.manageable && !visible.removable)
+})
+
 test('outside projects, known descendants follow the task path without granting access to neighbours',async t=>{
   const {root,app,calls,events}=setup(t)
   const task=join(root,'b244','手册'), project=join(root,'main','手册')
@@ -662,7 +861,7 @@ test('a task outside projects keeps nested tasks in place and ignores nested pro
   const visible=await list(app)
   assert.deepEqual(visible.map(row=>row.path),[manual])
   assert.deepEqual(visible[0].directories,[])
-  assert.equal(scan.mock.callCount(),0)
+  assert.deepEqual(scan.mock.calls.map(call=>call.arguments[0]),[manual])
   await assert.rejects(manage(app,fresh,'open'))
   await manage(app,'正文','restoreGlobal',true)
   assert.deepEqual(await list(app),rows)
@@ -1279,7 +1478,9 @@ test('selecting a sibling never looks up a different chat or rolls back a later 
   assert.equal(view.doc.name,'正文.md')
   assert.equal(task.data.current,current)
   assert.equal(app.state(local).text,'旧选择')
-  assert.match(readFileSync(join(task.cwd,'current.md'),'utf8'),/最后选择/)
+  assert.match(readFileSync(join(task.cwd,'current.md'),'utf8'),/scripts\/forma read/)
+  assert.equal(managedReferences(app.library.home,{action:'read',threadId:current}).text,'最后选择')
+  assert.equal(managedReferences(app.library.home,{action:'read',threadId:history}).text,'')
   assert.deepEqual(lookups,[])
   const next=await restart()
   const restored=await (await fetch(url+'state?visible=1')).json()

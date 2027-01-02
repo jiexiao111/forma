@@ -7,6 +7,7 @@ import {randomUUID} from 'node:crypto'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {Workbench} from '../service/workbench.mjs'
+import {browseFolder} from '../service/folder-browser.mjs'
 
 function setup(t) {
   const root=fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(),'forma-cleanup-')))
@@ -41,6 +42,42 @@ async function twice(app) {
   await app.sweepWorktrees()
 }
 
+test('an expired checkout cannot retire a workbench retaining another folder and its displayed document',async t=>{
+  const {app,tree,main,bind,remove,restart}=setup(t)
+  const owner=bind(main), thread=owner.data.current, view=app.view(owner)
+  const key=view.key, board=app.library.workbench(thread).id
+  owner.suggest(owner.synced,[{before:'one',after:'review'}],thread)
+  browseFolder(app,view,key,tree)
+  remove()
+  await twice(app)
+  const next=await restart()
+  const saved=next.library.workbench(thread)
+  assert.equal(saved.id,board)
+  assert.equal(saved.workspace.single,true)
+  assert.equal(saved.workspace.display.document,owner.id)
+  assert.deepEqual(saved.workspace.history.map(w=>w.folder),[main])
+  const page=next.resolveView(key)
+  assert.equal(page.doc.id,owner.id)
+  assert.equal(page.doc.data.pending.length,1)
+  assert.equal(fs.readFileSync(owner.path,'utf8'),'one')
+})
+
+test('a background page in another folder prevents retirement of shared legacy credentials',async t=>{
+  const {app,tree,main,bind,remove,restart}=setup(t)
+  const owner=bind(tree), ordinary=owner.data.current, managed=randomUUID()
+  owner.attach(managed)
+  const view=app.view(owner), key=view.keyFor(ordinary)
+  browseFolder(app,view.forThread(ordinary),key,main)
+  const before=app.library.workbench(ordinary)
+  remove()
+  await twice(app)
+  const next=await restart()
+  assert.equal(next.library.workbench(ordinary).id,before.id)
+  assert.equal(next.library.workbench(ordinary).workspace.folder,main)
+  assert.equal(next.library.managedBinding(managed),owner.id)
+  assert.equal(next.addresses.threads.get(key),ordinary)
+})
+
 test('a shared folder loses stale members but keeps its owner, remaining selection and session',async t=>{
   const {app,tree,main,bind,remove,restart}=setup(t)
   const owner=bind(main), thread=owner.data.current, view=app.view(owner)
@@ -73,7 +110,7 @@ test('two task owners sharing a folder and an unproven folder survive loss of th
   owner.suggest(owner.synced,[{before:'one',after:'review'}],first)
   remove()
   // An old library never recorded proof for this particular folder.
-  const snapshot=JSON.parse(fs.readFileSync(app.library.indexPath))
+  const snapshot=structuredClone(app.library.index)
   delete snapshot.find(item=>item.id===unknown.id).workspace.worktree
   fs.writeFileSync(app.library.indexPath,JSON.stringify(snapshot))
   const next=await restart()
@@ -197,7 +234,7 @@ test('legacy live documents learn their tree, previously missing and non-Git fil
   const {app,tree,main,bind,remove,restart}=setup(t)
   const doc=bind(tree), primary=bind(main)
   const lost=app.library.open({path:join(tree,'two.md')})
-  const snapshot=JSON.parse(fs.readFileSync(app.library.indexPath))
+  const snapshot=structuredClone(app.library.index)
   for (const item of snapshot) {
     delete item.worktree
     if (item.workspace) delete item.workspace.worktree

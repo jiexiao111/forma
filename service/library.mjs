@@ -9,6 +9,7 @@ import { containsDirectory } from './task-directories.mjs'
 import { identifyWorktree, observedTree } from './worktree-identity.mjs'
 import {rememberOrigins,indexProgress} from './spec.mjs'
 import {AcceptanceInterrupted,Failure} from './failure.mjs'
+import {loadStore,planStore,snapshotStore} from './workbench-store.mjs'
 export {Failure}
 
 export const MAX_BYTES = 8 * 1024 * 1024
@@ -153,7 +154,25 @@ export class Library {
     }
     this.fileOperationPath = path.join(this.home,'pending-file-operation.json')
     if (initialize) this.#recoverFileOperation()
-    this.index = readJson(this.indexPath,[])
+    const raw=readJson(this.indexPath,[])
+    Object.assign(this,loadStore(raw,this.home))
+    if (initialize && Array.isArray(raw) && raw.length) {
+      // Credentials, originals and revision records are immutable inputs to
+      // migration. Keep the exact old index before replacing it atomically.
+      const backup=path.join(this.home,'Backups')
+      fs.mkdirSync(backup,{recursive:true,mode:0o700})
+      for (const name of ['library','workbench']) {
+        const file=path.join(this.home,name+'.json')
+        if (name==='workbench' && !fs.existsSync(file)) continue
+        const original=fs.readFileSync(file)
+        const target=path.join(backup,name+'-v1-'+diskVersion(original)+'.json')
+        if (!fs.existsSync(target)) atomicWrite(target,original)
+        if (!fs.readFileSync(target).equals(original)) throw new Failure('无法确认旧索引或地址备份。')
+      }
+      const snapshot=snapshotStore(this.index,this.boards,this.catalog)
+      loadStore(structuredClone(snapshot),this.home)
+      atomicWrite(this.indexPath,JSON.stringify(snapshot))
+    }
     // An existing draft stays a draft when a different project is selected.
     // Only remember roots where a document was actually opened.
     this.draftRoots = new Set([this.localDraftsPath,...this.index.map(d=>d.draftRoot).filter(Boolean)])
@@ -226,13 +245,22 @@ export class Library {
       if (create) throw new Failure('无法打开草稿箱，请检查工程目录和「草稿箱」文件夹，或重新选择默认会话工程。')
     }
   }
-  #writeIndex(index) {
+  #commitStore({boards,catalog,raw}) {
+    atomicWrite(this.indexPath,JSON.stringify(raw))
+    this.boards=boards
+    this.catalog=catalog
+  }
+  #writeIndex(index,options) {
     this.requireCurrentIndex()
-    atomicWrite(this.indexPath,JSON.stringify(index))
+    this.#commitStore(planStore(this,index,options))
+  }
+  hideCatalogFolder(folder) {
+    this.#writeIndex(this.index,{catalog:{...this.catalog,folders:this.catalog.folders.map(row=>
+      row.path===folder ? {...row,hidden:true} : row)}})
   }
   updateWorktreeRecords(patches,removed=new Set()) {
     const kept=this.index.filter(item=>!removed.has(item.id))
-    this.#writeIndex(kept.map(item=>patches.has(item) ? {...item,...patches.get(item)} : item))
+    this.#writeIndex(kept.map(item=>patches.has(item) ? {...item,...patches.get(item)} : item),{source:{cleanup:true},patches})
     this.index=kept
     for (const [item,patch] of patches) {
       Object.assign(item,patch)
@@ -250,7 +278,7 @@ export class Library {
     let journal, interrupted=false
     try {
       this.requireCurrentIndex()
-      if (undo && !patches.size) {
+      if (undo && !patches.size && !this.catalog.folders.some(row=>row.path===source.file || row.path.startsWith(source.file+path.sep))) {
         apply()
         this.onFilesChanged?.({paths:[source.file,source.target]})
         return
@@ -264,15 +292,16 @@ export class Library {
         }
       }
       const next=()=>this.index.map(r=>patches.has(r) ? {...r,...patches.get(r)} : r).concat(staged)
+      const snapshot=()=>planStore(this,next(),{source,patches})
       if (undo) {
-        journal=this.#stageFileOperation(source,fs.readFileSync(this.indexPath),next())
+        journal=this.#stageFileOperation(source,fs.readFileSync(this.indexPath),snapshot().raw)
         apply()
         try {
           for (const [item,patch] of patches) {
             if (patch.path) patch.worktree=identifyWorktree(path.dirname(patch.path))
             if (patch.workspace) patch.workspace=trackFolder(patch.workspace,item.workspace)
           }
-          atomicWrite(this.indexPath,JSON.stringify(next()))
+          this.#commitStore(snapshot())
         }
         catch (error) {
           try {
@@ -286,15 +315,16 @@ export class Library {
           throw error
         }
       } else {
-        const body=JSON.stringify(next())
-        journal=this.#stageFileOperation(source,body,this.index)
-        atomicWrite(this.indexPath,body)
+        const change=snapshot()
+        const rollback={boards:this.boards,catalog:this.catalog,raw:snapshotStore(this.index,this.boards,this.catalog)}
+        journal=this.#stageFileOperation(source,JSON.stringify(change.raw),rollback.raw)
+        this.#commitStore(change)
         try { apply() }
         catch (error) {
           interrupted=true
           try {
             if (!matchesOperation(journal)) throw error
-            atomicWrite(this.indexPath,JSON.stringify(this.index))
+            this.#commitStore(rollback)
           } catch {
             throw new Failure('无法确认是否已移到废纸篓。请重启 Forma 并在访达中确认文件位置。',500)
           }
@@ -352,7 +382,7 @@ export class Library {
     const pending=readJson(this.fileOperationPath,null)
     if (!pending) return
     const {expected,recovery}=pending
-    if (diskVersion(fs.readFileSync(this.indexPath))===expected && matchesOperation(pending) && Array.isArray(recovery)) {
+    if (diskVersion(fs.readFileSync(this.indexPath))===expected && matchesOperation(pending) && (Array.isArray(recovery) || recovery?.version===2)) {
       atomicWrite(this.indexPath,JSON.stringify(recovery))
     }
     this.#finishFileOperation()
@@ -430,25 +460,45 @@ export class Library {
     if (!data?.current) return []
     return [data.current,...data.sessions.map(s=>s.id).filter(id=>id!==data.current)]
   }
-  ordinaryOwner(threadId) {
-    const matches=this.index.filter(item=>isOrdinary(item,threadId))
-    if (matches.length>1) throw new Failure('此会话关联了多个任务，请从 Forma 菜单选择原文档。',409)
-    return matches[0]
+  // File operations need every selection, including inactive sidebars.
+  // The foreground one already appears in the native menu projection.
+  get fileIndex() {
+    const primary=new Set(this.index.map(row=>row.threadIds?.[0]))
+    return this.index.concat([...this.boards.values()].filter(board=>!primary.has(board.threadId)))
   }
-  // Never infer the document from the frontmost tab or cwd.
+  workbench(threadId) {
+    const board=this.boards.get(threadId)
+    if (!board) return
+    const record=this.index.find(item=>item.id===board.recordId)
+    if (!record || this.cleanupBlocked.has(record.id) || !record.threadIds?.includes(threadId)) {
+      throw new Failure('工作台关联已变化，请重新确认。',409)
+    }
+    return board
+  }
+  // The content record can still hold historical Codex credentials. Never
+  // use its menu selection for a request targeting a particular thread.
+  editorOwner(record,threadId) {
+    const library=this
+    return {
+      id:record.id,boardThread:threadId,original:record,
+      get workspace() {
+        const board=library.workbench(threadId)
+        if (board?.recordId!==record.id) throw new Failure('工作台已解绑。',410)
+        return board.workspace
+      },
+      get path(){return record.path},
+      get data(){return record.data},
+      publish(doc){record.publish(doc,threadId)},
+      persist(){record.persist()}
+    }
+  }
+  ordinaryOwner(threadId) {
+    const board=this.workbench(threadId)
+    if (board?.kind==='ordinary') return this.index.find(item=>item.id===board.recordId)
+  }
   managedBinding(threadId) {
-    if (this.ordinaryOwner(threadId)) return
-    const matches=this.index.filter(info=>{
-      if (!info.threadIds) {
-        // Older libraries only recorded managed chat IDs in the document
-        // record. Cache just the IDs, never the text or pending proposals.
-        const data=readJson(path.join(this.home,'Records',info.id+'.json'),null)
-        info.threadIds=data?.sessions.map(s=>s.id) ?? []
-      }
-      return info.threadIds.includes(threadId)
-    })
-    if (matches.length>1) throw new Failure('此会话关联了多份文档，请从 Forma 菜单选择原文档。',409)
-    return matches[0]?.id
+    const board=this.workbench(threadId)
+    if (board?.kind==='readonly') return board.recordId
   }
   // Resolve a previously saved binding without opening the document, updating
   // its recent order, publishing a working copy or acquiring a Codex writer.
@@ -462,15 +512,16 @@ export class Library {
       throw new Failure('会话关联已变化，无法读取任务文件。',409)
     }
     if (binding.archived) throw new Failure('会话已归档，请先取消归档。',409)
-    return task
+    return {...task,workspace:this.workbench(threadId).workspace,copyId:binding.copyId}
   }
   managedPending(threadId,version) {
     const owner=this.managedTask(threadId)
     const w=owner?.workspace
     const id=w ? w.activeId : owner?.id
     if (!id || w?.closed || (w && !w.members.includes(id))) conflict()
-    const copy=fs.readFileSync(path.join(this.home,'Sessions',owner.id,'current.md'),'utf8')
-    if (!copy.startsWith('VERSION '+version+'\n')) conflict()
+    const copy=fs.readFileSync(path.join(this.home,'Sessions',copyKey(owner.copyId,owner.id),'current.md'),'utf8')
+    if (!copy.startsWith('VERSION '+version+'\n') &&
+        !(copy===sharedCopyNotice && this.index.some(d=>d.id===id && d.path && revision(id,readFile(d.path,{rejectLinks:true}).text)===version))) conflict()
     const record=readJson(path.join(this.home,'Records',id+'.json'),null)
     const sources=new Map(record?.sources)
     const text=sources.get(version)
@@ -497,7 +548,7 @@ export class Library {
     const known=this.ordinaryOwner(threadId)
     if (!known) throw new Failure('请先在当前会话中打开 Forma 工作台。',404)
     // Missing drafts must not be silently replaced with a new blank document.
-    const doc=opening ? this.sessionOwner(known.id,named) : this.opened.get(known.id) ?? this.sessionOwner(known.id)
+    const doc=opening ? this.sessionOwner(known.id,named,threadId) : this.opened.get(known.id) ?? this.sessionOwner(known.id,false,threadId)
     if (!doc.data.sessions.some(s=>s.id===threadId && s.kind==='ordinary')) {
       throw new Failure('无法核对当前任务的会话关联。')
     }
@@ -609,12 +660,13 @@ export class Library {
   }
   // Retain the original session directory and identity even if the first
   // document was removed after the user switched to another file.
-  sessionOwner(id,named=false) {
+  sessionOwner(id,named=false,threadId) {
     const info=this.index.find(item=>item.id===id)
     // The caller may be replacing a missing selection. Resolve the task
     // independently and check the requested file instead of reopening it.
     if (named && info) return this.record(info)
-    if (!info?.workspace || info.workspace.activeId===id) return this.open({docId:id,background:true})
+    const binding=threadId ? this.workbench(threadId)?.workspace : info?.workspace
+    if (!binding || binding.activeId===id) return this.open({docId:id,background:true})
     return this.record(info)
   }
   record(doc) {
@@ -650,7 +702,10 @@ export class Library {
       }
       const ids=data.sessions.filter(s=>s.kind==='ordinary').map(s=>s.id)
       const bindings={threadIds:data.sessions.map(s=>s.id)}
-      if (workspace) bindings.workspace=trackFolder(workspace,info.workspace)
+      const selected=this.boards.get(bindings.threadIds[0])
+      if (selected?.recordId===task.id) bindings.workspace=selected.workspace
+      if (workspace) bindings.workspace=trackFolder(selected?.recordId===task.id && selected.workspace!==info.workspace
+        ? {...selected.workspace,openOrder:workspace.openOrder} : workspace,info.workspace)
       if (ids.length) {
         bindings.ordinaryThreadId=ids[0]
         // Switching to a managed chat must not add a second routing
@@ -696,33 +751,6 @@ export class Library {
   activateSession(task,verified,workspace) {
     this.#saveBindings([{task,data:withVerifiedCurrent(task.data,verified),workspace}])
   }
-  // Keep each folder's membership, pending reviews and other sessions in
-  // place. Only the ordinary conversation that chose the folder moves.
-  switchOrdinaryFolder(previous,threadId,workspace,movePage,staged=[]) {
-    const session=previous.data.sessions.find(s=>s.id===threadId && s.kind==='ordinary')
-    if (!session || this.ordinaryOwner(threadId)?.id!==previous.id) throw new Failure('请核对原会话。',409)
-    const remaining=this.#withoutSession(previous,threadId)
-    if (!remaining.sessions.length) remaining.lastOrdinary=threadId
-    // Reuse only our own detached record, never another task's active file.
-    const parked=this.index.find(item=>item.threadIds?.length===0 && !item.workspace?.single &&
-      !item.workspace?.closed && item.workspace?.folder===workspace.folder &&
-      (this.opened.get(item.id)?.data ?? this.#unopened(item))?.lastOrdinary===threadId)
-    const entry=parked ?? {id:randomUUID(),workspace}
-    try {
-      const target=this.record(entry)
-      if (target.data.sessions.length || parked && target.data.lastOrdinary!==threadId) throw new Failure('任务已变化。',409)
-      const data=withCurrent(target.data,session)
-      if (parked) {
-        workspace.members=[...new Set([...parked.workspace.members,...workspace.members])]
-        if (parked.workspace.scopeOwner) workspace.scopeOwner ??= parked.workspace.scopeOwner
-      }
-      movePage(target,()=>this.#saveBindings([{task:previous,data:remaining},
-        {task:target,data,workspace}],parked ? staged : [entry,...staged]))
-    } catch (error) {
-      if (!parked) this.discardStaged([entry])
-      throw error
-    }
-  }
   bindSession(task,session,{previousTask,workspace,replacement}={}) {
     const id=session?.id
     if (typeof id!=='string' || !id) throw new Failure('会话编号无效。')
@@ -757,8 +785,8 @@ export class Library {
     if (session.kind!=='ordinary') {
       // This identity can be checked again only for this task. Keep turn
       // IDs for deduplication, never the conversation or a routing entry.
-      const {id,createdAt,project,projectTag,desktop,seen}=session
-      data.unlinkedReadonly=[{id,createdAt,project,projectTag,desktop,seen},...(data.unlinkedReadonly ?? [])]
+      const {id,createdAt,project,projectTag,desktop,seen,copyId}=session
+      data.unlinkedReadonly=[{id,createdAt,project,projectTag,desktop,seen,copyId},...(data.unlinkedReadonly ?? [])]
     }
     if (!replacement) return data
     if (task.data.current!==threadId) throw new Failure('会话已变化，请重新选择。',409)
@@ -771,16 +799,23 @@ export class Library {
     this.requireCurrentIndex()
     // Publish the selected record, its recency and task membership together.
     const next=this.index.concat(additions)
-    const info=next.find(d=>d.id===owner.id)
+    const info=next.find(d=>d.id===(owner.recordId ?? owner.id))
     if (!info) throw new Failure('任务已变化，请重新选择。',409)
-    workspace=trackFolder(workspace,info.workspace)
+    const threadId=owner.boardThread ?? owner.threadId
+    if (threadId && this.workbench(threadId)?.recordId!==info.id) throw new Failure('工作台关联已变化。',409)
+    const primary=!threadId || threadId===info.threadIds[0]
+    workspace=trackFolder(workspace,owner.workspace)
     if (foregroundId) {
       const index=next.findIndex(d=>d.id===foregroundId)
       if (index>0) next.unshift(...next.splice(index,1))
     }
-    const roots=changedMemberRoots(info.workspace,workspace)
-    this.#writeIndex(next.map(d=>d===info ? {...d,workspace} : d))
-    info.workspace=owner.workspace=workspace
+    const roots=changedMemberRoots(owner.workspace,workspace)
+    this.#writeIndex(next.map(d=>primary && d===info ? {...d,workspace} : d),{threadId:threadId ?? info.threadIds?.[0],workspace})
+    const focused=this.boards.get(info.threadIds?.[0])?.workspace ?? workspace
+    info.workspace=focused
+    const opened=this.opened.get(info.id)
+    if (opened) opened.workspace=focused
+    if (!threadId) owner.workspace=focused
     this.index=next
     if (roots.length || additions.created) this.onFilesChanged?.({roots,paths:additions.created && [additions.created.file]})
   }
@@ -847,6 +882,14 @@ export class Library {
   }
 }
 
+const sharedCopyNotice='此旧版工作副本关联多条会话，当前文档不同。请用 Forma 技能的 scripts/forma read 读取本会话的正文和版本。\n'
+
+function copyKey(id,fallback) {
+  if (!id) return fallback
+  if (!/^[a-f0-9-]{36}$/.test(id)) throw new Failure('无法核对工作副本目录。',409)
+  return id
+}
+
 class Document {
   #library
   #lastIdentity
@@ -878,11 +921,44 @@ class Document {
       if (++count>48 || budget<0) this.sources.delete(key)
     }
   }
-  publish(doc) {
-    if (this.published===doc.synced) return
-    atomicWrite(path.join(this.cwd,'current.md'),snapshot(doc.id,doc.sources.get(doc.synced)))
-    this.published=doc.synced
+  directoryFor(session) {
+    return path.join(this.#library.home,'Sessions',copyKey(session?.copyId,this.id))
   }
+  prepareReader(doc) {
+    // A second reader must never be told to read another editor's copy.
+    const readers=[...this.data.sessions,...this.data.unlinkedReadonly ?? []]
+    const copyId=readers.some(s=>s.kind!=='ordinary' && !s.copyId) ? randomUUID() : undefined
+    const cwd=this.directoryFor({copyId})
+    if (copyId) {
+      fs.mkdirSync(cwd,{mode:0o700})
+      atomicWrite(path.join(cwd,'AGENTS.md'),instructions+'\n')
+      atomicWrite(path.join(cwd,'current.md'),snapshot(doc.id,doc.sources.get(doc.synced)))
+    } else this.publish(doc)
+    return {cwd,copyId}
+  }
+  publish(doc,threadId) {
+    const target=threadId && this.data.sessions.find(s=>s.id===threadId)
+    const readers=this.data.sessions.filter(s=>s.kind!=='ordinary' && !s.copyId)
+    if (target?.kind==='ordinary' && readers.length) return
+    if (!target && readers.length && !readers.some(s=>s.id===this.data.current)) return
+    // Old readers can have an immutable, shared Codex cwd. Never expose
+    // one reader's selection as another's. Both can still read via Skill.
+    if (readers.length>1 && !target?.copyId) {
+      const same=readers.every(s=>s.id===threadId || this.#library.workbench(s.id)?.workspace.activeId===doc.id)
+      if (!same) {
+        if (this.published!=='shared') atomicWrite(path.join(this.cwd,'current.md'),sharedCopyNotice)
+        this.published='shared'
+        return
+      }
+    }
+    const cwd=this.directoryFor(target)
+    if (cwd===this.cwd && this.published===doc.synced) return
+    if (target?.copyId && this.#copies.get(cwd)===doc.synced) return
+    atomicWrite(path.join(cwd,'current.md'),snapshot(doc.id,doc.sources.get(doc.synced)))
+    if (cwd===this.cwd) this.published=doc.synced
+    else this.#copies.set(cwd,doc.synced)
+  }
+  #copies=new Map()
   sync(source) {
     this.#library.requireCurrentIndex(this.path)
     source ??= readFile(this.path)
@@ -917,7 +993,7 @@ class Document {
         throw error
       }
     }
-    if (!this.workspace || this.workspace.activeId===this.id) this.publish(this)
+    if (!this.data.sessions.length && (!this.workspace || this.workspace.activeId===this.id)) this.publish(this)
     return source
   }
   state(source) {

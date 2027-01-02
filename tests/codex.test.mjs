@@ -658,6 +658,39 @@ function desktopHistory(t) {
   return {config,client,calls,dir,thread,options,meta,record,moved,sql}
 }
 
+test('explicit archive of an unlisted first-message reader requires active ownership, an idle state and the original copy',
+  {skip:!existsSync('/usr/bin/sqlite3')},async t=>{
+  const {config,client,calls,dir,thread,moved,sql}=desktopHistory(t)
+  mkdirSync(moved.path)
+  const owner={sessionId:'current',isActive:true,userId:'user',selectedWorkspaceAccountId:'account'}
+  const accounts={activeSessionId:owner.sessionId,sessions:[owner]}
+  const data={thread:{...thread,status:{type:'notLoaded'}},accounts}
+  config(data)
+  sql(`ALTER TABLE threads ADD COLUMN archived DEFAULT 0;
+    ALTER TABLE threads ADD COLUMN archived_at;
+    ALTER TABLE threads ADD COLUMN has_user_event DEFAULT 0;
+    ALTER TABLE threads ADD COLUMN first_user_message DEFAULT '';
+    ALTER TABLE threads ADD COLUMN attached_thread_parent_id;
+    ALTER TABLE threads ADD COLUMN creator_user_id DEFAULT 'user';
+    ALTER TABLE threads ADD COLUMN creator_account_id DEFAULT 'account';`)
+  await assert.rejects(client.setArchived(id,true),{status:409})
+  await client.create({cwd:dir,title:'测试',instructions:'只读',project:moved})
+  await assert.rejects(client.setArchived(id,false),{status:409})
+  for (const override of [{accounts:{...accounts,activeSessionId:'other'}},
+    {thread:{...data.thread,threadSource:'forma-doc:other'}},{thread:{...thread,status:{type:'active'}}},
+    {thread},{turns:[turn(1,'inProgress')]}]) {
+    config({...data,...override})
+    await assert.rejects(client.setArchived(id,true),{status:409})
+  }
+  config(data)
+  sql('UPDATE threads SET has_user_event=1')
+  await assert.rejects(client.setArchived(id,true),{status:409})
+  sql('UPDATE threads SET has_user_event=0')
+  assert(!calls().some(r=>r.method==='thread/archive'))
+  await client.setArchived(id,true)
+  assert.deepEqual(calls().filter(r=>r.method==='thread/archive').map(r=>r.p),[{threadId:id}])
+})
+
 for (const withProject of [false,true]) {
   test('an unlisted first comment requires the same verified, unarchived read-only chat '+(withProject?'in a project':'without a project'),
     {skip:!existsSync('/usr/bin/sqlite3')},async t=>{

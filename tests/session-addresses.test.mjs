@@ -5,19 +5,22 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { WorkbenchAddresses, codexLink, existingAddress } from '../service/addresses.mjs'
+import { planStore } from '../service/workbench-store.mjs'
 
 function fixture(t) {
   const home=mkdtempSync(join(tmpdir(),'forma-session-urls-'))
   t.after(()=>rmSync(home,{recursive:true,force:true}))
   const id=randomUUID(), chats=[randomUUID(),randomUUID(),randomUUID()]
   const owner={id,threadIds:[...chats]}, other={id:randomUUID(),threadIds:[]}
-  const library={home,index:[owner,other]}
+  const library={home,index:[owner,other],boards:new Map(),workbench(id){return this.boards.get(id)}}
+  const sync=()=>{library.boards=planStore(library,library.index).boards}
+  sync()
   const file=join(home,'workbench.json')
-  return {id,owner,other,chats,file,library,load:()=>new WorkbenchAddresses(library)}
+  return {id,owner,other,chats,file,library,sync,load:()=>new WorkbenchAddresses(library)}
 }
 
 test('update checks the issuing chat’s own address and never allocates one for a legacy task',t=>{
-  const {id,owner,other,chats:[first,second,legacy],library,file,load}=fixture(t)
+  const {id,owner,other,chats:[first,second,legacy],library,file,load,sync}=fixture(t)
   const book=load()
   book.pin(34567)
   const shared=book.keyFor(id)
@@ -33,6 +36,7 @@ test('update checks the issuing chat’s own address and never allocates one for
   owner.threadIds.shift()
   owner.ordinaryThreadIds.pop()
   other.threadIds.push(first)
+  sync()
   const moved=book.keyFor(other.id,first)
   assert.equal(existingAddress(library,first).key,moved)
 })
@@ -82,13 +86,14 @@ test('three chats have separate stable URLs alongside pre-upgrade and file-windo
 })
 
 test('revocation is scoped to one binding and a new binding cannot reuse its URL',t=>{
-  const {id,owner,other,chats:[first,second],file,load}=fixture(t)
+  const {id,owner,other,chats:[first,second],file,load,sync}=fixture(t)
   const book=load()
   const old=book.keyFor(id,first), sibling=book.keyFor(id,second), task=book.keyFor(id)
   book.pin(43821)
   assert.equal(load().keyFor(id,first),old)
   owner.threadIds.shift()
   other.threadIds.push(first)
+  sync()
   const moved=book.keyFor(other.id,first)
   book.revoke(id,first)
   book.revoke(id,first)
@@ -103,6 +108,7 @@ test('revocation is scoped to one binding and a new binding cannot reuse its URL
   again.revoke(other.id,first)
   other.threadIds=[]
   owner.threadIds.push(first)
+  sync()
   const rebound=again.keyFor(id,first)
   assert.notEqual(rebound,old)
   assert.notEqual(rebound,moved)
@@ -110,11 +116,12 @@ test('revocation is scoped to one binding and a new binding cannot reuse its URL
 })
 
 test('restart rejects stale bindings and duplicate addresses cannot alias another chat',t=>{
-  const {id,owner,chats:[first,second],file,load}=fixture(t)
+  const {id,owner,chats:[first,second],file,load,sync}=fixture(t)
   const book=load()
   book.pin(43821)
   const old=book.keyFor(id,first), sibling=book.keyFor(id,second)
   owner.threadIds.shift() // The process exited after committing the unbind.
+  sync()
   const again=load()
   assert(!again.owners.has(old) && !again.threads.has(old))
   assert.equal(again.keyFor(id,second),sibling)

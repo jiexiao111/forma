@@ -49,7 +49,7 @@ export function checkDirectory(app,view,session,now) {
     warning:previous?.pending===pending ? previous.warning : undefined}
   const current=()=>session.desktop?.pending===pending && view.directoryCheck===check &&
     view.task.data.current===session.id && !view.connecting
-  app.bridge.directoryStatus(session,view.task.cwd).then(status=>{
+  app.bridge.directoryStatus(session,view.task.directoryFor(session)).then(status=>{
     if (!current()) return
     if (status==='verified') {
       delete session.desktop.pending

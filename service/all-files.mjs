@@ -5,9 +5,10 @@ import { randomUUID } from 'node:crypto'
 import { codexLink } from './addresses.mjs'
 import { currentFileSession } from './sidebar-session.mjs'
 import { Failure, sessionKind } from './library.mjs'
-import { FileArea } from './workspace.mjs'
+import { FileArea, validName } from './workspace.mjs'
 import { reviewContext } from './task-review.mjs'
-import { containsDirectory } from './task-directories.mjs'
+import { containsDirectory, documentFolderName } from './task-directories.mjs'
+import { catalogRoots } from './file-catalog.mjs'
 import { changeVisibility, fileVisibility } from './file-visibility.mjs'
 import { folderParent, hideFolder, taskFolders } from './recent-folders.mjs'
 import { canRenameFolder } from './rename.mjs'
@@ -24,61 +25,54 @@ function regular(file) {
   } catch { return false }
 }
 
-// Only the native menu receives these paths. A single-file open grants
-// access to that file alone, even when other Markdown files are nearby.
-function groups(library) {
-  const result=new Map(), known=new Set()
-  for (const task of taskFolders(library)) {
-    known.add(task.folder)
-    if (task.taskRemovedAt<task.order) result.set(task.folder,{task,bound:true})
+// A credential record may host several independent editors. Match the
+// document against each editor's own directory and membership, even when
+// another editor on that record was the last one brought to the front.
+export function fileBindings(library,doc,{picked=false}={}) {
+  const matches=[],fallback=[]
+  if (!doc.path) return new Map()
+  const folder=path.dirname(doc.path), drafts=library.isDraftRoot(folder)
+  for (const owner of library.index) {
+    if (!owner.threadIds?.length || library.cleanupBlocked.has(owner.id)) continue
+    for (const id of owner.threadIds) {
+      const board=library.boards.get(id)
+      if (board?.recordId!==owner.id) continue
+      const w=board.workspace
+      if (w.closed || !w.folder) continue
+      const direct=w.folder===folder, member=w.members.includes(doc.id)
+      const entry={id,owner,primary:id===owner.threadIds[0],order:w.openOrder ?? 0}
+      if (w.single || drafts || library.isDraftRoot(w.folder)) {
+        if (direct && member) matches.push(entry)
+        // An explicit native menu pick can reuse a loose-file chat. A
+        // passive title, preview or catalog click cannot grant this access.
+        else if (picked && direct && !drafts && w.single && w.activeId) fallback.push(entry)
+      } else if (direct || member && containsDirectory(w.folder,folder)) {
+        matches.push(entry)
+      }
+    }
   }
-  // Include drafts placed in the current inbox from Finder, without
-  // registering them, or bringing a hidden task back into the list.
-  const files=library.index.filter(item=>item.path)
-  for (const draft of library.draftList(files)) {
-    const folder=draft.folder ? path.join(library.draftsPath,draft.folder) : path.dirname(draft.path)
-    if (known.has(folder)) continue
-    if (draft.folder) result.set(folder,{bound:true})
-    else files.push(draft)
-  }
-  for (const {path:file} of files) {
-    const folder=path.dirname(file)
-    if (known.has(folder) || result.get(folder)?.bound) continue
-    if (!result.has(folder)) result.set(folder,{bound:false,names:new Set()})
-    result.get(folder).names.add(path.basename(file))
-  }
-  return result
-}
-
-// Match the menu's task scope, including older folders with more than one
-// session owner. Never query Codex just to paint the title bar.
-function bindings(app,doc) {
-  const owners=new Map(), history=[]
-  for (const owner of app.taskOwners(doc)) {
-    const [first,...rest]=app.library.sessionOrder(owner)
-    if (first) owners.set(first,owner)
-    for (const id of rest) history.push([id,owner])
-  }
-  for (const [id,owner] of history) if (!owners.has(id)) owners.set(id,owner)
-  return owners
+  const candidates=matches.length ? matches : fallback
+  candidates.sort((a,b)=>Number(b.primary)-Number(a.primary) || b.order-a.order)
+  return new Map(candidates.map(({id,owner})=>[id,owner]))
 }
 
 // The file URL is independent of the conversation. Only a live, current
 // task can follow a selection to a sibling. Its history is for launch only.
 export function restoreFileTask(app,doc,reload=false) {
-  const owners=bindings(app,doc)
-  const primary=owners.values().next().value
+  const owners=fileBindings(app.library,doc)
+  const primary=owners.keys().next().value
   // A stale window after a restart cannot take over another document.
-  if (reload && (primary?.workspace?.activeId ?? primary?.id)!==doc.id) return
+  if (reload && app.library.boards.get(primary)?.workspace.activeId!==doc.id) return
   const view=app.current, id=view?.task.data.current
-  const owner=owners.get(id) ?? primary
-  app.fileSelection={doc,owner:owner?.id}
+  const threadId=owners.has(id) ? id : primary
+  const owner=owners.get(threadId) ?? app.offlineOwner(doc)
+  app.fileSelection={doc,owner:owner?.id,threadId}
   if (!reload) {
     // Supersede any older launch still waiting for Codex.
     const order=++app.openOrder
     if (id && owners.get(id)?.id===view.task.id && !view.connecting &&
         view.session.status==='connected' && !view.task.data.detached) {
-      app.selectDocument(doc,view.task)
+      app.selectDocument(doc,view.task,id)
       view.workspace.recordOpen(order)
     }
   }
@@ -87,7 +81,7 @@ export function restoreFileTask(app,doc,reload=false) {
 
 export function fileConnection(app,doc) {
   const selection=app.fileSelection
-  const owners=bindings(app,doc)
+  const owners=fileBindings(app.library,doc)
   const bound=owners.size>0
   const state={bound,status:bound ? 'idle' : 'offline',busy:false,history:[]}
   const view=app.current, id=view?.task.data.current
@@ -97,7 +91,7 @@ export function fileConnection(app,doc) {
   const binding=view.task.data.sessions.find(s=>s.id===id)
   // The title bar can suggest another chat. Comments always follow the
   // selected file's actual binding, without exposing its URL or thread ID.
-  if (selection?.owner===view.task.id && selection.doc===doc && view.doc===doc && !view.connecting &&
+  if (selection?.owner===view.task.id && selection.threadId===id && selection.doc===doc && view.doc===doc && !view.connecting &&
       status==='connected' && binding) {
     if (selection.comment?.binding!==binding || selection.comment.path!==doc.path) {
       selection.comment={binding,path:doc.path,token:randomUUID(),sides:new Map()}
@@ -123,7 +117,7 @@ async function fileSession(app,{operation,docId,choice,hasFileSessions=false},ta
   const {library}=app, doc=library.opened.get(docId)
   const file=target()
   if (!doc || doc.path!==file) throw stale()
-  const owners=bindings(app,doc)
+  const owners=fileBindings(library,doc)
   const preview=operation==='preview'
   const lookup=operation==='sessions' || preview
   const automatic=preview || (operation==='launch' && choice==='recent')
@@ -151,7 +145,7 @@ async function fileSession(app,{operation,docId,choice,hasFileSessions=false},ta
   const closed=labels.get(sessions[0]?.id)?.archived ?? sessions[0]?.archived
   const preferred=automatic && !closed ? await currentFileSession(app,sessions,labels) : undefined
   if (doc.path!==target() || (operation!=='sessions' && (order!==app.openOrder || selection!==app.fileSelection))) throw stale()
-  const latest=[...bindings(app,doc)]
+  const latest=[...fileBindings(library,doc)]
   if (latest.length!==owners.size || latest.some(([id,owner],i)=>
     id!==sessions[i].id || owners.get(id).id!==owner.id || sessions[i].archived!==previous[i])) throw stale()
   const choices=sessions.map(s=>{
@@ -175,18 +169,20 @@ async function fileSession(app,{operation,docId,choice,hasFileSessions=false},ta
     return {docId,url:codexLink(selected.id,url)}
   }
   const current=library.open({docId})
-  const task=selected ? library.record(owners.get(selected.id)) : app.taskFor(current).task
+  const {task,threadId:source}=selected
+    ? {task:library.record(owners.get(selected.id)),threadId:selected.id} : app.taskFor(current)
   const fileLaunch={docId,validate() {
     if (order!==app.openOrder || selection!==app.fileSelection || doc.path!==target()) throw stale()
   }}
-  const v=await app.openSelection(current,task,{id:selected?.id,archived:selected?.archived,
+  const v=await app.openSelection(current,task,{id:source,archived:selected?.archived,
     startNew:!!kind && hasFileSessions,fileLaunch,kind})
   if (v.doc.id!==docId || order!==app.openOrder || selection!==app.fileSelection || doc.path!==file) throw stale()
   if (!app.link(v)) throw new Failure(v.session.message || '暂时无法打开 Codex，请稍后再试。',503)
   // A file browsed before restart may differ from the task's active
   // document. Its explicit launch can now establish the Files selection.
-  if (!selection) app.fileSelection={doc:current,owner:task.id}
-  else if (selection.doc===current) selection.owner=task.id
+  const threadId=v.task.data.current
+  if (!selection) app.fileSelection={doc:current,owner:task.id,threadId}
+  else if (selection.doc===current) Object.assign(selection,{owner:task.id,threadId})
   // The editor may have saved a sibling since this task last appeared in Codex.
   v.workspace.mirror()
   return {...app.present(v,false,order),fileTarget:selected}
@@ -194,7 +190,7 @@ async function fileSession(app,{operation,docId,choice,hasFileSessions=false},ta
 
 // The native catalog uses each project's default root only. Extra roots
 // used to resolve conversation ownership must not expand the file catalog.
-async function projectFiles(app,ignored) {
+async function scanFiles(app,ignored) {
   const {library}=app, area=new FileArea(library)
   try {
     const projects=await app.projects()
@@ -203,57 +199,73 @@ async function projectFiles(app,ignored) {
     // A disconnected Codex must not prevent browsing local files.
     app.fileRoots ??= new Set(library.projectPath ? [library.projectPath] : [])
   }
-  const defaults=app.fileRoots, roots=new Set(), files=new Map()
-  const index=library.index, known=groups(library)
+  const defaults=app.fileRoots, roots=new Set(), files=new Map(), directories=new Map()
+  const {index,catalog}=library, known=catalogRoots(library)
+  const hidden=new Set(catalog.folders.filter(row=>row.hidden).map(row=>row.path))
   // A name rule on a visible ancestor must also stop an independently
   // listed project before it gets scanned. Keep these roots display-only.
   for (const folder of known.keys()) {
-    const {taskRoot,branch}=localLocation(folder,defaults,known)
-    if (taskRoot || branch) ignored.localRoots.add(taskRoot ?? branch)
+    const {root,branch}=localLocation(folder,defaults,known)
+    if (root || branch) ignored.localRoots.add(root ?? branch)
   }
-  // A nested project may be a separate root under an ignored directory.
-  const pending=[...defaults].filter(folder=>!ignored.hidden(folder))
-  // Keep filesystem work bounded. Never read Markdown content or follow
-  // links during discovery, even when a directory changes mid-scan.
-  while (pending.length) {
-    await Promise.all(pending.splice(-8).map(async folder=>{
-      let entries
-      try {
-        area.checkedFolder(folder)
-        entries=await fs.promises.readdir(folder,{withFileTypes:true})
-      } catch { return }
-      if (defaults.has(folder)) roots.add(folder)
-      const names=new Set()
-      for (const entry of entries) {
-        // Skip ignored subtrees before reading their contents. There are no
-        // implicit exclusions for dependencies or reference material.
-        if (entry.isDirectory() && entry.name!=='.git') {
-          const dir=path.join(folder,entry.name)
-          if (!defaults.has(dir) && !ignored.folder(dir,entry.name)) pending.push(dir)
-        } else if (entry.isFile() && /\.(md|markdown)$/i.test(entry.name)) {
-          const file=path.join(folder,entry.name)
-          if (!ignored.file(file,entry.name) && regular(file)) names.add(entry.name)
+  // Project roots authorize Markdown discovery. Outside projects, a chosen
+  // directory lists its own files only. Walking its permitted subdirectories
+  // for empty folders never admits an unselected neighbouring document.
+  async function walk(starts,project) {
+    const pending=starts.filter(folder=>!ignored.hidden(folder)).map(folder=>({folder,showEmpty:true}))
+    while (pending.length) {
+      await Promise.all(pending.splice(-8).map(async ({folder,showEmpty})=>{
+        let entries
+        try {
+          area.checkedFolder(folder)
+          entries=await fs.promises.readdir(folder,{withFileTypes:true})
+          area.checkedFolder(folder)
+        } catch { return }
+        if (defaults.has(folder)) roots.add(folder)
+        const names=new Set(), selected=known.get(folder)?.bound
+        for (const entry of entries) {
+          const {name}=entry
+          if (entry.isDirectory() && name!=='.git') {
+            const dir=path.join(folder,name)
+            if (defaults.has(dir) || ignored.folder(dir,name)) continue
+            // A project still includes Markdown in dependencies and assets,
+            // without filling the tree with their empty implementation folders.
+            const visible=showEmpty && documentFolderName(name)
+            if (project || visible && !hidden.has(dir) && !known.get(dir)?.bound) {
+              pending.push({folder:dir,showEmpty:visible})
+            }
+          } else if (entry.isFile() && (project ? /\.(md|markdown)$/i.test(name) : selected && validName(name))) {
+            const file=path.join(folder,name)
+            if (!ignored.file(file,name) && regular(file)) names.add(name)
+          }
         }
-      }
-      if (names.size) files.set(folder,names)
-    }))
+        if (selected || names.size || showEmpty && entries.every(entry=>entry.name==='.DS_Store')) {
+          directories.set(folder,names)
+        }
+        if (project && names.size) files.set(folder,names)
+      }))
+    }
   }
-  return {roots,files,known,index}
+  await walk([...defaults],true)
+  const local=[]
+  for (const [folder,group] of known) if (group.bound && !directories.has(folder)) local.push(folder)
+  await walk(local,false)
+  return {roots,files,known,directories,index,catalog}
 }
 
-// Project roots stay independent, even inside another project or task.
-// For other known files use the outer task, or group loose paths within
+// Project roots stay independent, even inside another project or folder.
+// For other known files use the outer grant, or group loose paths within
 // one location (e.g. Desktop, Documents or a mounted volume).
 const locations=new Set([homedir(),'/Volumes','/Users','/private','/'])
 function localLocation(folder,projects,known) {
-  let taskRoot,branch
+  let root,branch
   for (let dir=folder;;dir=path.dirname(dir)) {
     if (projects.has(dir)) return {}
-    if (known.get(dir)?.bound) taskRoot=dir
+    if (known.get(dir)?.bound) root=dir
     if (!branch && locations.has(path.dirname(dir))) branch=dir
     if (dir===path.dirname(dir)) break
   }
-  return {taskRoot,branch}
+  return {root,branch}
 }
 
 function commonParent(first,folder) {
@@ -286,43 +298,38 @@ function directoryTree(roots,local,rows) {
   for (const folder of rows.keys()) node(folder)
   const byName=(a,b)=>order.compare(a.name,b.name) || order.compare(a.path,b.path)
   for (const row of nodes.values()) row.directories.sort(byName)
-  return roots.size ? folders.sort((a,b)=>Number(roots.has(b.path))-Number(roots.has(a.path)) || byName(a,b)) : folders
+  return folders.sort((a,b)=>Number(roots.has(b.path))-Number(roots.has(a.path)) || byName(a,b))
 }
 
 export async function allFiles(app,docId) {
   const revision=app.visibilityRevision, ignored=fileVisibility(app)
-  const {roots,files,known,index}=await projectFiles(app,ignored)
+  const {roots,files,known,directories,index,catalog:grants}=await scanFiles(app,ignored)
   // The native window coalesces refreshes. Do not publish a scan that was
   // already in progress when an ignore, restore or file operation completed.
   const {library}=app
-  if (revision!==app.visibilityRevision || index!==library.index) return allFiles(app,docId)
-  const rows=new Map(), tasks=new Map(), loose=new Map()
-  for (const folder of new Set([...known.keys(),...files.keys()])) {
+  if (revision!==app.visibilityRevision || index!==library.index || grants!==library.catalog) return allFiles(app,docId)
+  const rows=new Map(), selected=new Map(), loose=new Map()
+  for (const folder of new Set([...known.keys(),...directories.keys()])) {
     if (ignored.hidden(folder)) continue
-    const {task,bound=false,names}=known.get(folder) ?? {}
-    const area=new FileArea(library,folder,bound)
-    const documents=new Set(files.get(folder))
-    try {
-      if (!bound || !files.has(folder)) {
-        for (const name of bound ? area.names(folder) : names ?? []) {
-          const file=path.join(folder,name)
-          if (!documents.has(name) && !ignored.file(file,name) && regular(file)) documents.add(name)
-        }
-      }
-    } catch { continue }
-    if (!bound && !documents.size) continue
-    const {taskRoot,branch}=known.has(folder) ? localLocation(folder,roots,known) : {}
-    if (taskRoot) tasks.set(taskRoot,branch)
+    const {bound=false,removable=false,names}=known.get(folder) ?? {}
+    const documents=new Set(directories.get(folder))
+    for (const name of names ?? []) {
+      const file=path.join(folder,name)
+      if (!documents.has(name) && !ignored.file(file,name) && regular(file)) documents.add(name)
+    }
+    if (!directories.has(folder) && !documents.size) continue
+    const {root,branch}=localLocation(folder,roots,known)
+    if (root) selected.set(root,branch)
     else if (branch) loose.set(branch,commonParent(loose.get(branch),folder))
     rows.set(folder,{path:folder,name:path.basename(folder),
-      bound,manageable:canRenameFolder(area),removable:!!task,documents:[...documents].sort(order.compare)})
+      bound,manageable:canRenameFolder({library,folder,bound}),removable,documents:[...documents].sort(order.compare)})
   }
-  // A loose file can already show the real parent of a task. Keep the
-  // task's actions there, without nesting private drafts under user files.
+  // An independently opened file may show a real parent above a selected
+  // directory. Keep that directory in place, except for private drafts.
   const local=new Set(loose.values())
-  for (const [task,branch] of tasks) {
+  for (const [folder,branch] of selected) {
     const parent=loose.get(branch)
-    if (!parent || !task.startsWith(parent+path.sep) || library.isDraftTask(task)) local.add(task)
+    if (!parent || !folder.startsWith(parent+path.sep) || library.isDraftTask(folder)) local.add(folder)
   }
   const folders=directoryTree(roots,local,rows)
   for (const row of folders) {
@@ -335,7 +342,7 @@ export async function allFiles(app,docId) {
   const current=docId && library.index.find(item=>item.id===docId)
   const catalog={folders,ignoredPaths:ignored.entries}
   return docId ? {...catalog,docId,path:current?.path,
-    hasFileSessions:!!current?.path && bindings(app,library.opened.get(docId) ?? current).size>0} : catalog
+    hasFileSessions:!!current?.path && fileBindings(library,current).size>0} : catalog
 }
 
 // Revalidate both the requested row and its scope, including when a native
@@ -361,14 +368,14 @@ export function manageFile(app,selection) {
   }
   // Discovery authorizes only the exact document shown in this window.
   // A project or intermediate folder never becomes a task implicitly.
-  const lookup=()=>groups(library).get(dir) ??
+  const lookup=()=>catalogRoots(library).get(dir) ??
     (!folder && app.catalogFiles?.get(dir)?.has(path.basename(file)) ? {bound:false} : undefined)
   const group=lookup()
   if (!group) throw stale()
   const workspace=new FileArea(library,dir,group.bound)
   const target=()=>{
     const latest=lookup()
-    if (!latest || latest.bound!==group.bound || latest.task?.owner.id!==group.task?.owner.id) throw stale()
+    if (!latest || latest.bound!==group.bound || latest.removable!==group.removable) throw stale()
     if (group.bound) workspace.checkedFolder(dir)
     if (folder) {
       if (!canRenameFolder(workspace)) throw stale()
@@ -380,9 +387,13 @@ export function manageFile(app,selection) {
     }
     return file
   }
-  if (operation==='remove' && folder && group.task) {
+  if (operation==='remove' && folder && group.removable) {
     workspace.checkedFolder(dir)
-    hideFolder(library,group.task,true)
+    // The native action also hides this path from Recents. A standalone
+    // catalog root may outlive its last entry there.
+    const recent=taskFolders(library).find(entry=>entry.folder===dir && entry.taskRemovedAt<entry.order)
+    if (recent) hideFolder(library,recent,true)
+    else library.hideCatalogFolder(dir)
     return {ok:true}
   }
   if (operation==='open' && !folder) {
@@ -414,16 +425,16 @@ export function localFileView(app,key,id) {
   }
   const {doc,workspace}=view
   if (!doc.path) throw new Failure('这篇文档已移到废纸篓，请返回「所有文件」。',404)
-  const folder=path.dirname(doc.path)
+  const folder=path.dirname(doc.path), records=library.fileIndex
   workspace.folder=folder
-  workspace.bound=library.isDraftTask(folder) || library.index.some(item=>
+  workspace.bound=library.isDraftTask(folder) || records.some(item=>
     item.workspace?.folder===folder && !item.workspace.single && !item.workspace.closed)
   // A catalog path alone cannot authorize a parent. Only the selected,
   // registered member can use the same task as review. Ambiguous roots
   // stay file-only. Keep this FileArea stable for preview IDs.
   if (!workspace.bound && app.fileSelection?.doc===doc) {
     const root=reviewContext(app,view)?.workspace.folder
-    if (root && !library.index.some(({workspace:w})=>w && !w.single && !w.closed && w.folder!==root &&
+    if (root && !records.some(({workspace:w})=>w && !w.single && !w.closed && w.folder!==root &&
         w.members.includes(id) && containsDirectory(w.folder,folder))) {
       workspace.folder=root
       workspace.bound=true

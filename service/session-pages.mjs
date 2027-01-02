@@ -77,7 +77,7 @@ export async function readPage(app,view,key,visible,displayed) {
   const retry=visible && id && !view.connecting && retries.get(view.connectionFor(id))
   const due=retry && Date.now()>=retry.at && retry.binding.id===id &&
     view.task.data.sessions.includes(retry.binding)
-  if (current && due) void app.connect(view,'resume',{page:id})
+  if (current && due) app.resumePage(view,id)
   if (id && !current && (!view.connections.has(id) || due)) {
     let check=view.checking.get(id)
     if (!check) {
@@ -191,6 +191,10 @@ export async function requestFromPage(app,view,key,op,body) {
   }
   // save/select/decide and session mutations can all return a full state.
   // Keep the destination link, but never paint it as the source's identity.
+  if (page.pinned && result.id && operations.has(op)) {
+    const source=app.resolveView(key)
+    return {...app.state(source,pageBinding(app,source,key)),browserUrl:result.browserUrl,openUrl:result.openUrl}
+  }
   result.session=app.sessionState(view,pageBinding(app,view,key))
   return result
 }

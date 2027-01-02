@@ -63,7 +63,7 @@ test('existing historical chat can use the CLI without a socket, open editor or 
   await app.request(v,'session',{action:'new'})
   assert.notEqual(task.data.current,threadId)
   const index=join(home,'library.json')
-  const entries=JSON.parse(fs.readFileSync(index))
+  const entries=structuredClone(app.library.index)
   delete entries.find(i=>i.id===task.id).threadIds // pre-index Forma record
   fs.writeFileSync(index,JSON.stringify(entries))
   const files=[index,task.metadata,join(task.cwd,'AGENTS.md'),join(task.cwd,'current.md')]

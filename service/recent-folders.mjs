@@ -8,11 +8,21 @@ import { canRenameFolder } from './rename.mjs'
 import { containsDirectory } from './task-directories.mjs'
 
 export function taskFolders(library) {
-  const owners=[...library.folderOwners().values()]
+  const owners=library.folderOwners()
+  // Historic locations participate in the picker only. They are not live
+  // connections, cannot receive comments and never grant Skill access.
+  for (const board of library.boards.values()) {
+    const w=board.workspace
+    if (!w.single && !w.closed && !library.isDraftRoot(w.folder) && !owners.has(w.folder)) owners.set(w.folder,board)
+    for (const saved of w.history ?? []) if (!owners.has(saved.folder)) {
+      owners.set(saved.folder,{savedBy:board,workspace:saved})
+    }
+  }
   // Several chats can point at one folder. Use the latest explicit open
   // across all of them, without changing which chat owns the folder.
   const activity=new Map()
-  for (const {workspace:w} of library.index) {
+  const entries=library.fileIndex.flatMap(row=>[row.workspace,...row.workspace?.history ?? []])
+  for (const w of entries) {
     if (!w || w.single) continue
     const entry=activity.get(w.folder) ?? {order:0,removedAt:-1,taskRemovedAt:-1}
     entry.order=Math.max(entry.order,w.openOrder??0,w.recentOrder??0)
@@ -20,7 +30,7 @@ export function taskFolders(library) {
     entry.taskRemovedAt=Math.max(entry.taskRemovedAt,w.taskRemovedAt??-1)
     activity.set(w.folder,entry)
   }
-  return owners.map(owner=>({owner,folder:owner.workspace.folder,...activity.get(owner.workspace.folder)}))
+  return [...owners.values()].map(owner=>({owner,folder:owner.workspace.folder,...activity.get(owner.workspace.folder)}))
     .sort((a,b)=>b.order-a.order)
 }
 
@@ -59,7 +69,11 @@ function resolveChoice(app,source,body,all) {
 // resolve the binding and make it visible again with a newer open order.
 export function hideFolder(library,{owner,order},all) {
   const field=all ? 'taskRemovedAt' : 'removedAt'
-  library.select(library.opened.get(owner.id) ?? owner,{...owner.workspace,[field]:order})
+  if (owner.savedBy) {
+    const board=owner.savedBy
+    const history=board.workspace.history.map(w=>w===owner.workspace ? {...w,[field]:order} : w)
+    library.select(board,{...board.workspace,history})
+  } else library.select(library.opened.get(owner.id) ?? owner,{...owner.workspace,[field]:order})
 }
 
 export async function removeFromList(app,source,body,all) {
@@ -158,7 +172,7 @@ async function rebind(app,source,folder,{project,changed},owner) {
   if (source.session.busy) throw new Failure('会话仍在执行任务，已保留原文件夹关联。请等待任务结束后重试。',409)
   source.sessionOperation='rebind'
   try {
-    await app.bridge.rebind({cwd:task.cwd,session,project,folder,url:source.url},route=>{
+    await app.bridge.rebind({cwd:task.directoryFor(session),session,project,folder,url:source.url},route=>{
       const latest=app.library.folderOwners().get(folder)
       if (changed() || latest?.id!==owner?.id || latest && app.library.record(latest).data.current) {
         throw new Failure('任务已变化，请重新选择文件夹。',409)

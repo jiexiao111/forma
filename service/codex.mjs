@@ -354,7 +354,7 @@ export class CodexBridge {
   // Before the first user message Codex omits even a named, open chat
   // from thread/list. Only check an already verified Forma binding by ID.
   // Never resume a writer or alter the permissions to make a check pass.
-  async #unlistedReadOnly(client,id) {
+  async #unlistedReadOnly(client,id,{requireIdle=false}={}) {
     const session=this.#verified.get(id)
     if (!session || session.observing || session.expected.desktop?.pending) return false
     const {expected}=session
@@ -365,7 +365,8 @@ export class CodexBridge {
         ![activeSessionId,owner.userId,owner.selectedWorkspaceAccountId].every(v=>typeof v==='string' && v.trim())) return false
     const {thread}=await client.call('thread/read',{threadId:id,includeTurns:false})
     checkIdentity(thread,expected,id)
-    if (thread.canAcceptDirectInput===false || thread.status?.type==='systemError') return false
+    if (thread.canAcceptDirectInput===false || thread.status?.type==='systemError' ||
+        requireIdle && !['idle','notLoaded'].includes(thread.status?.type)) return false
     // A projectless chat uses its private copy as both cwd and sole root.
     const target=expected.projectId ? expected :
       {...expected,projectId:null,runtimeWorkspaceRoots:[expected.cwd]}
@@ -411,9 +412,13 @@ export class CodexBridge {
       const before=await lookup(!archived)
       if (!before) {
         if (await lookup(archived)) return
-        throw new Failure('无法核对会话状态，请在 Codex 中确认后重试。',409)
+        // An empty Forma reader can be absent from both lists. Only an
+        // explicit archive may use positive account, policy and idle proof.
+        if (!archived || !await this.#unlistedReadOnly(client,threadId,{requireIdle:true}).catch(()=>false)) {
+          throw new Failure('无法核对会话状态，请在 Codex 中确认后重试。',409)
+        }
       }
-      if (archived && (before.busy || (await this.#latestTurn(threadId))?.status==='inProgress')) {
+      if (archived && (before?.busy || (await this.#latestTurn(threadId))?.status==='inProgress')) {
         throw new Failure('会话正在处理请求，请在完成后归档。',409)
       }
       const result=await client.call(archived ? 'thread/archive' : 'thread/unarchive',{threadId})

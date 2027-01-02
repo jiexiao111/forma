@@ -5,6 +5,7 @@ import {basename,dirname,join,sep} from 'node:path'
 import {lstatSync,realpathSync} from 'node:fs'
 import {agentScope,readReferenceDocuments,readNamedDocuments,submitDocuments} from '../service/agent-documents.mjs'
 import {documentFolderName} from '../service/task-directories.mjs'
+import {readonlyBinding} from '../service/readonly-delivery.mjs'
 
 function requireThat(condition) {
   if (!condition) throw Error('只读实验的任务、轮次或建议不匹配，未送审。')
@@ -44,14 +45,13 @@ export function prepareBatch(view,targets) {
   const {task,workspace}=view
   const root=dirname(workspace.library.home)
   requireThat(/^forma-readonly-[a-zA-Z0-9]+$/.test(basename(root)) && realpathSync(root)===root &&
-    workspace.folder.startsWith(root+sep) && workspace.owner===task)
+    workspace.folder.startsWith(root+sep))
   const author=task.data.current,scope=agentScope(workspace)
-  const session=task.data.sessions.find(s=>s.id===author)
+  const session=readonlyBinding(view,author)
   function bound() {
-    requireThat(scope && author && session && (session.kind===undefined || session.kind==='readonly') &&
-      session.id===author && !task.data.detached &&
-      task.data.current===author && task.data.sessions.includes(session) &&
-      view.task===task && view.workspace===workspace && agentScope(workspace)===scope)
+    requireThat(scope && author && session && !task.data.detached && task.data.current===author &&
+      view.task===task && view.workspace===workspace && readonlyBinding(view,author)===session &&
+      agentScope(workspace)===scope)
   }
   bound()
   requireThat(Array.isArray(targets) && targets.length>0 && targets.length<=100)

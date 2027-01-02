@@ -155,7 +155,7 @@ async function processComment(app,view,key,page,op,body) {
   }
   const binding=task.data.sessions.find(s=>s.id===parent)
   const version=doc.synced, path=doc.path, folder=view.workspace.folder
-  const stillBound=()=>binding && !view.connecting && view.doc===doc && app.views.get(task.id)===view &&
+  const stillBound=()=>binding && !view.connecting && view.doc===doc && app.views.get(task.id)===(view.rootView ?? view) &&
     app.addresses.owners.get(key)===task.id && app.addresses.threads.get(key)===parent &&
     (!page.stillSelected || page.stillSelected()) &&
     task.data.sessions.includes(binding) && app.sessionState(view,page).status==='connected'
