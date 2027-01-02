@@ -1,52 +1,88 @@
-import {existsSync,lstatSync,mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs'
+import {existsSync,lstatSync,mkdirSync,readdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 import {CreationDenied,github,githubRepository} from './github.mjs'
 import {baseline,git,pushNewBranch,remoteHeads,verifyAndCommit} from './git.mjs'
 import {check,digest,indexFiles,readLocal,readPending,sealBatch,validateNames,verifyTables} from './scope.mjs'
 import {verifyReceipts} from './receipts.mjs'
+import {recoverBatch} from './recover.mjs'
+import {acceptedTree,integratedBase,publishedTree} from './predecessor.mjs'
 import {syncMerged} from './sync.mjs'
 
 const same=(a,b)=>a?.hash===b?.hash && a?.mode===b?.mode
 const record=(name,file)=>({name,hash:file?.hash ?? null,mode:file?.mode ?? null})
+const validSlug=s=>typeof s==='string' && /^[a-z0-9][a-z0-9-]{0,59}$/.test(s)
 
 function repository(root) {
   return githubRepository(git(root,'remote','get-url','--all','origin'),git(root,'remote','get-url','--push','--all','origin'))
 }
 
-function prepare(root,repo,{documents,files,title},read) {
+function prepare(root,repo,{documents,files,title,recovery,after},read,predecessor) {
   validateNames(documents,files)
   check(typeof title==='string' && title===title.trim() && title.length>0 && title.length<=100 &&
     !/[\p{C}\p{Zl}\p{Zp}]/u.test(title),'请提供一行公开的提交和 PR 标题。')
   const base=git(root,'rev-parse','HEAD')
   check(git(root,'rev-parse','origin/main')===base,'请先核对当前 HEAD 和 origin/main。')
-  const original=name=>baseline(root,base,name)
+  const parent=after===undefined ? null : predecessor(after,base)
+  const original=name=>baseline(root,parent?.tree ?? base,name)
   const snapshots=new Map()
   for (const name of [...documents,...files]) {
     const prev=original(name),local=readLocal(root,name)
     if (documents.includes(name)) {
-      check(same(prev,local) || !prev && local?.bytes.length===0,'送审前正文混入了其他修改。')
+      if (!recovery) check(same(prev,local) || !prev && local?.bytes.length===0,'送审前正文混入了其他修改。')
     } else check(!same(prev,local),'清单含无变化的实现或测试文件。')
     snapshots.set(name,local)
   }
-  const batch=sealBatch(documents,read(documents),name=>snapshots.get(name))
+  const data=read(documents),snapshot=name=>snapshots.get(name)
+  const batch=recovery ? recoverBatch(documents,data,original,snapshot,recovery) : sealBatch(documents,data,snapshot)
   check(!git(root,'diff','--cached','--name-only','--',...documents,...files,...indexFiles(batch.decisions)),
     '清单内文件已有暂存改动，需先拆分。')
-  for (const name of indexFiles(batch.decisions))
+  if (!recovery) for (const name of indexFiles(batch.decisions))
     check(same(original(name),readLocal(root,name)),'自动索引已有其他修改。')
-  return {version:1,root,repo,base,title,...batch,files:files.map(name=>record(name,snapshots.get(name)))}
+  return {version:1,root,repo,base,title,...(parent && {after:parent}),...(recovery && {recovered:true}),
+    ...batch,files:files.map(name=>record(name,snapshots.get(name)))}
 }
 
-function approvedFiles(root,plan) {
-  const fromBase=name=>baseline(root,plan.base,name)
-  const special=verifyTables(plan,fromBase,name=>readLocal(root,name))
+function approvedFiles(root,plan,read=name=>readLocal(root,name)) {
+  const fromBase=name=>baseline(root,plan.after?.tree ?? plan.base,name)
+  const special=verifyTables(plan,fromBase,read)
   const files=[...plan.files,...plan.documents.map(({name,hash,mode})=>({name,hash,mode})),...special]
   for (const file of files) {
-    check(same(file,record(file.name,readLocal(root,file.name))),'文件与登记内容不符 '+file.name)
+    check(same(file,record(file.name,read(file.name))),'文件与登记内容不符 '+file.name)
     check(!same(file,record(file.name,fromBase(file.name))),'存在与基线相同的文件。')
   }
   check(!git(root,'diff','--cached','--name-only','--',...files.map(f=>f.name)),'本次交付文件已有暂存改动。')
   return files
+}
+
+// Only a sealed, fully accepted direct successor can explain later table
+// writes. Verify both deltas against its frozen input tree. Copy the earlier
+// rows into the isolated checkout, never back into the user's working copy.
+function reviewedSnapshot(root,plan,folder,key,registered,receipts) {
+  const local=name=>readLocal(root,name)
+  const tables=indexFiles(plan.decisions)
+  try { return {files:approvedFiles(root,plan),read:local} }
+  catch (error) {
+    if (!tables.length) throw error
+    const next=[]
+    for (const name of readdirSync(folder)) {
+      if (!name.endsWith('.json') || !validSlug(name.slice(0,-5))) continue
+      const record=load(join(folder,name))
+      if (record.after?.key===key) next.push(registered(name.slice(0,-5)))
+    }
+    if (next.length!==1) throw error
+    const child=next[0],frozen=name=>baseline(root,child.after.tree,name)
+    check(receipts(root,child)==='accepted','后续索引改动缺少整批接受回执。')
+    const changed=approvedFiles(root,child)
+    const shared=tables.filter(name=>changed.some(f=>f.name===name))
+    if (!shared.length) throw error
+    for (const field of ['index','contribution']) {
+      const keys=new Set(plan.decisions.map(d=>d[field]?.key).filter(Boolean))
+      check(!child.decisions.some(d=>keys.has(d[field]?.key)),'两批修改了同一索引条目。')
+    }
+    const read=name=>shared.includes(name)?frozen(name):local(name)
+    return {files:approvedFiles(root,plan,read),read}
+  }
 }
 
 function load(file) {
@@ -71,7 +107,7 @@ export async function deliver(root,{action,slug,input,wait=false,signal},{
   const done=()=>{if (!report.completed.includes(report.stage)) report.completed.push(report.stage)}
   let lock,owned=false
   try {
-    check(['prepare','check','run','sync'].includes(action) && typeof slug==='string' && /^[a-z0-9][a-z0-9-]{0,59}$/.test(slug) &&
+    check(['prepare','check','run','sync'].includes(action) && validSlug(slug) &&
       (!wait || action==='run' || action==='sync'),'使用 prepare、check、run 或 sync，功能名只含小写英文、数字和短横线。')
     check(git(root,'rev-parse','--show-toplevel')===root,'请从仓库根目录运行。')
     const repo=repoFor(root),branch='codex/'+slug
@@ -81,29 +117,48 @@ export async function deliver(root,{action,slug,input,wait=false,signal},{
     check(lstatSync(folder).isDirectory(),'本地交付目录无效。')
     const file=join(folder,slug+'.json'),stateFile=file+'.state'
     const batchFile=plan=>join(folder,'batch-'+digest(plan.scope+'\n'+plan.group))
+    const registered=name=>{
+      const plan=load(join(folder,name+'.json')),reserved=load(batchFile(plan))
+      check(reserved.slug===name && reserved.key===digest(JSON.stringify(plan)),'批次或交付清单已变化。')
+      check(plan.version===1 && plan.root===root && plan.repo===repo && /^[a-f0-9]{40}$/.test(plan.base),'工作树、仓库或基线不符。')
+      validateNames(plan.documents.map(d=>d.name),plan.files.map(f=>f.name))
+      return plan
+    }
+    const predecessor=({slug:name,commit},base)=>{
+      check(validSlug(name) && name!==slug,'请核对前置功能名。')
+      const prior=registered(name)
+      if (commit!==undefined) return {slug:name,commit,tree:publishedTree(root,base,name,commit,prior)}
+      check(prior.base===base && receipts(root,prior)==='accepted','前置交付的基线不符或尚未全部接受。')
+      return {slug:name,key:digest(JSON.stringify(prior)),tree:acceptedTree(root,prior,approvedFiles(root,prior))}
+    }
     lock=file+'.lock'
     check(!existsSync(lock),'此交付正在运行或有中断遗留的锁，请先核实。')
     writeFileSync(lock,String(process.pid),{flag:'wx',mode:0o600})
     owned=true
     if (action==='prepare') {
       check(!existsSync(file) && !existsSync(stateFile),'此功能名已登记，请核对已有交付。')
-      const plan=prepare(root,repo,input,read)
-      check(receipts(root,plan)==='pending','须在送审后、接受前登记。')
+      const plan=prepare(root,repo,input,read,predecessor)
+      if (plan.recovered) {
+        check(receipts(root,plan)==='accepted','补登记需要本批完整的逐条接受回执。')
+        approvedFiles(root,plan)
+      } else check(receipts(root,plan)==='pending','须在送审后、接受前登记。')
+      check(['HEAD','origin/main'].every(ref=>git(root,'rev-parse',ref)===plan.base),'登记期间基线已变化。')
       const reservation=batchFile(plan)
       check(!existsSync(reservation),'此 SPEC 批次已登记，请使用原功能名。')
       writeFileSync(reservation,JSON.stringify({slug,key:digest(JSON.stringify(plan))}),{flag:'wx',mode:0o600})
       try { save(file,plan) }
       catch(error) { rmSync(reservation); throw error }
       return {status:'prepared',branch,base:plan.base,documents:plan.documents.length,files:plan.files.length,
-        decisions:plan.decisions.length,next:'node scripts/deliver.mjs run '+slug}
+        decisions:plan.decisions.length,after:plan.after,recovered:plan.recovered,next:'node scripts/deliver.mjs run '+slug}
     }
-    const plan=load(file),key=digest(JSON.stringify(plan))
-    const reserved=load(batchFile(plan))
-    check(reserved.slug===slug && reserved.key===key,'批次或交付清单已变化。')
-    check(plan.version===1 && plan.root===root && plan.repo===repo && /^[a-f0-9]{40}$/.test(plan.base),'工作树、仓库或基线不符。')
-    validateNames(plan.documents.map(d=>d.name),plan.files.map(f=>f.name))
+    const plan=registered(slug),key=digest(JSON.stringify(plan))
+    const snapshot=()=>reviewedSnapshot(root,plan,folder,key,registered,receipts)
     const state=existsSync(stateFile) ? load(stateFile) : {key}
     check(state.key===key,'登记内容与已验证提交不符。')
+    if (plan.after) {
+      report.after=plan.after
+      if (state.sha) plan.base=integratedBase(root,plan,state.base)
+    }
     if (state.sha) {
       report.commit=state.sha
       report.results=state.results
@@ -154,7 +209,7 @@ export async function deliver(root,{action,slug,input,wait=false,signal},{
         if (status==='accepted') {
           // Forma writes the body, acceptance records and indexes in order.
           // Do not begin remote operations on a partial local snapshot.
-          if (wait) approvedFiles(root,plan)
+          if (wait) snapshot()
           break
         }
         check(status==='pending','未能核实接受状态。')
@@ -170,6 +225,22 @@ export async function deliver(root,{action,slug,input,wait=false,signal},{
     stopWaiting()
     done()
     stage('交付范围')
+    if (plan.after && !state.sha) {
+      const head=git(root,'rev-parse','HEAD')
+      if (head===plan.base && git(root,'rev-parse','origin/main')===head) {
+        snapshot()
+        return {...report,status:'pending',reason:'等待前置交付 '+plan.after.slug+' 合入并同步 main。'}
+      }
+      check(head===git(root,'rev-parse','origin/main'),'请先核对前置交付合入后的 main。')
+      if (plan.after.key) {
+        const prior=registered(plan.after.slug)
+        const published=load(join(folder,plan.after.slug+'.json.state'))
+        check(digest(JSON.stringify(prior))===plan.after.key && published.key===plan.after.key &&
+          published.pushed && /^[a-f0-9]{40}$/.test(published.sha) &&
+          git(root,'merge-base',published.sha,head)===published.sha,'无法确认前置交付已合入。')
+      }
+      plan.base=integratedBase(root,plan,head)
+    }
     const assertBase=()=>{
       check(git(root,'rev-parse','HEAD')===plan.base && repoFor(root)===repo,'工作树或远端仓库已变化。')
       if (action==='run') {
@@ -180,11 +251,11 @@ export async function deliver(root,{action,slug,input,wait=false,signal},{
       }
     }
     const published=assertBase()
-    const files=approvedFiles(root,plan)
+    const {files,read:readApproved}=snapshot()
     const scope=digest(JSON.stringify(files))
     const recheck=()=>{
       stage('复查交付范围')
-      check(receipts(root,plan)==='accepted' && digest(JSON.stringify(approvedFiles(root,plan)))===scope,
+      check(receipts(root,plan)==='accepted' && digest(JSON.stringify(snapshot().files))===scope,
         '验证期间正文或交付文件发生变化。')
       return assertBase()
     }
@@ -206,11 +277,12 @@ export async function deliver(root,{action,slug,input,wait=false,signal},{
       done()
       stage('隔离快照')
       report.results=[]
-      const sha=verifyAndCommit(root,plan,files,{commit:action==='run',results:report.results,
+      const sha=verifyAndCommit(root,plan,files,{commit:action==='run',readApproved,results:report.results,
         stage:n=>{done();stage(n)},recheck:()=>{done();recheck()}})
       if (action==='check') return {...report,status:'checked',files:files.length}
       git(root,'branch','--no-track',branch,sha)
       Object.assign(state,{sha,scope,results:report.results})
+      if (plan.after) state.base=plan.base
       save(stateFile,state)
       report.commit=sha
       done()

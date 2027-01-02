@@ -4,6 +4,7 @@ import {lstatSync,readFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {merge,proposals} from '../../service/review.mjs'
 import {documentBody,documentSource} from '../../service/library.mjs'
+import {isSkillDocument} from '../skill-document.mjs'
 import {indexPath,parseIndex} from '../../service/decision-index.mjs'
 import {contributionPath,parseContributions} from '../../service/contribution-index.mjs'
 
@@ -14,6 +15,10 @@ export function check(ok,message) {
   if (!ok) throw Error(message)
 }
 
+function documentPath(name) {
+  return /^(?:docs\/.+|[^/]+)\.(md|markdown)$/i.test(name) || isSkillDocument(name)
+}
+
 // Paths always come from an explicit operator list. No globbing or implicit
 // inclusion of files that became dirty between preparation and acceptance.
 export function validateNames(documents,files) {
@@ -22,7 +27,7 @@ export function validateNames(documents,files) {
   for (const [list,doc] of [[documents,true],[files,false]]) for (const name of list) {
     check(typeof name==='string' && !/[\\:\p{C}]/u.test(name) &&
       !name.split('/').some(part=>!part || part.startsWith('.') || part==='node_modules' || part!==part.trim()) &&
-      (doc ? /^(?:docs\/.+|[^/]+)\.(md|markdown)$/i.test(name) :
+      (doc ? documentPath(name) :
         /^(?:scripts|service|mac|tests|web|skills|bin|docs)\//.test(name) &&
         !/\.(md|markdown|pem|key|p12|mobileprovision)$/i.test(name)), '交付清单中有无效或越界路径。')
     const key=name.normalize().toLowerCase()
@@ -57,8 +62,17 @@ export function readPending(names) {
   return {scope,authorHash:digest(process.env.CODEX_THREAD_ID),docs:result.documents ?? [result]}
 }
 
-// Resolve all edits against the same original. Keep hashes, IDs and public
-// index entries only, never the request, feedback notes, or manuscript.
+// Resolve all edits against the same original, including BOM and line endings.
+export function draftHash(source,version,edits) {
+  const {text}=source
+  const changes=proposals(edits.map(({before,after})=>({key:version,before,after})),new Map([[version,text]]))
+  const next=merge(text,changes.map(c=>({...c,start:c.offset,end:c.offset+c.before.length,current:c.before})))
+  check(next!==text && next.trim(),'拟稿为空或未改变正文。')
+  return digest(documentBody(next,source))
+}
+
+// Keep hashes, IDs and public index entries only, never the request, feedback
+// notes, or manuscript.
 export function sealBatch(names,{scope,authorHash,docs},snapshot) {
   const decisions=new Map(),ids=new Set()
   let group
@@ -90,11 +104,7 @@ export function sealBatch(names,{scope,authorHash,docs},snapshot) {
       return {id,decision}
     })
     check(new Set(edits.map(e=>e.decision)).size<=20,'单篇决策超出回执保留范围。')
-    const changes=proposals(pendingEdits.map(({before,after})=>({key:version,before,after})),new Map([[version,text]]))
-    const next=merge(text,changes.map(c=>({...c,start:c.offset,end:c.offset+c.before.length,current:c.before})))
-    const bytes=documentBody(next,source)
-    check(next!==text && next.trim(),'拟稿为空或未改变正文。')
-    return {name,edits,hash:digest(bytes),mode:original.mode}
+    return {name,edits,hash:draftHash(source,version,pendingEdits),mode:original.mode}
   })
   for (const {summary,total} of decisions.values())
     check(summary.count===total && summary.caseCount===ids.size,'必须在接受前登记完整批次。')
