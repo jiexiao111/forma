@@ -5,6 +5,7 @@ import {CreationDenied,github,githubRepository} from './github.mjs'
 import {baseline,git,pushNewBranch,remoteHeads,verifyAndCommit} from './git.mjs'
 import {check,digest,indexFiles,readLocal,readPending,sealBatch,validateNames,verifyTables} from './scope.mjs'
 import {verifyReceipts} from './receipts.mjs'
+import {changedDocuments,requestChain,revise} from './revision.mjs'
 import {recoverBatch} from './recover.mjs'
 import {acceptedTree,integratedBase,publishedTree} from './predecessor.mjs'
 import {syncMerged} from './sync.mjs'
@@ -17,7 +18,7 @@ function repository(root) {
   return githubRepository(git(root,'remote','get-url','--all','origin'),git(root,'remote','get-url','--push','--all','origin'))
 }
 
-function prepare(root,repo,{documents,files,title,recovery,after},read,predecessor) {
+function prepare(root,repo,{documents,files,title,recovery,after},read,predecessor,prior) {
   validateNames(documents,files)
   check(typeof title==='string' && title===title.trim() && title.length>0 && title.length<=100 &&
     !/[\p{C}\p{Zl}\p{Zp}]/u.test(title),'请提供一行公开的提交和 PR 标题。')
@@ -25,20 +26,37 @@ function prepare(root,repo,{documents,files,title,recovery,after},read,predecess
   check(git(root,'rev-parse','origin/main')===base,'请先核对当前 HEAD 和 origin/main。')
   const parent=after===undefined ? null : predecessor(after,base)
   const original=name=>baseline(root,parent?.tree ?? base,name)
+  const names=[...new Set([...documents,...(prior?.documents.map(d=>d.name) ?? [])])]
+  if (prior) {
+    validateNames(names,files)
+    check(!recovery && prior.base===base && JSON.stringify(prior.after ?? null)===JSON.stringify(parent),
+      '续改不能更换基线、前置交付或使用补登记。')
+    for (const {name} of prior.files) {
+      if (files.includes(name)) continue
+      check(same(original(name),readLocal(root,name)) && !git(root,'diff','--cached','--name-only','--',name),
+        '续改清单遗漏已登记的实现文件 '+name)
+    }
+  }
   const snapshots=new Map()
-  for (const name of [...documents,...files]) {
+  for (const name of [...names,...files]) {
     const prev=original(name),local=readLocal(root,name)
-    if (documents.includes(name)) {
-      if (!recovery) check(same(prev,local) || !prev && local?.bytes.length===0,'送审前正文混入了其他修改。')
+    if (names.includes(name)) {
+      if (!recovery && !prior?.documents.some(d=>d.name===name)) check(same(prev,local) || !prev && local?.bytes.length===0,'送审前正文混入了其他修改。')
     } else check(!same(prev,local),'清单含无变化的实现或测试文件。')
     snapshots.set(name,local)
   }
-  const data=read(documents),snapshot=name=>snapshots.get(name)
-  const batch=recovery ? recoverBatch(documents,data,original,snapshot,recovery) : sealBatch(documents,data,snapshot)
-  check(!git(root,'diff','--cached','--name-only','--',...documents,...files,...indexFiles(batch.decisions)),
+  const data=read(names),snapshot=name=>snapshots.get(name)
+  const batch=recovery ? recoverBatch(documents,data,original,snapshot,recovery) :
+    sealBatch(documents,prior ? {...data,docs:data.docs.filter(d=>documents.includes(d.document))} : data,snapshot)
+  if (!recovery) {
+    batch.requestHashes=requestChain(data)
+    for (const doc of batch.documents) doc.basis=record(doc.name,snapshot(doc.name))
+  }
+  const reviewed=prior && revise(prior,batch,data,original,snapshot,name=>readLocal(root,name))
+  check(!git(root,'diff','--cached','--name-only','--',...names,...files,...indexFiles(batch.decisions)),
     '清单内文件已有暂存改动，需先拆分。')
   if (!recovery) for (const name of indexFiles(batch.decisions))
-    check(same(original(name),readLocal(root,name)),'自动索引已有其他修改。')
+    check(reviewed?.has(name) || same(original(name),readLocal(root,name)),'自动索引已有其他修改。')
   return {version:1,root,repo,base,title,...(parent && {after:parent}),...(recovery && {recovered:true}),
     ...batch,files:files.map(name=>record(name,snapshots.get(name)))}
 }
@@ -46,12 +64,15 @@ function prepare(root,repo,{documents,files,title,recovery,after},read,predecess
 function approvedFiles(root,plan,read=name=>readLocal(root,name)) {
   const fromBase=name=>baseline(root,plan.after?.tree ?? plan.base,name)
   const special=verifyTables(plan,fromBase,read)
-  const files=[...plan.files,...plan.documents.map(({name,hash,mode})=>({name,hash,mode})),...special]
-  for (const file of files) {
+  const files=[...plan.files,...changedDocuments(plan,fromBase).map(({name,hash,mode})=>({name,hash,mode})),...special]
+  check(files.length,'本批已全部撤回，没有需要提交的变更。')
+  const registered=[...plan.files,...plan.documents,...special]
+  for (const file of registered)
     check(same(file,record(file.name,read(file.name))),'文件与登记内容不符 '+file.name)
+  for (const file of files) {
     check(!same(file,record(file.name,fromBase(file.name))),'存在与基线相同的文件。')
   }
-  check(!git(root,'diff','--cached','--name-only','--',...files.map(f=>f.name)),'本次交付文件已有暂存改动。')
+  check(!git(root,'diff','--cached','--name-only','--',...registered.map(f=>f.name)),'本次交付文件已有暂存改动。')
   return files
 }
 
@@ -136,8 +157,16 @@ export async function deliver(root,{action,slug,input,wait=false,signal},{
     writeFileSync(lock,String(process.pid),{flag:'wx',mode:0o600})
     owned=true
     if (action==='prepare') {
-      check(!existsSync(file) && !existsSync(stateFile),'此功能名已登记，请核对已有交付。')
-      const plan=prepare(root,repo,input,read,predecessor)
+      check(!existsSync(stateFile),'已有提交，请沿用原分支和 PR。')
+      const prior=existsSync(file) ? registered(slug) : null
+      if (prior) {
+        const key=digest(JSON.stringify(prior))
+        for (const name of readdirSync(folder)) {
+          if (name.endsWith('.json') && validSlug(name.slice(0,-5)))
+            check(load(join(folder,name)).after?.key!==key,'已有后续交付依赖此版本。')
+        }
+      }
+      const plan=prepare(root,repo,input,read,predecessor,prior)
       if (plan.recovered) {
         check(receipts(root,plan)==='accepted','补登记需要本批完整的逐条接受回执。')
         approvedFiles(root,plan)

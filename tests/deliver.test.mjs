@@ -724,3 +724,146 @@ test('本地两批均接受后只提交前批的索引，缺少后批登记或�
   assert.equal(verified.files,3)
   assert.deepEqual(tables.map(current),both)
 })
+
+test('同一功能多轮登记，只交付最后接受的代码和文档，保留已接受的其他篇',async t=>{
+  const f=fixture(t)
+  await f.ready()
+  const {run,input,w,author,put,git,head}=f
+  const name='PRODUCT.md'
+  const read=names=>readNamedDocuments(w,names,author)
+  f.deps.read=names=>({scope:agentScope(w),authorHash:digest(author),docs:read(names)})
+  input.documents=[name]
+  const requests=['私密原话']
+  for (const [before,after] of [['丙','丁'],['丁','戊']]) {
+    requests.push(after)
+    const [{version}]=read([name])
+    submitDocuments(w,[{name,version,decision:'example',edits:[{before,after}]}],[],author,{
+      feature:'后续改稿',requests:[...requests],cases:[{action:'试用',expected:'更新'}],
+      decisions:[{id:'example',title:'工作台',review:{expected:'写入',findings:'已核对'}}]
+    })
+    put(input.files[0],after)
+    const prepared=await run('prepare')
+    assert.equal(prepared.status,'prepared',JSON.stringify(prepared))
+    assert.equal((await run('prepare')).status,'needs-ai')
+    assert.equal((await run()).status,'pending')
+    assert.equal(head(),'')
+    f.accept(name)
+  }
+  put(input.files[0],'未审核')
+  assert.equal((await run()).status,'needs-ai')
+  put(input.files[0],'戊')
+  const result=await run()
+  assert.equal(result.status,'awaiting-approval',JSON.stringify(result))
+  assert.equal(git('show',head()+':PRODUCT.md'),'乙\r\n戊')
+  assert.equal(git('show',head()+':docs/engineering/证据.md'),'实测')
+  assert.equal(git('show',head()+':'+input.files[0]),'戊')
+  assert.equal((await run('prepare')).status,'needs-ai')
+})
+
+test('待审期间继续改稿，旧版未接受内容不计入最终回执',async t=>{
+  const f=fixture(t,{skill:'skills/forma/SKILL.md'})
+  const {run,w,author,input,recovery,put,accept,git,head}=f
+  assert.equal((await run('prepare')).status,'prepared')
+  const read=names=>readNamedDocuments(w,names,author)
+  f.deps.read=names=>({scope:agentScope(w),authorHash:digest(author),docs:read(names)})
+  const entries=read(input.documents).map(({document:name,version,pendingEdits})=>({
+    name,version,decision:'example',edits:pendingEdits.map(({id,after})=>({
+      pendingId:id,before:after,after:after+'新版'
+    }))
+  }))
+  submitDocuments(w,entries,[],author,{...recovery.spec,requests:['私密原话','再改一次']})
+  put(input.files[0],'最终实现')
+  const prepared=await run('prepare')
+  assert.equal(prepared.status,'prepared',JSON.stringify(prepared))
+  assert.equal((await run()).status,'pending')
+  accept()
+  const reply=await run()
+  assert.equal(reply.status,'awaiting-approval',JSON.stringify(reply))
+  assert.equal(git('show',head()+':PRODUCT.md'),'乙新版\r\n丙新版')
+  assert.equal(git('show',head()+':'+input.files[0]),'最终实现')
+})
+
+test('不允许用同名功能覆盖另一项需求或沿用不同会话的登记',async t=>{
+  const {run,w,author,input,deps,ready,root}=fixture(t)
+  await ready()
+  const file=join(root,'.git/forma-delivery/demo.json')
+  const original=readFileSync(file,'utf8')
+  input.documents=['PRODUCT.md']
+  const [{version}]=readNamedDocuments(w,input.documents,author)
+  submitDocuments(w,[{name:'PRODUCT.md',version,decision:'example',edits:[{before:'丙',after:'其他'}]}],[],author,{
+    feature:'相同编号',requests:['另一项需求'],cases:[{action:'测试',expected:'结果'}],
+    decisions:[{id:'example',title:'工作台',review:{expected:'写入',findings:'已核对'}}]
+  })
+  deps.read=names=>({scope:agentScope(w),authorHash:digest(author),docs:readNamedDocuments(w,names,author)})
+  assert.match((await run('prepare')).reason,/原需求/)
+  const read=deps.read
+  deps.read=names=>({...read(names),authorHash:digest('不同会话')})
+  assert.match((await run('prepare')).reason,/原会话/)
+  assert.equal(readFileSync(file,'utf8'),original)
+})
+
+test('前轮只有部分文档接受，续改不能丢弃未完成的回执或改写原登记',async t=>{
+  const {run,accept,input,root,w,author,deps}=fixture(t)
+  assert.equal((await run('prepare')).status,'prepared')
+  const file=join(root,'.git/forma-delivery/demo.json')
+  const original=readFileSync(file,'utf8')
+  accept('PRODUCT.md')
+  input.documents=['PRODUCT.md']
+  const [{version}]=readNamedDocuments(w,input.documents,author)
+  submitDocuments(w,[{name:'PRODUCT.md',version,decision:'example',edits:[{before:'丙',after:'丁'}]}],[],author,{
+    feature:'续改',requests:['私密原话','再改一次'],cases:[{action:'测试',expected:'结果'}],
+    decisions:[{id:'example',title:'工作台',review:{expected:'写入',findings:'核对'}}]
+  })
+  deps.read=names=>({scope:agentScope(w),authorHash:digest(author),docs:readNamedDocuments(w,names,author)})
+  assert.match((await run('prepare')).reason,/部分文档/)
+  assert.equal(readFileSync(file,'utf8'),original)
+})
+
+test('续改只能移除已恢复基线的实现文件，保留未改的已接受文档',async t=>{
+  const {run,accept,input,root,w,author,deps,ready,git,head,put}=fixture(t)
+  // Keep an implementation for the first round's accepted contribution.
+  input.files.push('scripts/withdrawn.mjs')
+  put('scripts/withdrawn.mjs','temporary')
+  await ready()
+  const name='PRODUCT.md'
+  const [{version}]=readNamedDocuments(w,[name],author)
+  submitDocuments(w,[{name,version,decision:'example',edits:[{before:'丙',after:'最终'}]}],[],author,{
+    feature:'续改',requests:['私密原话','撤回一个文件'],cases:[{action:'核对',expected:'保留其余文件'}],
+    decisions:[{id:'example',title:'工作台',review:{expected:'写入',findings:'核对'}}]
+  })
+  deps.read=names=>({scope:agentScope(w),authorHash:digest(author),docs:readNamedDocuments(w,names,author).reverse()})
+  input.documents=[name]
+  const file=input.files.pop()
+  assert.match((await run('prepare')).reason,/遗漏已登记/)
+  rmSync(join(root,file))
+  assert.equal((await run('prepare')).status,'prepared')
+  accept(name)
+  const result=await run()
+  assert.equal(result.status,'awaiting-approval',JSON.stringify(result))
+  assert.equal(git('ls-tree',head(),'--',file),'')
+  assert.equal(git('show',head()+':PRODUCT.md'),'乙\r\n最终')
+})
+
+test('续改把已接受的文档恢复基线，仍核对正文但不提交该篇，合并后可同步',async t=>{
+  const {run,accept,input,w,author,deps,ready,git,head,mergeRemote,put}=fixture(t)
+  await ready()
+  const name='PRODUCT.md'
+  const [{version}]=readNamedDocuments(w,[name],author)
+  submitDocuments(w,[{name,version,decision:'example',edits:[{before:'乙\n丙',after:'甲\n乙'}]}],[],author,{
+    feature:'续改',requests:['私密原话','撤回产品说明'],cases:[{action:'检查',expected:'产品说明不变'}],
+    decisions:[{id:'example',title:'工作台',review:{expected:'恢复原文',findings:'核对'}}]
+  })
+  deps.read=names=>({scope:agentScope(w),authorHash:digest(author),docs:readNamedDocuments(w,names,author)})
+  input.documents=[name]
+  assert.equal((await run('prepare')).status,'prepared')
+  accept(name)
+  put(name,'未审改动')
+  assert.equal((await run()).status,'needs-ai')
+  put(name,'\uFEFF甲\r\n乙')
+  const reply=await run()
+  assert.equal(reply.status,'awaiting-approval',JSON.stringify(reply))
+  assert.equal(git('diff','--name-only','HEAD',head(),'--',name),'')
+  const sha=mergeRemote()
+  const sync=await run('sync')
+  assert.equal(git('rev-parse','HEAD'),sha,JSON.stringify(sync))
+})

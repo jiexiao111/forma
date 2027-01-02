@@ -5,6 +5,7 @@ import {indexPath,parseIndex} from '../../service/decision-index.mjs'
 import {contributionPath,parseContributions} from '../../service/contribution-index.mjs'
 import {baseline,git,runGit} from './git.mjs'
 import {check,readLocal,verifyTables} from './scope.mjs'
+import {changedDocuments} from './revision.mjs'
 
 const oid=value=>typeof value==='string' && /^[a-f0-9]{40}$/.test(value)
 const parsers=new Map([[indexPath,parseIndex],[contributionPath,parseContributions]])
@@ -57,7 +58,7 @@ export function publishedTree(root,base,slug,commit,plan) {
     git(root,'rev-list','--parents','-1',commit)===commit+' '+plan.base &&
     git(root,'merge-base',base,commit)===plan.base,'前置分支、提交或共同基线不匹配。')
   const ancestor=name=>baseline(root,plan.base,name),tip=name=>baseline(root,commit,name)
-  const files=[...plan.files,...plan.documents,...verifyTables(plan,ancestor,tip)]
+  const files=[...plan.files,...changedDocuments(plan,ancestor),...verifyTables(plan,ancestor,tip)]
   const paths=new Set(git(root,'diff','--no-renames','--name-only','-z',plan.base,commit,'--').split('\0').filter(Boolean))
   for (const {name,hash,mode} of files) {
     const file=tip(name)

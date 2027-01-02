@@ -22,7 +22,7 @@ async function execute(command,wait,input) {
 }
 
 if (action==='--help') {
-  console.log('node scripts/deliver.mjs prepare <功能名> < 清单.json\nnode scripts/deliver.mjs check <功能名>\nnode scripts/deliver.mjs run <功能名> [--wait] [--watch-merge]\nnode scripts/deliver.mjs sync <功能名> [--wait]\n清单字段为 title、documents、files。可用 after 指定前置交付。补登记还需 recovery 中的原批次 group、spec、documents 和全部接受回执。仅 run 推送并创建 PR。sync 只核对合并并同步本地 main。')
+  console.log('node scripts/deliver.mjs prepare <功能名> < 清单.json\nnode scripts/deliver.mjs check <功能名>\nnode scripts/deliver.mjs run <功能名> [--wait] [--watch-merge]\nnode scripts/deliver.mjs sync <功能名> [--wait]\n清单字段为 title、documents、files。未提交的同一功能每轮送审后、接受前沿用原功能名 prepare，列出当轮待审文档和完整实现文件。保留原需求并追加更正。新一轮整批接受后直接 run，无需另行确认登记。可用 after 指定前置交付。补登记还需 recovery 中的原批次 group、spec、documents 和全部接受回执。仅 run 推送并创建 PR。sync 只核对合并并同步本地 main。')
 } else {
   const wait=options.includes('--wait'),watch=options.includes('--watch-merge')
   const invalid=options.length!==Number(wait)+Number(watch) || watch && action!=='run' ||
