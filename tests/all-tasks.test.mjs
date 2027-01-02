@@ -1,3 +1,4 @@
+import {folderChoice,linkFolder} from '../service/recent-folders.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -34,7 +35,8 @@ async function draft(app) {
 }
 const tasks=async(app,view)=>(await app.request(view,'tasks',{})).folders
 const recent=async(app,view)=>(await app.request(view,'folders',{})).folders
-const open=(app,view,folderKey)=>app.request(view,'switchfolder',{documentId:view.doc.id,folderKey})
+// Explicit session opens, separate from passive folder browsing.
+const open=async(app,view,folderKey)=>linkFolder(app,view,folderChoice(app,view,{documentId:view.doc.id,folderKey}).folder)
 const removeTask=(app,view,folderKey)=>app.request(view,'removetask',{documentId:view.doc.id,folderKey})
 
 test('all tasks restores an older draft and its selected document without widening recent choices',async t=>{

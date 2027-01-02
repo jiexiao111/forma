@@ -13,7 +13,7 @@ function mockService(t) {
     status: 'connected', history: [], url: 'codex://threads/defbad',
   }, suggestions: [] }
   let rev = 1
-  let firstBinding = false
+  let browseFolder = false
   let failState = false
   let sibling = '旅行随笔.markdown'
   let picker
@@ -108,9 +108,8 @@ function mockService(t) {
     if (route === './removerecent') return Response.json({folders:[{key:'current',name:doc.folder,current:true}]})
     if (['./trashdocument','./trashfolder','./movedocument','./movefolder'].includes(route)) return Response.json({ok:true})
     if (route === './switchfolder') {
-      if (!firstBinding) return Response.json({ok:true})
-      Object.assign(doc,{id:'draft',folder:'产品发布',materialScope:'launch',name:'计划.md',text:'产品计划',suggestions:[]})
-      bump()
+      if (!browseFolder) return Response.json({ok:true})
+      Object.assign(doc,{folder:'产品发布',listingId:'new-list',session:{...doc.session,browsing:true,sessionFolder:'产品发布'}})
       return Response.json({ok:true,state:doc})
     }
     if (picker && ['./documents','./select','./create','./renamedocument'].includes(route)) return picker(route,body)
@@ -158,7 +157,7 @@ function mockService(t) {
   return { doc, requests, edit,
     failNextState() { failState=true },
     setPicker(handle) { picker=handle },
-    firstBinding() { firstBinding=true },
+    browseFolder() { browseFolder=true },
     external() { doc.text += '外部更新'; bump() },
     holdSave() {
       let release
@@ -3686,15 +3685,36 @@ test('工作台离线交互', async t => {
     assert(q('#updateAvailable').hidden)
     assert.equal(reload.mock.callCount(),1)
   })
-  await t.test('首次关联任务时，原页面立即显示新文档并保留当前会话',async ()=>{
+  await t.test('浏览其他任务先更新列表，选稿才更新正文，保留当前会话',async t=>{
+    const original=text()
+    const before=requests.length
+    service.setPicker((route,body)=>{
+      assert.equal(body.listingId,'new-list')
+      if (route==='./documents') return Response.json({bound:true,documents:[{name:'计划.md'}]})
+      assert.equal(route,'./select')
+      Object.assign(doc,{id:'draft',materialScope:'launch',name:'计划.md',text:'产品计划',suggestions:[]})
+      return Response.json(doc)
+    })
+    t.after(()=>service.setPicker())
     const chat=q('#openThread').href
-    service.firstBinding()
+    service.browseFolder()
     await click('#chooseFolder')
     await click('#folderList button[title="产品发布"]')
     assert.equal(q('#folderName').textContent,'产品发布')
+    assert.equal(text(),original)
+    assert(!q('#filesPanel').hidden)
+    await click('#fileList .item-open')
+    assert.deepEqual(requests.slice(before).map(r=>r.route),['./folders','./switchfolder','./documents','./select'])
     assert.equal(q('#filename').textContent,'计划.md')
     assert.equal(text(),'产品计划')
     assert.equal(q('#openThread').href,chat)
+    await click('#connection')
+    assert(!q('#returnFolder').hidden && q('#newThread').hidden)
+    await click('#connection')
+    delete doc.listingId
+    delete doc.session.browsing
+    delete doc.session.sessionFolder
+    await poll()
   })
   await t.test('首行图片建议只在接受后预览，焦点回到正文时不会误展开源码',async()=>{
     const proposal='![图](docs/diagram.svg)'

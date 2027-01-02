@@ -60,7 +60,8 @@ function currentPage(app,key,view,refresh=true) {
   try {
     if (view.local) return app.access.get(key)===view && app.addresses.owners.get(key)==='file:'+view.doc.id &&
       (!refresh || app.resolveView(key)===view)
-    if (app.views.get(view.task.id)!==view) return false
+    const source=view.source ?? view
+    if (app.views.get(view.task.id)!==source || (source.browsers.get(key) ?? source)!==view) return false
     pageBinding(app,view,key)
     return true
   } catch { return false }

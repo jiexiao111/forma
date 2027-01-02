@@ -59,10 +59,6 @@ test('the file window opens the selected sibling in the most recent active chat 
   const path=join(dirname(task.path),'目标.md')
   writeFileSync(path,'# 要带到右侧的文档')
   app.library.newDocument().attach(foreign)
-  app.bridge.preferredThread=async ids=>{
-    assert.deepEqual(ids,[archived,second,first])
-    return {id:second}
-  }
   app.bridge.sessionLabels=async entries=>{
     assert.deepEqual(new Set(entries.map(s=>s.id)),new Set([first,second,archived]))
     return [first,foreign,archived,second].map(id=>({id,title:id===first ? '提纲' : '正文',project:'写作',archived:id===archived}))
@@ -75,10 +71,10 @@ test('the file window opens the selected sibling in the most recent active chat 
   assert.equal(fileSessions[1].title,'提纲')
   assert.equal(fileSessions[1].project,'写作')
   assert.equal(fileSessions[2].archived,true)
-  assert.equal(task.workspace.activeId,doc.id)
-  assert.equal(app.current.task,task)
-  assert.equal(task.data.current,second)
-  assert.deepEqual(calls,['verify'])
+  assert.notEqual(task.workspace?.activeId,doc.id)
+  assert.equal(app.current,null)
+  assert.equal(task.data.current,archived)
+  assert.deepEqual(calls,[])
   await assert.rejects(session(app,doc,foreign))
   await assert.rejects(session(app,doc,'new'))
   await assert.rejects(session(app,{...doc,id:task.id},'recent'))
@@ -100,6 +96,9 @@ test('the file window opens the selected sibling in the most recent active chat 
     return activeTab(url)
   }
   const secondTab=await launch('recent',second)
+  assert.equal(task.workspace.activeId,doc.id)
+  assert.equal(app.current.task,task)
+  assert.deepEqual(calls,['verify'])
   const firstTab=await launch(first,first)
   assert.notEqual(firstTab,secondTab)
   assert.equal(await launch('recent',first),firstTab)
@@ -139,7 +138,6 @@ function twoFileChats(t) {
 test('Files previews the actual launch target without activating it or reserving an open order',async t=>{
   const {app,doc,calls,current,recent}=twoFileChats(t)
   await manage(app,doc.path,'open')
-  await app.fileSelection.pending
   const order=app.openOrder, last=doc.data.current
   calls.length=0
   current.title='一条很长的会话名称'.repeat(18)
@@ -833,7 +831,6 @@ test('a file rule survives restoring its folder and does not change the active d
   doc.attach(thread)
   writeFileSync(other,'另一篇')
   await manage(app,doc.path,'open')
-  await app.fileSelection.pending
   const selected=app.fileSelection, index=readFileSync(app.library.indexPath)
   const current=()=>app.command({action:'allFiles',docId:doc.id})
   await current()
@@ -964,7 +961,7 @@ test('Files reviews an offline task after restart without opening an editor or a
   assert(!calls.includes('create'))
 })
 
-test('the file window restores the task on restart and switches only the document within a task',async t=>{
+test('Files follows the current task but does not restore a chat on restart',async t=>{
   const {restart,calls,events}=setup(t)
   const app=await restart()
   const threadId=randomUUID()
@@ -1005,18 +1002,18 @@ test('the file window restores the task on restart and switches only the documen
   assert.equal(next.current,null)
   assert.equal(next.views.size,0)
   assert.equal((await fetch(url+'?surface=files',{headers})).status,200)
-  assert.equal((await state()).session.status,'connected')
-  assert.equal(next.current.doc.id,local.id)
-  assert.equal(next.current.task.data.current,threadId)
+  assert.equal((await state()).session.status,'idle')
+  assert.equal(next.current,null)
+  assert.equal(next.views.size,0)
   const {url:bound}=await manage(next,first.path,'open')
   assert.notEqual(bound,original.url)
   assert.equal((await (await fetch(bound+'state?visible=1')).json()).local,true)
   next.poll()
-  assert.equal(next.current.doc.id,first.id)
-  assert.equal(next.current.task.data.current,threadId)
+  assert.equal(next.current,null)
+  assert.equal(next.library.sessionOwner(first.id).workspace.activeId,local.id)
   assert.equal((await state()).text,'修改后')
-  assert.equal(next.current.doc.id,first.id)
-  assert.deepEqual(calls,['check','check'])
+  assert.equal(next.current,null)
+  assert.deepEqual(calls,['check'])
   assert.deepEqual(events,[])
 })
 
@@ -1026,7 +1023,6 @@ test('reloading the Files editor after a new selection cannot retake the menu or
   await openDraft(app)
   const first=app.current
   const {url}=await manage(app,first.doc.path,'open')
-  await app.fileSelection.pending
   const second=randomUUID()
   await openDraft(app,second)
   const next=await restart()
@@ -1035,13 +1031,34 @@ test('reloading the Files editor after a new selection cannot retake the menu or
   const response=await fetch(url+'?surface=files')
   assert.equal(response.status,200)
   await response.text()
-  await next.fileSelection?.pending
   const page=await (await fetch(url+'state?visible=1')).json()
   assert.equal(page.id,first.doc.id)
   assert.equal(next.list().currentId,target)
   assert.equal(next.list().recent[0].id,target)
   assert.equal(next.openOrder,order)
   assert.equal((await next.command({action:'browser'})).docId,target)
+  assert(!calls.includes('create'))
+})
+
+test('after restart a browsed sibling becomes the comment target only on an explicit launch',async t=>{
+  const {restart,calls}=setup(t)
+  const app=await restart()
+  const threadId=randomUUID()
+  const view=await openDraft(app,threadId)
+  const sibling=join(view.workspace.folder,'另一篇.md')
+  writeFileSync(sibling,'第二篇')
+  await openDraft(app)
+  const {url,docId}=await manage(app,sibling,'open')
+  assert.notEqual(view.task.workspace.activeId,docId)
+  const next=await restart()
+  const page=next.resolveView(new URL(url).pathname.split('/')[2],true)
+  assert.equal(next.state(page).text,'第二篇')
+  assert.equal(next.state(page).session.commentToken,undefined)
+  assert.equal(next.current,null)
+  await session(next,page.doc,threadId)
+  assert.equal(next.current.doc.id,docId)
+  assert.equal(next.current.task.data.current,threadId)
+  assert(next.state(page).session.commentToken)
   assert(!calls.includes('create'))
 })
 
@@ -1052,7 +1069,6 @@ test('a passive Files reload leaves an archived chat in place and cannot cancel 
   task.attach(history)
   task.attach(current)
   const {url}=await manage(app,task.path,'open')
-  await app.fileSelection.pending
   const second=randomUUID()
   await openDraft(app,second)
   const next=await restart()
@@ -1063,7 +1079,6 @@ test('a passive Files reload leaves an archived chat in place and cannot cancel 
   const order=next.openOrder
   const response=await fetch(url+'?surface=files')
   await response.text()
-  await next.fileSelection?.pending
   check.resolve(true)
   const result=await pending
   assert.equal(result.opening,true)
@@ -1071,7 +1086,7 @@ test('a passive Files reload leaves an archived chat in place and cannot cancel 
   assert.equal(next.current.task.data.current,second)
   assert.equal(next.library.sessionOwner(task.id).data.current,current)
   const page=await (await fetch(url+'state?visible=1')).json()
-  assert.equal(page.session.status,'archived')
+  assert.equal(page.session.status,'idle')
   assert(!calls.includes('create'))
 })
 
@@ -1086,10 +1101,11 @@ test('a live task shares busy state and its working copy across files without an
   writeFileSync(sibling,'正文')
   const open=async file=>{
     const {url}=await manage(app,file,'open')
-    await app.fileSelection.pending
     return app.resolveView(new URL(url).pathname.split('/')[2])
   }
   const first=await open(one.path)
+  assert.equal(app.current,null)
+  await session(app,one,a)
   const view=app.current
   view.session.busy=true
   const second=await open(sibling)
@@ -1102,19 +1118,20 @@ test('a live task shares busy state and its working copy across files without an
   assert.match(readFileSync(join(one.cwd,'current.md'),'utf8'),/正文/)
   assert.deepEqual(calls,['verify'])
   const third=await open(two.path)
-  assert.equal(app.current.task.data.current,b)
-  assert.equal(app.state(third).session.status,'connected')
+  assert.equal(app.current,view)
+  assert.equal(view.doc,second.doc)
+  assert.equal(app.state(third).session.status,'idle')
   assert.equal(app.state(third).session.busy,false)
   assert.equal(app.state(first).session.busy,true)
   await open(one.path)
   assert.equal(app.current,view)
   assert.equal(view.doc,one)
   assert.equal(view.task.data.current,a)
-  assert.deepEqual(calls,['verify','verify'])
+  assert.deepEqual(calls,['verify'])
   assert.deepEqual(events,[])
 })
 
-test('the file window distinguishes unbound, connecting, offline, deleted and archived tasks without creating chats',async t=>{
+test('the file window distinguishes unbound and linked tasks without attempting a connection',async t=>{
   const {app,calls,events}=setup(t)
   app.origin='http://127.0.0.1:12345'
   const task=app.library.newDocument()
@@ -1125,77 +1142,114 @@ test('the file window distinguishes unbound, connecting, offline, deleted and ar
   assert.deepEqual(calls,[])
   const id=randomUUID()
   task.attach(id)
-  let fail
-  app.bridge.verify=()=>new Promise((_,reject)=>{fail=reject})
+  app.bridge.preferredThread=async()=>{calls.push('lookup');return {allArchived:true}}
   await manage(app,task.path,'open')
-  assert.equal(state().status,'connecting')
-  fail(Error('unavailable'))
-  await app.fileSelection.pending
   assert.equal(state().bound,true)
-  assert.equal(state().status,'offline')
-  app.bridge.verify=async()=>{throw Object.assign(Error('deleted'),{code:'DELETED'})}
-  await manage(app,task.path,'open')
-  await app.fileSelection.pending
-  assert.equal(state().status,'deleted')
-  app.bridge.preferredThread=async()=>({allArchived:true})
-  await manage(app,task.path,'open')
-  await app.fileSelection.pending
-  assert.equal(state().status,'archived')
+  assert.equal(state().status,'idle')
+  assert.equal(state().commentToken,undefined)
   assert.equal(task.data.current,id)
+  assert.equal(app.current,null)
   assert.deepEqual(calls,[])
   assert.deepEqual(events,[])
 })
 
-test('changing files during verification keeps one connection and publishes the latest file even without archive metadata',async t=>{
-  const {app,calls}=setup(t)
-  app.origin='http://127.0.0.1:12345'
-  const task=app.library.newDocument(), threadId=randomUUID()
-  task.attach(threadId)
-  const sibling=join(dirname(task.path),'最新.md')
-  writeFileSync(sibling,'最新文档')
-  app.bridge.preferredThread=async()=>{ throw Error('archive index unavailable') }
-  let ready,finish
-  const started=new Promise(resolve=>{ ready=resolve })
-  app.bridge.verify=({threadId})=>new Promise(resolve=>{
-    calls.push(threadId)
-    finish=resolve
-    ready()
+for (const active of [true,false]) {
+  test('Files keeps '+(active ? 'A' : 'no current chat')+' while browsing linked and unbound files until B is chosen',async t=>{
+    const {app,calls,events}=setup(t)
+    app.origin='http://127.0.0.1:12345'
+    const b=randomUUID(), linked=app.library.newDocument(), free=app.library.newDocument()
+    linked.attach(b)
+    const sibling=join(dirname(linked.path),'乙稿.md')
+    writeFileSync(sibling,'会话 B 的文档')
+    writeFileSync(free.path,'独立文档')
+    // When A is open, B already has a connected background view.
+    const a=randomUUID()
+    if (active) {
+      await session(app,linked,b)
+      await openDraft(app,a)
+    }
+    const original=app.current, prior=linked.workspace?.activeId
+    const unchanged=()=>{
+      assert.equal(app.current,original)
+      assert.equal(app.current?.task.data.current,active ? a : undefined)
+      assert.equal(linked.workspace?.activeId,prior)
+      assert.deepEqual(calls,[])
+      assert.deepEqual(events,[])
+    }
+    const open=async path=>{
+      const {url}=await manage(app,path,'open')
+      const local=app.resolveView(new URL(url).pathname.split('/')[2])
+      const state=app.state(local)
+      assert.equal(state.session.commentToken,undefined)
+      assert.equal(state.session.busy,false)
+      unchanged()
+      return state
+    }
+    calls.length=events.length=0
+    const target=await open(sibling)
+    assert.equal(target.text,'会话 B 的文档')
+    assert.equal(target.session.status,'idle')
+    assert.equal((await open(free.path)).text,'独立文档')
+    // Even the exact document still open in B cannot send to it from A.
+    assert.equal((await open(linked.path)).session.status,'idle')
+    const selected={path:sibling,id:target.id}
+    await open(sibling)
+    assert.equal((await session(app,selected)).fileSessions[0].id,b)
+    unchanged()
+    const result=await session(app,selected,b)
+    assert.equal(new URL(result.url).pathname,'/'+b)
+    assert.equal(app.current.task.data.current,b)
+    assert.equal(app.current.doc.id,target.id)
+    assert(!calls.includes('create'))
   })
-  const first=await manage(app,task.path,'open')
-  await started
-  const last=await manage(app,sibling,'open')
-  const local=app.resolveView(new URL(first.url).pathname.split('/')[2])
-  assert.equal(app.state(local).session.status,'connecting')
-  finish()
-  await app.fileSelection.pending
-  assert.equal(app.current.doc.id,last.docId)
-  assert.equal(app.state(local).session.status,'connected')
-  assert.deepEqual(calls,[threadId])
-  assert.match(readFileSync(join(task.cwd,'current.md'),'utf8'),/最新文档/)
+}
+
+test('a native menu pick authorizes only the chosen Markdown file and leaves the conversation untouched',async t=>{
+  const {app,root,calls,events}=setup(t)
+  app.origin='http://127.0.0.1:12345'
+  const first=join(root,'第一篇.md'), second=join(root,'第二篇.md'), alias=join(root,'链接.md')
+  writeFileSync(first,'第一次打开')
+  writeFileSync(second,'旁边的文件')
+  symlinkSync(first,alias)
+  await assert.rejects(manage(app,first,'open'))
+  await assert.rejects(manage(app,alias,'openPicked'))
+  const {url,hasFileSessions}=await manage(app,first,'openPicked')
+  assert.equal(hasFileSessions,false)
+  const file=app.resolveView(new URL(url).pathname.split('/')[2])
+  assert.equal(app.state(file).text,'第一次打开')
+  assert.equal(app.state(file).folderBound,false)
+  await assert.rejects(manage(app,second,'open'))
+  assert.equal(app.current,null)
+  file.doc.attach(randomUUID())
+  const again=await manage(app,first,'openPicked')
+  assert.equal(again.url,url)
+  assert.equal(again.hasFileSessions,true)
+  assert.equal(app.current,null)
+  assert.deepEqual(calls,[])
+  assert.deepEqual(events,[])
 })
 
-test('slow catalog lookups cannot supersede another task or restore a stale file selection',async t=>{
+test('a slow Files launch cannot override a newer selection or connect its old chat',async t=>{
   const {app,calls}=setup(t)
   app.origin='http://127.0.0.1:12345'
   const first=app.library.newDocument(), second=app.library.newDocument()
   const a=randomUUID(),b=randomUUID()
   first.attach(a)
   second.attach(b)
-  let finish
-  app.bridge.preferredThread=async ([id])=>id===a ? new Promise(resolve=>{finish=resolve}) : undefined
+  const lookup=Promise.withResolvers()
+  app.bridge.sessionLabels=()=>lookup.promise
   await manage(app,first.path,'open')
-  const slow=app.fileSelection.pending
+  const slow=session(app,first,a)
   await manage(app,second.path,'open')
-  await app.fileSelection.pending
-  assert.equal(app.current.task,second)
-  finish({id:a})
-  await slow
-  assert.equal(app.current.task,second)
-  assert(!app.views.has(first.id))
-  assert.deepEqual(calls,['verify'])
+  lookup.resolve([{id:a,archived:false}])
+  await assert.rejects(slow,/已变化/)
+  assert.equal(app.current,null)
+  assert.equal(app.fileSelection.doc,second)
+  assert.equal(app.views.size,0)
+  assert.deepEqual(calls,[])
 })
 
-test('a delayed Files restore cannot replace a later sidebar document and chat, even after restart',async t=>{
+test('selecting a sibling never looks up a different chat or rolls back a later sidebar selection',async t=>{
   const {restart,calls}=setup(t)
   const app=await restart()
   const task=app.library.newDocument(), history=randomUUID(), current=randomUUID()
@@ -1206,16 +1260,12 @@ test('a delayed Files restore cannot replace a later sidebar document and chat, 
   const older=join(view.workspace.folder,'提纲.md')
   writeFileSync(older,'旧选择')
   writeFileSync(join(view.workspace.folder,'正文.md'),'最后选择')
-  const lookup=Promise.withResolvers()
-  app.bridge.preferredThread=()=>lookup.promise
+  app.bridge.preferredThread=async()=>{calls.push('lookup');return {id:history}}
   const file=await manage(app,older,'open')
-  const pending=app.fileSelection.pending
   const local=app.resolveView(new URL(file.url).pathname.split('/')[2])
-  assert.equal(app.state(local).session.status,'connecting')
+  assert.equal(app.state(local).session.status,'connected')
   const selected=await app.pageRequest(view,view.key,'select',{documentId:view.doc.id,name:'正文.md'})
   assert.equal(selected.text,'最后选择')
-  lookup.resolve({id:history})
-  await pending
   assert.equal(view.doc.name,'正文.md')
   assert.equal(task.data.current,current)
   assert.equal(app.state(local).text,'旧选择')
@@ -1226,6 +1276,7 @@ test('a delayed Files restore cannot replace a later sidebar document and chat, 
   assert.equal(restored.text,'最后选择')
   assert.equal(next.current.task.data.current,current)
   assert(!calls.includes('create'))
+  assert(!calls.includes('lookup'))
 })
 
 test('the native editor follows its document through renames and moves until it is trashed',async t=>{

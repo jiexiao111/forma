@@ -8,6 +8,7 @@ import {collectReadonly} from './readonly-delivery.mjs'
 import { checkDirectory } from './desktop-move.mjs'
 import {regenerate} from './regenerate.mjs'
 import { reviewContext, taskReview, taskPendingCount, openReviewDocument } from './task-review.mjs'
+import {browseFolder, chooseFolder, pickedFolder, browserSessions, browserAction} from './folder-browser.mjs'
 import { Workspace } from './workspace.mjs'
 import { missingDocument, openingDocument } from './open-document.mjs'
 import { finishCleanup, sweepWorktrees } from './worktree-cleanup.mjs'
@@ -18,7 +19,7 @@ import { publishIndex } from './index-review.mjs'
 import { managedReferences } from './material-reader.mjs'
 import { canRenameFolder } from './rename.mjs'
 import { requestRelocation, resolveRelocation } from './move.mjs'
-import { folderParent, listFolders, openFolder, recentDirectory, removeFromList, resolveFolder, switchFolder } from './recent-folders.mjs'
+import { folderParent, listFolders, openFolder, recentDirectory, removeFromList, resolveFolder, folderChoice } from './recent-folders.mjs'
 import { askTrash, moveToTrash, resolveTrash } from './trash.mjs'
 import path from 'node:path'
 import { mkdir } from 'node:fs/promises'
@@ -86,7 +87,7 @@ export class Workbench {
       urlFor(id){return origin+'/d/'+this.keyFor(id)+'/'},
       get key(){return this.keyFor(doc.data.current)},
       get url(){return this.urlFor(doc.data.current)},
-      connections:new Map(),checking:new Map(),seenPages:new Map(),watching:new Map(),reading:new Set(),lastVisible:0,
+      browsers:new Map(),connections:new Map(),checking:new Map(),seenPages:new Map(),watching:new Map(),reading:new Set(),lastVisible:0,
       // A pending switch belongs to the task. Never replace the previous
       // chat's live status with a snapshot when a switch fails or is cancelled.
       get connecting(){return !!this.sessionOperation},
@@ -117,7 +118,7 @@ export class Workbench {
     const {threadId}=pageBinding(this,view,key)
     if (!view.connecting && threadId && threadId===view.task.data.current &&
         view.session.status==='offline' && !view.session.message) void this.connect(view,'resume',{page:threadId})
-    return view
+    return view.browsers.get(key) ?? view
   }
   async connect(view, action='resume', options={}) {
     if (view.connecting) throw new Failure('正在连接当前任务，请稍候。',409)
@@ -285,12 +286,17 @@ export class Workbench {
     const {task:d}=v
     const currentId=page ? page.threadId : d.data.current
     const binding=d.data.sessions.find(s=>s.id===currentId)
-    const history=d.data.sessions.filter(s=>s.id!==currentId).map(s=>({
+    const sessions=v.source ? [...browserSessions(this,v).values()].map(item=>item.session) : d.data.sessions
+    const browsing=v.source && {
+      browsing:true,sessionFolder:v.sessionFolder && path.basename(v.sessionFolder),
+      canLink:v.sessionFolder!==v.listing.folder && !page?.needsSelection && currentId===d.data.current && !!currentId
+    }
+    const history=sessions.filter(s=>s.id!==currentId).map(s=>({
       id:s.id,title:sessionTitle(s),kind:sessionKind(s)
     }))
     return {...v.connectionFor(currentId),kind:binding && sessionKind(binding),currentId,
       currentTitle:binding && '当前'+sessionTitle(binding),detached:!!d.data.detached,
-      history,url:this.link(v,currentId),canReadLabels:!!this.bridge.sessionLabels,
+      history,...browsing,url:this.link(v,currentId),canReadLabels:!!this.bridge.sessionLabels,
       ...(page?.pinned ? {pageId:currentId} : {}),
       ...(page?.needsSelection ? {needsSelection:true,canDetect:!!this.detectSession && !!this.bridge.sessionLabels,
         foregroundEpoch:this.foregroundEpoch} : {})}
@@ -324,12 +330,15 @@ export class Workbench {
       state.notice=[state.notice,v.directoryCheck.warning].filter(Boolean).join(' ')
     }
     v.workspace.mirror()
-    return {...state,folder:v.workspace.name,directory:v.workspace.directory,folderBound:v.workspace.bound,materialScope:materialScope(v),
+    const listing=v.listing ?? v.workspace
+    const directory=listing===v.workspace ? v.workspace.directory :
+      [v.workspace.name,v.workspace.directory].filter(Boolean).join('/')
+    return {...state,folder:listing.name,directory,folderBound:v.workspace.bound,materialScope:materialScope(v),
       taskPendingCount:v.workspace.bound ? taskPendingCount(v) : undefined,
       materialRevision:v.materialRevision,
       images:imageReferences(v,state.version),imageWindow:!!this.notify,
-      folderParent:v.doc.empty && !v.workspace.bound ? undefined : folderParent(v.workspace.folder,this.recentRoots,this.library),
-      canRenameFolder:canRenameFolder(v.workspace),
+      folderParent:v.doc.empty && !listing.bound ? undefined : folderParent(listing.folder,this.recentRoots,this.library),
+      canRenameFolder:canRenameFolder(listing),listingId:v.listing?.owner.id,
       session}
   }
   visible(v,id=v.task?.data.current) {
@@ -346,7 +355,7 @@ export class Workbench {
   #selectedDocument(v) {
     // Invalidate older opens still checking Codex without reordering recent tasks.
     this.openOrder++
-    this.current=v
+    if (!v.source) this.current=v
   }
   async request(v,op,body,pageKey) {
     let indexWarning, savedVersion
@@ -359,6 +368,15 @@ export class Workbench {
     }
     if (v.doc.empty && ['save','decide'].includes(op)) {
       throw new Failure('请先选择文档。',409)
+    }
+    const listing=v.listing ?? v.workspace
+    const navigation=v.listing && v.listing!==v.workspace ? Object.create(v,{workspace:{value:listing},doc:{get:()=>v.doc}}) : v
+    if (body.listingId && body.listingId!==v.listing?.owner.id) throw new Failure('目录已变化，请重新选择。',409)
+    if (v.source) {
+      if (['session','linkfolder','returnfolder'].includes(op)) return browserAction(this,v,pageKey,op,body)
+      if (['sessionarchive','unbind','reconnect','bindoptions','bindsession','openincodex','regenerate'].includes(op)) {
+        throw new Failure('请先返回当前会话的任务。',409)
+      }
     }
     switch(op) {
       case 'imagewindow': {
@@ -373,12 +391,16 @@ export class Workbench {
       }
       case 'folders': case 'tasks': return {folders:await listFolders(this,v,op==='tasks')}
       case 'removerecent': case 'removetask': return removeFromList(this,v,body,op==='removetask')
-      case 'trashfolder': case 'trashdocument': return askTrash(this,v,op==='trashfolder',body)
+      case 'trashfolder': case 'trashdocument': return askTrash(this,navigation,op==='trashfolder',body)
       case 'movefolder': case 'movedocument':
-        requestRelocation(this,v,op,body)
+        requestRelocation(this,navigation,op,body)
         return {ok:true}
-      case 'switchfolder': return switchFolder(this,v,body)
-      case 'documents': return v.workspace.documentMenu(body.directoryKey)
+      case 'switchfolder': {
+        const key=pageKey ?? v.key
+        const target=browseFolder(this,v,key,folderChoice(this,v,body).folder)
+        return {state:this.state(target,pageBinding(this,target,key))}
+      }
+      case 'documents': return listing.documentMenu(body.directoryKey)
       case 'bindoptions': return bindOptions(this,v,body)
       case 'bindsession':
         await bindSession(this,v,body)
@@ -386,9 +408,10 @@ export class Workbench {
       case 'sessionlabels': {
         // Use only this task's bindings. Recheck after the asynchronous lookup.
         const task=v.task, doc=v.doc
-        const labels=await this.bridge.sessionLabels(task.data.sessions.slice())
+        const sessions=()=>v.source ? [...browserSessions(this,v).values()].map(item=>item.session) : task.data.sessions.slice()
+        const labels=await this.bridge.sessionLabels(sessions())
         if (v.task!==task || v.doc!==doc) return {labels:[]}
-        const bound=new Set(task.data.sessions.map(s=>s.id))
+        const bound=new Set(sessions().map(s=>s.id))
         return {labels:labels.filter(s=>bound.has(s.id)).map(({id,title,project,archived})=>({
           id,title,project,...(typeof archived==='boolean' ? {archived} : {})
         }))}
@@ -399,11 +422,10 @@ export class Workbench {
         this.current=v
         return {ok:true}
       case 'renamedocument': case 'renamefolder':
-        requestRelocation(this,v,op,body)
+        requestRelocation(this,navigation,op,body)
         break
       case 'choose':
-        this.notify?.({event:'chooseFolder',docId:v.task.id,path:v.doc.empty && !v.workspace.bound ? undefined : v.workspace.folder,
-          ...(v.workspace.unbound ? {message:'选择空文件夹后，可以在工作台手动新建文档。'} : {})})
+        chooseFolder(this,v,pageKey ?? v.key)
         return {ok:true}
       case 'reveal':
         if (body.scope!==undefined && body.scope!==materialScope(v)) throw new Failure('素材库已切换，请刷新列表。',409)
@@ -411,11 +433,18 @@ export class Workbench {
         return {ok:true}
       case 'select': case 'create':
         if (v.connecting || !body.documentId) throw new Failure('请先确认当前文档。',409)
-        if (op==='create' && this.library.isDraftRoot(v.workspace.folder)) {
+        if (op==='create' && this.library.isDraftRoot(listing.folder)) {
           await this.prepareDrafts()
           if (v.connecting || v.doc.id!==body.documentId) throw new Failure('工作台已切换，请重新确认当前文档。',409)
         }
-        v.workspace.select(body.name,op==='create',body.directoryKey)
+        if (v.source?.workspace.bound && v.source.workspace.folder===listing.folder) {
+          v.source.workspace.selectFrom(listing,body.name,op==='create',body.directoryKey)
+          v.source.browsers.delete(pageKey)
+          v=v.source
+        } else {
+          listing.select(body.name,op==='create',body.directoryKey)
+          if (v.source) v.workspace=listing
+        }
         this.#selectedDocument(v)
         break
       case 'save': savedVersion=v.doc.save(body); break
@@ -774,6 +803,10 @@ export class Workbench {
       resolveTrash(this,cmd.decision)
       return this.list()
     }
+    if (cmd.action==='browseFolder') {
+      pickedFolder(this,cmd)
+      return this.list()
+    }
     if (cmd.action==='bindFolder') {
       const v=this.views.get(cmd.docId)
       if (!v) throw new Failure('请重新打开工作台后再选择文件夹。')
@@ -932,6 +965,7 @@ export class Workbench {
     const {doc}=v
     v.workspace.recordOpen(order,v.session.status==='connected')
     this.current=v
+    v.browsers.delete(v.key)
     clearTimeout(v.fallback)
     const deep=useBrowser ? null : this.link(v)
     const browserUrl=v.url

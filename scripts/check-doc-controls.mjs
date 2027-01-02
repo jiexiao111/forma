@@ -43,9 +43,10 @@ export function checkDocumentedControls(pages,read,report,html,buttons) {
   const bulk=[...pending,...batch,...conflict,...windowName,
     ...captures(task,/node\('summary','([^']+)'\)/g),
     ...captures(app,/total == null \? '(.)' : number\.format\(total\)/g)]
+  const fileSessionButtons=captures(files,/codex\.title\s*=.*?creating \? "([^"]+)" : "([^"]+)"/g)
   const controls=[
     ['协作改稿/README',pending],
-    ['开始写作/打开文档',[...windowName,...projectActions,
+    ['开始写作/打开文档',[...windowName,...projectActions,...fileSessionButtons,
       ...captures(mac,/add\(menu, "([^"]+)", "[^"]+", #selector\(createDraft\)/g)]],
     ['编辑与排版/README',[...modes,...saved,...windowName]],
     ['协作改稿/逐条审阅',[...pending,...reviewActions]],
@@ -56,12 +57,12 @@ export function checkDocumentedControls(pages,read,report,html,buttons) {
     ['编辑与排版/切换模式与快捷键',[...modes,...saved,...comments,...windowName,...ids('reload','overwrite'),
       ...captures(app,/byId\('reload'\),\s*switched\s*\?\s*'([^']+)'/g)]],
     ['编辑与排版/引用素材',materialActions],
-    ['管理任务与文件/切换任务与文档',[...ids('newFile','allTasks','pickFolder'),
+    ['管理任务与文件/切换任务与文档',[...ids('newFile','allTasks','pickFolder','returnFolder','linkFolder'),
       ...captures(mac,/dialog\.addButton\(withTitle: "([^"]+)"/g)]],
     ['管理任务与文件/整理与删除',[...windowName,...ids('allTasks'),...fileActions,...menus,
       ...captures(files,/add\(row\.folder \? "([^"]+)" : "([^"]+)"|restore\.setAccessibilityLabel\("([^"]+)"\)/g)]],
     ['管理任务与文件/浏览所有文件',[...windowName,...modes,...pending,...nativeModes,...ids('closeFileViewer','backFile'),
-      ...captures(files,/codex\.title\s*=.*?creating \? "([^"]+)" : "([^"]+)"/g),
+      ...fileSessionButtons,
       ...captures(files,/let create = menu\.addItem\(withTitle: "([^"]+)"/g),
       ...captures(source('web/zoom.js'),/id="fitImage"[^>]*>([^<]+)/g),
       ...captures(mac,/add\(menu, "([^"]+)" \+ appName, "power"/g).map(prefix=>prefix+'Forma')]],

@@ -60,7 +60,6 @@ test('periodic removal retires only the merged worktree and its file and chat UR
     doc.suggest(doc.synced,[{before:'正文',after:managed}],managed)
     const view=app.view(doc)
     const {url}=await openFile(app,path)
-    await app.fileSelection.pending
     assert.equal((await get(url)).id,doc.id)
     return {doc,folder,path,ordinary,managed,urls:[url,view.urlFor(null),view.urlFor(ordinary),view.urlFor(managed)]}
   }
@@ -113,7 +112,6 @@ test('retiring a task created from an ordinary draft preserves the original file
   draft.save({version:draft.state().version,text:'独立草稿'})
   draft.suggest(draft.synced,[{before:'草稿',after:'待审稿'}],thread)
   const {url}=await openFile(app,draft.path)
-  await app.fileSelection.pending
   const view=app.view(draft), taskURL=view.url
   view.workspace.bind(old)
   assert.equal((await get(taskURL)).text,'同一份正文')

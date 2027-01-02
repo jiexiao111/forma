@@ -689,20 +689,27 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
         submit(.open, row, review: (target, state))
     }
 
+    // Native picker and recent items can name a file outside the current tree.
+    func openPicked(_ path: String) {
+        submit(FileRequest(operation: .openPicked, path: path, folder: false, name: nil))
+    }
+
     private func submit(_ operation: FileRequest.Operation, _ row: FileRow, name: String? = nil,
                         review: (id: String, state: String)? = nil) {
-        let request = FileRequest(operation: operation, path: row.path, folder: row.folder, name: name,
-                                  docId: review?.id)
-        if operation == .open {
+        submit(FileRequest(operation: operation, path: row.path, folder: row.folder, name: name,
+                           docId: review?.id), review: review)
+    }
+
+    private func submit(_ request: FileRequest, review: (id: String, state: String)? = nil) {
+        if request.operation.opensFile {
             pendingOpen?.cancel()
             pendingReview = review
-            requestedPath = row.path
+            requestedPath = request.path
             pendingOpen = Task { [weak self] in
                 // Arrow-key navigation should load only the final selection.
                 try? await Task.sleep(nanoseconds: 70_000_000)
                 guard !Task.isCancelled, let self, !self.closing else { return }
-                // Opening a row also selects its task's working copy. Never
-                // switch the conversation context if this editor cannot save.
+                // Keep the current editor in place if its changes cannot be saved.
                 if self.activePath != request.path, !(await self.editor.save()) {
                     guard !Task.isCancelled else { return }
                     self.requestedPath = nil
@@ -723,6 +730,7 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
         pendingOpen?.cancel()
         pendingOpen = Task {
             guard !Task.isCancelled else { return }
+            defer { if request.operation == .openPicked && !Task.isCancelled { reloadFiles() } }
             guard let address = response.url, let id = response.docId, review == nil || review?.id == id else {
                 requestedPath = nil
                 filter()
@@ -738,7 +746,7 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
             guard saved else { filter(); return }
             activePath = path
             editor.display(address: address, id: id, reviewState: review?.state)
-            if review != nil {
+            if review != nil || request.operation == .openPicked {
                 revealParents(of: path)
                 filter()
                 if !query.isEmpty, selection?.path != path {

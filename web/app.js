@@ -94,9 +94,9 @@ async function request(route, data, signal) {
   if (pageExpired) throw new Error(expiredMessage)
   const path = location.pathname
   let res
-  const body = data ? JSON.stringify({...data, documentId:saved?.id}) : undefined
+  const body = data ? JSON.stringify({...data, documentId:saved?.id,listingId:saved?.listingId}) : undefined
   // Leave time for a one-time native project choice before Codex connects.
-  const mayPrompt=['switchfolder','sessionarchive','reconnect'].includes(route) ||
+  const mayPrompt=['linkfolder','sessionarchive','reconnect'].includes(route) ||
     route==='session' && data?.action==='new' && saved.session.needsSelection
   const timeout=AbortSignal.timeout(mayPrompt ? 155000 : route==='regenerate' ? 145000 : data && route!=='sessiondetect' ? 35000 : 10000)
   try {
@@ -178,7 +178,11 @@ async function changeDocument(action,name,context) {
       await request(action,{...target,version:saved.version})
       return
     }
-    // Restoring a chat opens its own page. A first binding stays on this one.
+    if (action==='returnfolder' || action==='linkfolder') {
+      const result=await request(action,{currentId:saved.session.currentId})
+      if (action==='returnfolder') receive(result,'switch')
+      return
+    }
     if (action==='switchfolder') {
       const result=await request(action,{folderKey:name})
       if (result.state) receive(result.state,'switch')
@@ -541,7 +545,7 @@ function renderSession(labelsChanged = false) {
   const s = saved.session || {}
   const sourceName=[saved.folderBound && saved.directory,saved.name].filter(Boolean).join('/')
   editor?.setComments(saved.empty ? null : saved.id,saved.comments,commentTarget(),sourceName)
-  const bound = s.bound || s.currentId || s.history?.length
+  const bound = s.bound || s.currentId || (!s.browsing && s.history?.length)
   const recovering = s.status === 'offline' && s.retrying && s.currentId
   const status = offline ? 'failed' : sessionPending === true || recovering ? 'connecting'
     : s.needsSelection ? 'unselected'
@@ -566,6 +570,7 @@ function renderSession(labelsChanged = false) {
   const desc = byId('sessionDesc')
   const hint = s.currentId && kind === 'ordinary' ? '能否直接修改文件取决于 Codex 设置。' : ''
   const message = status === 'connecting' ? '' : offline ? '工作台已断开，请先恢复连接。'
+    : s.browsing ? (s.currentId ? '浏览其他文件夹不会改变当前会话的文件权限。' : '正在独立浏览，选择会话后才会连接。')
     : identifying ? '正在识别当前会话，也可以在下方手动选择。'
     : s.needsSelection ? detectionHint(detectReason)
     : kind === 'readonly' && s.currentId ? '正文先审阅。建文件夹、保存文本素材无需确认。'
@@ -606,13 +611,15 @@ function renderSession(labelsChanged = false) {
   const url = /^(codex:\/\/threads\/)[\da-f-]+(\?|$)/i.test(s.url || '') ? s.url : ''
   const open = byId('openThread')
   const inBrowser = new URLSearchParams(location.search).get('surface') === 'browser'
-  open.hidden = !inBrowser || !url || !online
+  open.hidden = !!s.browsing || !inBrowser || !url || !online
   if (url) open.href = url
   else open.removeAttribute('href')
-  const selectionOnly = !!s.needsSelection || pageExpired
+  const selectionOnly = !!s.browsing || !!s.needsSelection || pageExpired
   byId('reconnect').hidden = selectionOnly || online || status === 'deleted' || !!s.detached
   byId('bindThread').hidden = selectionOnly
-  byId('newThread').hidden = pageExpired
+  byId('returnFolder').hidden = !s.browsing
+  byId('linkFolder').hidden = !s.canLink
+  byId('newThread').hidden = !!s.browsing || pageExpired
   const disabled = !!sessionPending || offline || status === 'connecting' || !!external
   binding.update(selectionOnly || disabled || deciding || switching,sessionPending)
   byId('newThread').disabled = pageExpired || disabled || deciding || switching
@@ -632,6 +639,7 @@ function renderSession(labelsChanged = false) {
     setPanel(false)
     byId('connection').focus()
   }
+  updateText(byId('history').querySelector('h2'),s.sessionFolder ? '历史会话（含「'+s.sessionFolder+'」）' : '历史会话')
   byId('history').hidden = !previous.length
   if (list.dataset.key !== key) {
     list.dataset.key = key
@@ -676,6 +684,7 @@ function renderSession(labelsChanged = false) {
     more.disabled = selectionOnly || actionsDisabled
     more.hidden = selectionOnly
   }
+  byId('returnFolder').disabled = byId('linkFolder').disabled = actionsDisabled
   updateSessionMenu(actionsDisabled)
   for (const link of list.querySelectorAll('a')) link.setAttribute('aria-disabled',String(disabled || deciding || switching))
   void refreshLabels()
@@ -691,6 +700,7 @@ function edited(text) {
 function receive(state, cause = 'poll', reviewIndex = 0) {
   const initial = !saved
   const changedFile = !initial && state.id !== saved.id
+  const changedListing = !initial && state.listingId && state.listingId!==saved.listingId
   const changedLibrary = !initial && (state.materialScope !== saved.materialScope || state.directory !== saved.directory)
   if (changedFile || changedLibrary || !state.session?.needsSelection || !state.session.canDetect) {
     cancelDetection()
@@ -757,6 +767,10 @@ function receive(state, cause = 'poll', reviewIndex = 0) {
   }
   if (!initial && !changedFile) editor.setImages(state.images)
   workspace.show(state)
+  if (changedListing) {
+    if (onMaterials) byId('writeTab').click()
+    queueMicrotask(()=>{ if (!switching && saved.id===state.id && !document.hidden) byId('filesButton').click() })
+  }
   if (state.showDocument && onMaterials) byId('writeTab').click()
   if (initial || changedFile) {
     const noFolder=state.empty && !state.folderBound
@@ -801,7 +815,7 @@ function receive(state, cause = 'poll', reviewIndex = 0) {
 
 function commentTarget() {
   const s=saved?.session
-  if (saved?.empty || pageExpired || offline || external || s?.needsSelection || s?.detached ||
+  if (s?.browsing || saved?.empty || pageExpired || offline || external || s?.needsSelection || s?.detached ||
       s?.status!=='connected') return null
   if (saved.local) return surface==='files' && s.bound ? s.commentToken : null
   return s.pageId===s.currentId ? s.pageId : null
@@ -819,7 +833,7 @@ async function commentRequest(route,data,id) {
 // confirm the random marker generated by this particular page instance.
 function canDetectSession() {
   const s=saved?.session
-  return s?.needsSelection && s.canDetect && !s.pageId && !s.currentId &&
+  return !s?.browsing && s?.needsSelection && s.canDetect && !s.pageId && !s.currentId &&
     sidebar && !['browser','files'].includes(new URLSearchParams(location.search).get('surface')) &&
     !document.hidden && !pageExpired && !offline && !external && !refreshingApp &&
     !writing && !switching && !deciding && !sessionPending && !creatingThread
@@ -1290,6 +1304,12 @@ byId('openThread').onclick = () => {
   // Keep the native link navigation synchronous. Only this explicit click
   // counts as an open; the sidebar's page load and visibility polls do not.
   void request('openincodex',{}).catch(e=>inform(e.message,{fromSession:true,warning:true}))
+}
+for (const id of ['returnFolder','linkFolder']) byId(id).onclick = async () => {
+  setPanel(false)
+  byId('connection').focus()
+  try { await changeDocument(id.toLowerCase()) }
+  catch (e) { inform(e.message,{warning:true}) }
 }
 byId('reconnect').onclick = () => session('reconnect')
 byId('newThread').onclick = () => {

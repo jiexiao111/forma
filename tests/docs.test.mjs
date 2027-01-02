@@ -132,6 +132,9 @@ test('反查不同场景的旧入口，其他窗口、注释、示例和计划�
   change('web/index.html','<option value="spec">按决策复核</option>','<option value="spec">按功能</option>')
   appendFileSync(join(root,batch),'\n切换到「按决策复核」。点「需要调整」。\n')
   appendFileSync(join(root,batch),'\n点击「拒绝所选」。\n说「示例要求」。\n## 后续计划\n点「未来按钮」。\n')
+  change('web/index.html','id="returnFolder"','id="removedReturnFolder"')
+  change('web/index.html','id="linkFolder"','id="removedLinkFolder"')
+  change('mac/FilesWindow.swift',' : "在 Codex 中打开"',' : "在 Codex 中查看"')
   change('web/index.html','id="reconnect"','id="removedReconnect"')
   change('web/index.html','id="newThread"','id="removedNewThread"')
   change('mac/FilesWindow.swift','menu.addItem(withTitle: "新建会话"','menu.addItem(withTitle: "新对话"')
@@ -160,6 +163,7 @@ test('反查不同场景的旧入口，其他窗口、注释、示例和计划�
     ['切换模式与快捷键','用我的内容覆盖'],['引用素材','添加素材'],['绑定已有会话','确认改绑'],
     ['浏览所有文件','新建会话'],['更新与恢复','新建会话'],
     ['浏览所有文件','适应窗口'],['整理与删除','拷贝文件路径'],['开始写作/README','打开文档…'],
+    ['开始写作/打开文档','在 Codex 中打开'],['切换任务与文档','返回原任务'],['切换任务与文档','关联此文件夹'],
     ['整理与删除','移动到'],['编辑表格','左对齐'],
   ]) assert(reverse.some(e=>e.includes(file) && e.includes('「'+name)),file+' '+name+'\n'+errors.join('\n'))
   assert(!errors.some(e=>/未来按钮|示例要求|未找到「拒绝所选」/.test(e)))

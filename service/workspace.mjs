@@ -316,6 +316,12 @@ export class Workspace extends FileArea {
     const file=this.library.createDraftFile(name,staged)
     return this.openDocument(path.dirname(file),path.basename(file),false,staged)
   }
+  selectFrom(listing,name,create,directoryKey) {
+    if (!this.bound || this.folder!==listing.folder) throw new Failure('任务已变化，请重新选择文档。',409)
+    const key=this.#directoryKey(listing.resolveDirectory(directoryKey))
+    if (!key) throw new Failure('子目录已变化，请重新打开文档列表。',409)
+    return this.select(name,create,key)
+  }
   select(name,create=false,directoryKey) {
     const folder=create && this.unbound && directoryKey===undefined ? this.folder : this.resolveDirectory(directoryKey)
     if (create && typeof name==='string') {
