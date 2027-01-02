@@ -1,6 +1,6 @@
 import {syncBuiltinESMExports} from 'node:module'
 import test from 'node:test'
-import assert from 'node:assert/strict'
+import assert from './workbench-assert.mjs'
 import fs from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'

@@ -1,5 +1,5 @@
 import {test} from 'node:test'
-import assert from 'node:assert/strict'
+import assert from './workbench-assert.mjs'
 import {randomUUID} from 'node:crypto'
 import {execFileSync} from 'node:child_process'
 import * as fs from 'node:fs'

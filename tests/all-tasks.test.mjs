@@ -1,6 +1,6 @@
 import {folderChoice,linkFolder} from '../service/recent-folders.mjs'
 import test from 'node:test'
-import assert from 'node:assert/strict'
+import assert from './workbench-assert.mjs'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

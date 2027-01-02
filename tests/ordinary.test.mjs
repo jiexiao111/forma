@@ -1,5 +1,5 @@
 import test from 'node:test'
-import assert from 'node:assert/strict'
+import assert from './workbench-assert.mjs'
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
