@@ -52,10 +52,7 @@ async function setup(t,{busyPage,detectSession}={}) {
       if (value) archived.add(id)
       else archived.delete(id)
     },
-    async preferredThread(ids) {
-      const id=ids.find(id=>!archived.has(id))
-      return id ? {id} : {allArchived:true}
-    },
+    async isArchived(id) { return archived.has(id) },
     async activeThreadIds(ids) { return new Set(ids.filter(id=>!archived.has(id))) },
     async close() {}
   }
@@ -814,6 +811,24 @@ test('unbinding the final chat keeps the document editable without reusing the r
   assert.equal(detached.text,'独立编辑')
   assert.equal(detached.session.currentId,null)
   assert.equal(pages.length,3)
+})
+
+test('archiving a background page preserves the active page and session order through restart',async t=>{
+  const {pages,post,recent,events,restart}=await setup(t)
+  const [,two,three]=pages, before=recent(), count=events.length
+  const result=await post(two,'sessionarchive',{threadId:two.id,archived:true})
+  assert.equal(result.session.currentId,two.id)
+  assert.equal(result.session.status,'archived')
+  assert.equal(result.openUrl,undefined)
+  assert.deepEqual(recent(),before)
+  assert.equal((await read(three)).session.status,'connected')
+  await restart()
+  assert.equal((await read(two)).session.status,'archived')
+  assert.deepEqual(recent(),before)
+  await post(two,'sessionarchive',{threadId:two.id,archived:false})
+  assert.equal((await read(two)).session.status,'connected')
+  assert.deepEqual(recent(),before)
+  assert.equal(events.length,count)
 })
 
 test('current-row archive and unlink target page 2 even when page 3 was last opened',async t=>{

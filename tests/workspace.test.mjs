@@ -194,7 +194,7 @@ test('the last intentional folder open wins for every file even after passive ac
   assert.equal(created.length,1)
 })
 
-test('menu opens prefer the latest unarchived binding in the selected folder only',async t=>{
+test('menu opens never select a different owner after the latest binding is archived',async t=>{
   const {app,folder,ordinary,created,restart}=setup(t)
   await openDraft(app,ordinary)
   await bind(app,folder)
@@ -207,13 +207,15 @@ test('menu opens prefer the latest unarchived binding in the selected folder onl
   await app.command({action:'newDraft'}) // unrelated task
   const next=await restart()
   const lookups=[]
-  next.bridge.preferredThread=async ids=>{lookups.push(ids);return {id:ids.find(id=>id!==last)}}
-  assert.equal(await menuThread(next,join(folder,'B.md')),middle)
-  await open(next,last)
+  next.bridge.isArchived=async id=>{lookups.push(id);return id===last}
+  const result=await next.command({action:'open',path:join(folder,'B.md')})
+  assert.equal(result.url,result.browserUrl)
+  assert.equal(next.current.session.status,'archived')
   assert.equal(next.current.task.data.current,last)
-  assert.deepEqual(lookups,[[last,middle,ordinary]])
-  next.bridge.preferredThread=async ()=>{throw Error('无法查询归档状态')}
-  assert.equal(await menuThread(next,join(folder,'A.md')),last)
+  assert.deepEqual(lookups,[last])
+  await assert.rejects(open(next,last),/已归档/)
+  await open(next,middle)
+  assert.equal(next.current.task.data.current,middle)
   assert.equal(created.length,3)
 })
 
@@ -237,12 +239,12 @@ test('recent document links match the visible current chat, even when it is not 
     assert.deepEqual(session.history.map(item=>item.id),[previous])
   }
   await check(ordinary,managed)
-  next.bridge.preferredThread=async()=>({id:managed})
-  await check(managed,ordinary)
+  next.bridge.isArchived=async()=>{throw Error('无法查询归档状态')}
+  await check(ordinary,managed)
   assert.equal(created.length,1)
 })
 
-test('opening by document ID checks historical sessions before changing the binding',async t=>{
+test('opening by document ID keeps an archived current chat and permits only explicit history selection',async t=>{
   const {app,folder,ordinary,created,restart}=setup(t)
   await openDraft(app,ordinary)
   await bind(app,folder)
@@ -251,20 +253,18 @@ test('opening by document ID checks historical sessions before changing the bind
   const managed=app.current.task.data.current
   const docId=app.current.doc.id
   const next=await restart()
-  next.bridge.preferredThread=async ids=>({id:ids[1]})
+  next.bridge.isArchived=async id=>id===managed
   const result=await next.command({action:'open',docId})
-  assert.equal(new URL(result.url).pathname.slice(1),ordinary)
-  assert.equal(next.current.session.kind,'ordinary')
-  const checks=[]
-  next.bridge.verify=async ({threadId,current})=>{checks.push({threadId,current});throw Error('无法核对会话')}
-  const offline=await next.command({action:'open',docId})
-  assert.equal(offline.url,offline.browserUrl)
-  assert.equal(next.current.task.data.current,ordinary)
-  assert.deepEqual(checks,[{threadId:managed,current:false}])
+  assert.equal(result.url,result.browserUrl)
+  assert.equal(next.current.session.status,'archived')
+  assert.equal(next.current.task.data.current,managed)
+  const restored=await next.request(next.current,'session',{action:'restore',documentId:docId,currentId:managed,threadId:ordinary})
+  assert.equal(restored.session.currentId,ordinary)
+  assert.equal(restored.session.kind,'ordinary')
   assert.equal(created.length,1)
 })
 
-test('all archived folder bindings start one chat on the same task and reuse it after restart',async t=>{
+test('all archived folder bindings survive restart without a new chat or a project picker',async t=>{
   const {app,folder,ordinary,created,restart}=setup(t)
   await openDraft(app,ordinary)
   await bind(app,folder)
@@ -273,58 +273,42 @@ test('all archived folder bindings start one chat on the same task and reuse it 
   const task=app.current.task, previous=task.data.current
   await app.request(app.current,'session',{action:'new'})
   const latest=task.data.current
-  const archived=[latest,ordinary,previous], lookups=[]
-  app.bridge.preferredThread=async ids=>{
-    lookups.push(ids)
-    if (ids.every(id=>archived.includes(id))) return {allArchived:true}
-  }
-  const project={id:randomUUID(),path:folder,name:'稿件'}
-  app.bridge.projects=async()=>[project]
-  const fresh=await menuThread(app,join(folder,'B.md'))
-  assert.deepEqual(lookups,[archived])
-  assert.ok(!archived.includes(fresh))
+  const lookups=[]
+  app.bridge.isArchived=async id=>{ lookups.push(id); return true }
+  let projects=0
+  app.bridge.projects=async()=>{projects++;return []}
+  const opened=await app.command({action:'open',path:join(folder,'B.md')})
+  assert.deepEqual(lookups,[latest])
+  assert.equal(opened.url,opened.browserUrl)
   assert.equal(app.current.task,task)
-  assert.equal(created.at(-1).project.id,project.id)
-  assert.deepEqual(task.data.sessions.map(s=>s.id),[fresh,latest,previous])
+  assert.deepEqual(task.data.sessions.map(s=>s.id),[latest,previous])
   const next=await restart()
-  assert.equal(await menuThread(next,join(folder,'A.md')),fresh)
-  await open(next,ordinary)
-  assert.equal(next.current.task.data.current,ordinary)
-  assert.equal(lookups.length,2)
-  assert.equal(created.length,3)
+  await next.command({action:'open',path:join(folder,'A.md')})
+  assert.equal(next.current.task.data.current,latest)
+  assert.equal(next.current.session.status,'archived')
+  assert.equal(projects,0)
+  assert.equal(created.length,2)
+  next.bridge.isArchived=async()=>false
+  assert.equal(await menuThread(next,join(folder,'A.md')),latest)
+  assert.equal(next.current.session.status,'connected')
+  assert.equal(created.length,2)
 })
 
-test('a late archive lookup cannot start a second chat after an overlapping open',async t=>{
+test('a late archive lookup cannot replace a newer document selection',async t=>{
   const {app,folder,ordinary,created}=setup(t)
   await openDraft(app,ordinary)
   await bind(app,folder)
   const pending=Promise.withResolvers()
-  app.bridge.preferredThread=()=>pending.promise
+  app.bridge.isArchived=()=>pending.promise
   const slow=app.command({action:'open',path:join(folder,'A.md')})
-  app.bridge.preferredThread=async ()=>({allArchived:true})
-  const fresh=await menuThread(app,join(folder,'B.md'))
-  pending.resolve({allArchived:true})
+  app.bridge.isArchived=async ()=>true
+  const opened=await app.command({action:'open',path:join(folder,'B.md')})
+  pending.resolve(true)
   await assert.rejects(slow,{status:409})
-  assert.equal(app.current.task.data.current,fresh)
-  assert.equal(app.current.doc.name,'B.md')
-  assert.equal(created.length,1)
-})
-
-test('if replacement creation fails, open offline and keep the original binding for retry',async t=>{
-  const {app,folder,ordinary}=setup(t)
-  await openDraft(app,ordinary)
-  await bind(app,folder)
-  app.bridge.preferredThread=async ()=>({allArchived:true})
-  const create=app.bridge.create
-  app.bridge.create=async()=>{throw Error('无法连接 Codex')}
-  const path=join(folder,'B.md')
-  const opened=await app.command({action:'open',path})
   assert.equal(opened.url,opened.browserUrl)
-  assert.equal(app.current.session.status,'offline')
   assert.equal(app.current.task.data.current,ordinary)
-  assert.equal(app.current.doc.path,path)
-  app.bridge.create=create
-  assert.notEqual(await menuThread(app,path),ordinary)
+  assert.equal(app.current.doc.name,'B.md')
+  assert.equal(created.length,0)
 })
 
 test('the preference follows a folder rename and falls back to the next bound chat on reassignment',async t=>{

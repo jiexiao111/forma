@@ -71,7 +71,7 @@ test('all tasks restores an older draft and its selected document without wideni
   assert.equal((await recent(next,view))[0].name,target.workspace.name)
 })
 
-test('switching from recents uses an unarchived binding for the same folder and its last document',async t=>{
+test('returning to an archived task keeps its document and does not activate another binding of that folder',async t=>{
   const {app,chats,events}=setup(t)
   const older=await draft(app), latest=await draft(app)
   // Two legacy bindings have different active documents in the same folder.
@@ -82,19 +82,21 @@ test('switching from recents uses an unarchived binding for the same folder and 
   writeFileSync(loose,'')
   app.library.open({path:loose}).attach(randomUUID())
   const source=await draft(app), lookups=[]
-  app.bridge.preferredThread=async ids=>{lookups.push(ids);return {id:chats[0]}}
+  app.bridge.isArchived=async id=>{lookups.push(id);return id===chats[1]}
   const entry=(await recent(app,source)).find(f=>f.name===latest.workspace.name)
   await open(app,source,entry.key)
-  assert.deepEqual(lookups,[[chats[1],chats[0]]])
-  assert.equal(app.current,older)
+  assert.deepEqual(lookups,[chats[1]])
+  assert.equal(app.current,latest)
+  assert.equal(app.current.session.status,'archived')
   assert.equal(app.current.doc.id,latest.doc.id)
   assert.equal(app.current.doc.name,'正文.md')
-  assert.equal(new URL(events.at(-1).url).pathname,'/'+chats[0])
+  assert.equal(events.at(-1).url,latest.url)
+  assert.equal(older.task.data.current,chats[0])
   assert.equal(source.task.data.current,chats[2])
   assert.equal(chats.length,3)
 })
 
-test('all tasks creates exactly one replacement in the destination project when all chats are archived',async t=>{
+test('all tasks keeps an archived destination closed across repeated visits and restart',async t=>{
   const {app,chats,events,restart}=setup(t)
   const target=await draft(app)
   await app.request(target,'create',{name:'第二篇.md',documentId:target.doc.id})
@@ -104,39 +106,40 @@ test('all tasks creates exactly one replacement in the destination project when 
   const create=app.bridge.create, requests=[],lookups=[]
   app.bridge.projects=async()=>[project]
   app.bridge.create=async request=>{requests.push(request);return create(request)}
-  app.bridge.preferredThread=async ids=>{
-    lookups.push(ids)
-    if (ids.every(id=>archived.includes(id))) return {allArchived:true}
+  app.bridge.isArchived=async id=>{
+    lookups.push(id)
+    return archived.includes(id)
   }
   const entry=(await tasks(app,source)).find(f=>f.name===target.workspace.name)
   await open(app,source,entry.key)
-  assert.deepEqual(lookups,[[archived[1],archived[0]]])
-  assert.equal(requests[0].project.id,project.id)
+  assert.deepEqual(lookups,[archived[1]])
+  assert.equal(requests.length,0)
   assert.equal(app.current,target)
   assert.equal(target.doc.name,'第二篇.md')
-  assert.equal(new URL(events.at(-1).url).pathname,'/'+chats[3])
-  assert.deepEqual(target.task.data.sessions.map(s=>s.id),[chats[3],chats[1],chats[0]])
+  assert.equal(events.at(-1).url,target.url)
+  assert.deepEqual(target.task.data.sessions.map(s=>s.id),[chats[1],chats[0]])
   assert.equal(source.task.data.current,chats[2])
   const next=await restart()
   await next.command({action:'bindFolder',docId:next.resolveView(source.key).task.id,path:target.workspace.folder})
-  assert.equal(next.current.task.data.current,chats[3])
+  assert.equal(next.current.task.data.current,chats[1])
+  assert.equal(next.current.session.status,'archived')
   assert.equal(next.current.doc.id,target.doc.id)
-  assert.equal(requests.length,1)
-  assert.equal(lookups.length,2)
+  assert.equal(requests.length,0)
+  assert.equal(chats.length,3)
 })
 
-test('switching reuses an active historical chat, and a failed lookup keeps it selected',async t=>{
+test('a failed lookup keeps the selected conversation without consulting history',async t=>{
   const {app,chats}=setup(t)
   const target=await draft(app)
   await app.request(target,'session',{action:'new'})
   const source=await draft(app)
   const entry=(await tasks(app,source)).find(f=>f.name===target.workspace.name)
-  app.bridge.preferredThread=async ids=>({id:ids[1]})
+  app.bridge.isArchived=async ()=>false
   await open(app,source,entry.key)
-  assert.equal(target.task.data.current,chats[0])
-  app.bridge.preferredThread=async ()=>{throw Error('暂时无法读取归档状态')}
+  assert.equal(target.task.data.current,chats[1])
+  app.bridge.isArchived=async ()=>{throw Error('暂时无法读取归档状态')}
   await open(app,source,entry.key)
-  assert.equal(target.task.data.current,chats[0])
+  assert.equal(target.task.data.current,chats[1])
   assert.equal(chats.length,3)
 })
 
@@ -145,10 +148,10 @@ test('a late archive result cannot create a chat after a newer task switch',asyn
   const target=await draft(app), other=await draft(app), source=await draft(app)
   const list=await recent(app,source)
   const pending=Promise.withResolvers()
-  app.bridge.preferredThread=async ids=>ids.includes(chats[0]) ? pending.promise : undefined
+  app.bridge.isArchived=async id=>id===chats[0] ? pending.promise : false
   const late=open(app,source,list.find(f=>f.name===target.workspace.name).key)
   await open(app,source,list.find(f=>f.name===other.workspace.name).key)
-  pending.resolve({allArchived:true})
+  pending.resolve(true)
   await assert.rejects(late,{status:409})
   assert.equal(app.current,other)
   assert.equal(events.filter(e=>e.event==='openWorkbench').length,1)

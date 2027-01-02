@@ -681,3 +681,321 @@ test('returning to the source directory leaves the displayed document until an e
   assert.equal(selected.session.browsing,undefined)
   assert.equal(page(),a)
 })
+
+test('a Skill sidebar binds on folder choice, before selecting a document, and reopens the same task',async t=>{
+  const {app,root,events,restart}=await setup(t)
+  const threadId=randomUUID(), a=join(root,'甲','任务'), b=join(root,'乙','任务')
+  for (const folder of [a,b]) {
+    mkdirSync(folder,{recursive:true})
+    writeFileSync(join(folder,'已有.md'),folder===a ? '甲' : '乙')
+  }
+  const cli=(action,body={})=>app.fromThread({threadId,action,...body})
+  await cli('open')
+  const {key,url}=app.current
+  const page=()=>app.resolveView(key)
+  const request=(op,body={})=>app.pageRequest(page(),key,op,{documentId:page().doc.id,listingId:app.state(page()).listingId,...body})
+  const pick=async path=>{
+    await request('choose')
+    const {event,docId}=events.at(-1)
+    assert.equal(event,'chooseFolder')
+    await app.command({action:'browseFolder',docId,path})
+  }
+  assert.equal((await cli('documents')).bound,false)
+  await pick(a)
+  const first=await cli('documents')
+  assert(first.bound && first.scope && first.empty)
+  assert.equal(page().workspace.folder,a)
+  assert.deepEqual(first.documents.map(d=>[d.name,d.current]),[['已有.md',false]])
+  assert.equal((await cli('read',{scope:first.scope,name:'已有.md'})).text,'甲')
+  const create={scope:first.scope,directories:['子目录'],documents:[{name:'子目录/新稿.md',create:true,text:'建议'}]}
+  assert.equal((await cli('batch',create)).documents[0].added,1)
+  assert.equal(readFileSync(join(a,'子目录/新稿.md'),'utf8'),'')
+  assert(page().doc.empty)
+  await request('select',{name:'已有.md'})
+  const second=await cli('documents')
+  assert.equal(second.scope,first.scope)
+  assert.equal(second.documents[0].current,true)
+  assert.equal((await cli('read')).text,'甲')
+  for (let i=0;i<2;i++) {
+    assert.equal((await cli('open')).document,'已有.md')
+    assert.equal(events.at(-1).browserUrl,url)
+    assert.equal(page().doc.path,join(a,'已有.md'))
+  }
+  await pick(b)
+  const other=await cli('documents')
+  assert(other.bound && other.outsideTask && other.scope!==first.scope)
+  assert.equal(other.documents[0].current,false)
+  const retained=await cli('open')
+  assert.equal(retained.outsideTask,true)
+  assert.equal(page().doc.path,join(a,'已有.md'))
+  assert.equal(page().listing.folder,b)
+  await request('save',{version:app.state(page()).version,text:'甲原稿'})
+  assert.equal(readFileSync(join(a,'已有.md'),'utf8'),'甲原稿')
+  assert.equal((await cli('read',{scope:other.scope,name:'已有.md'})).text,'乙')
+  await assert.rejects(cli('batch',create),{status:409})
+  await assert.rejects(cli('read'),/选择文档/)
+  assert.deepEqual(readdirSync(b),['已有.md'])
+  await cli('batch',{scope:other.scope,directories:['仅乙']})
+  assert.deepEqual(readdirSync(b).sort(),['仅乙','已有.md'])
+  await cli('open',{name:'已有.md'})
+  assert.equal(page().doc.path,join(b,'已有.md'))
+  const next=await restart()
+  await next.fromThread({threadId,action:'open'})
+  assert.equal(next.current.url,url)
+  assert.equal(next.current.doc.path,join(b,'已有.md'))
+  assert.equal((await next.fromThread({threadId,action:'documents'})).scope,other.scope)
+})
+
+test('choosing a recent task from an ordinary sidebar keeps the other conversation isolated',async t=>{
+  const {app,events}=await setup(t)
+  const other=await draft(app), original=other.doc, previous=other.task.data.current
+  const threadId=randomUUID()
+  await app.fromThread({action:'open',threadId})
+  const {url}=app.current
+  const before=app.current.doc.id
+  const {folders}=await (await post(url,'tasks',{documentId:before})).json()
+  const folderKey=folders.find(f=>f.name===other.workspace.name).key
+  const {state}=await (await post(url,'switchfolder',{documentId:before,folderKey})).json()
+  assert(state.empty && state.folderBound && state.listingId)
+  assert(state.session.history.some(s=>s.id===previous && s.external))
+  assert.equal(state.session.currentId,threadId)
+  const {bound,scope}=await app.fromThread({action:'documents',threadId})
+  assert(bound && scope)
+  assert.equal((await post(url,'create',{documentId:before,name:'过期'})).status,409)
+  assert.equal((await post(url,'create',{documentId:state.id,listingId:state.listingId,name:'新篇'})).status,200)
+  await app.fromThread({action:'open',threadId})
+  assert.equal(events.at(-1).browserUrl,url)
+  assert.equal(app.current.doc.name,'新篇.md')
+  assert.equal(other.task.data.current,previous)
+  assert.equal(other.doc,original)
+  const selected=app.state(app.current)
+  const restore=await post(url,'session',{action:'restore',documentId:selected.id,listingId:selected.listingId,currentId:threadId,threadId:previous})
+  assert.equal(restore.status,200)
+  assert.equal(app.current,other)
+  assert.equal(other.doc,original)
+})
+
+test('only the choosing ordinary page moves out of a shared task, keeping its pinned URL',async t=>{
+  const {app,root,events,restart}=await setup(t)
+  const original=await draft(app), sibling=original.task.data.current
+  const oldKey=original.key, oldFolder=original.workspace.folder
+  const copy=join(original.task.cwd,'current.md'), before=readFileSync(copy)
+  const threadId=randomUUID()
+  app.library.bindSession(original.task,{kind:'ordinary',id:threadId,seen:[],createdAt:Date.now()})
+  await app.fromThread({action:'open',threadId})
+  const {url,key}=original
+  const folder=join(root,'新目录')
+  mkdirSync(folder)
+  writeFileSync(join(folder,'乙.md'),'新任务')
+  const call=async(op,body={})=>{
+    const page=app.resolveView(key)
+    return app.pageRequest(page,key,op,{documentId:page.doc.id,listingId:app.state(page).listingId,...body})
+  }
+  await call('choose')
+  await app.command({action:'browseFolder',docId:events.at(-1).docId,path:folder})
+  assert.equal(app.resolveView(oldKey),original)
+  assert.equal(original.workspace.folder,oldFolder)
+  assert.deepEqual(original.task.data.sessions.map(s=>s.id),[sibling])
+  const {scope,outsideTask}=await app.fromThread({action:'documents',threadId})
+  assert(scope && outsideTask)
+  const shown=await app.pageState(app.resolveView(key),key,true)
+  assert.equal(shown.folder,'新目录')
+  assert.equal(shown.id,original.doc.id)
+  assert(shown.session.selectedRoot)
+  const opened=await call('select',{name:'乙.md',listingId:shown.listingId})
+  assert.equal(opened.text,'新任务')
+  assert.equal(opened.session.currentId,threadId)
+  assert.deepEqual(readFileSync(copy),before)
+  assert.equal((await app.fromThread({action:'read',threadId})).text,'新任务')
+  const next=await restart()
+  await next.fromThread({action:'open',threadId})
+  assert.equal(next.current.url,url)
+  assert.equal(next.current.doc.path,join(folder,'乙.md'))
+  assert.equal(next.resolveView(oldKey).workspace.folder,oldFolder)
+  assert.deepEqual(readFileSync(copy),before)
+})
+
+test('picker failure keeps the old binding and a later return restores the same review scope',async t=>{
+  const {app,root,restart,events}=await setup(t)
+  const threadId=randomUUID(), a=join(root,'甲'), b=join(root,'乙')
+  mkdirSync(a)
+  mkdirSync(b)
+  await app.fromThread({action:'open',threadId})
+  const {key}=app.current
+  const choose=async(instance,path)=>{
+    const v=instance.resolveView(key)
+    await instance.pageRequest(v,key,'choose',{documentId:v.doc.id,listingId:instance.state(v).listingId})
+    return instance.command({action:'browseFolder',docId:events.at(-1).docId,path})
+  }
+  await choose(app,a)
+  const {scope}=await app.fromThread({action:'documents',threadId})
+  await app.fromThread({action:'batch',threadId,scope,documents:[{name:'甲.md',create:true,text:'原建议'}]})
+  const file=app.library.indexPath
+  app.library.indexPath=root
+  try { await assert.rejects(choose(app,b)) }
+  finally { app.library.indexPath=file }
+  assert.equal((await app.fromThread({action:'documents',threadId})).scope,scope)
+  assert.equal(app.resolveView(key).workspace.folder,a)
+  await choose(app,b)
+  const next=await restart()
+  await next.fromThread({action:'open',threadId})
+  assert.equal(next.current.workspace.folder,b)
+  await choose(next,a)
+  const result=await next.fromThread({action:'documents',threadId})
+  assert.equal(result.scope,scope)
+  assert.equal(result.documents[0].pending,1)
+  assert.equal(next.resolveView(key).workspace.folder,a)
+  assert.equal(next.library.index.filter(item=>item.workspace?.folder===a).length,1)
+})
+
+test('two sidebar identities can share a document, diverge, and archive independently across restart',async t=>{
+  const {app,root,restart,events,created}=await setup(t)
+  const folder=join(root,'共享')
+  mkdirSync(folder)
+  writeFileSync(join(folder,'甲.md'),'同一份文件')
+  writeFileSync(join(folder,'乙.md'),'另一个选择')
+  const open=async()=>{
+    const threadId=randomUUID()
+    await app.fromThread({threadId,action:'open'})
+    const {url,key}=app.current
+    const postPage=async(op,body={})=>{
+      const view=app.resolveView(key)
+      return app.pageRequest(view,key,op,{documentId:view.doc.id,listingId:app.state(view).listingId,...body})
+    }
+    await postPage('choose')
+    await app.command({action:'browseFolder',docId:events.at(-1).docId,path:folder})
+    const initial=await app.fromThread({threadId,action:'documents'})
+    assert(initial.empty && initial.scope)
+    await postPage('select',{name:'甲.md'})
+    return {threadId,url,key,postPage}
+  }
+  const a=await open(), b=await open()
+  assert.notEqual(a.url,b.url)
+  const doc=app.resolveView(a.key).doc
+  assert.equal(doc,app.resolveView(b.key).doc)
+  await a.postPage('save',{text:'共同更新',version:doc.state().version})
+  assert.equal((await app.fromThread({threadId:b.threadId,action:'read'})).text,'共同更新')
+  await a.postPage('select',{name:'乙.md'})
+  assert.equal(app.resolveView(b.key).doc,doc)
+  const archived=[]
+  app.bridge.setArchived=async id=>archived.push(id)
+  await a.postPage('sessionarchive',{currentId:a.threadId,threadId:a.threadId,archived:true})
+  assert.deepEqual(archived,[a.threadId])
+  assert.deepEqual(created,[])
+  assert.equal(app.resolveView(b.key).doc,doc)
+  const next=await restart()
+  await assert.rejects(next.fromThread({threadId:a.threadId,action:'open'}),/已归档/)
+  const result=await next.fromThread({threadId:b.threadId,action:'open'})
+  assert.equal(result.document,'甲.md')
+  assert.equal(next.current.url,b.url)
+  assert.equal(next.current.doc.state().text,'共同更新')
+  assert.equal(next.resolveView(a.key).doc.name,'乙.md')
+  assert.equal(next.resolveView(a.key).session.status,'archived')
+})
+
+for (const operation of ['select','create','open']) test('a shared task isolates an ordinary page on '+operation,async t=>{
+  const {app,restart}=await setup(t)
+  const original=await draft(app), previous=original.doc, other=original.key
+  const threadId=randomUUID(), folder=original.workspace.folder
+  app.library.bindSession(original.task,{kind:'ordinary',id:threadId,seen:[],createdAt:Date.now()})
+  const key=original.key
+  await app.fromThread({threadId,action:'open'})
+  const name='另一篇.md'
+  if (operation!=='create') writeFileSync(join(folder,name),'另选')
+  if (operation==='open') await app.fromThread({threadId,action:'open',name})
+  else await app.pageRequest(original,key,operation,{documentId:previous.id,name})
+  assert.equal(app.resolveView(other).doc,previous)
+  assert.equal(app.resolveView(key).doc.name,name)
+  const next=await restart()
+  await next.fromThread({threadId,action:'open'})
+  assert.equal(next.current.key,key)
+  assert.equal(next.current.doc.path,join(folder,name))
+  assert.equal(next.resolveView(other).doc.id,previous.id)
+})
+
+test('a request in verification cannot inherit the first folder grant',async t=>{
+  const {app,root,events}=await setup(t)
+  const threadId=randomUUID(), folder=join(root,'未授权')
+  mkdirSync(folder)
+  await app.fromThread({threadId,action:'open'})
+  const v=app.current
+  await app.pageRequest(v,v.key,'choose',{documentId:v.doc.id})
+  const {promise,resolve}=Promise.withResolvers()
+  app.bridge.checkOrdinary=()=>promise
+  const pending=app.fromThread({threadId,action:'documents'})
+  await app.command({action:'browseFolder',docId:events.at(-1).docId,path:folder})
+  resolve(true)
+  await assert.rejects(pending,{status:409})
+  assert((await app.fromThread({threadId,action:'documents'})).bound)
+})
+
+test('restart keeps a retained editor separate from the new folder and rejects late changes',async t=>{
+  const {app,root,events,restart,created}=await setup(t)
+  const threadId=randomUUID()
+  await app.fromThread({threadId,action:'open'})
+  const {key,url}=app.current
+  const pick=async name=>{
+    const path=join(root,name)
+    mkdirSync(path)
+    writeFileSync(join(path,'同名.md'),name)
+    const v=app.resolveView(key)
+    await app.pageRequest(v,key,'choose',{documentId:v.doc.id,listingId:app.state(v).listingId})
+    await app.command({action:'browseFolder',docId:events.at(-1).docId,path})
+  }
+  await pick('之前')
+  await app.fromThread({threadId,action:'open',name:'同名.md'})
+  const {id:documentId,listingId}=app.state(app.resolveView(key))
+  await pick('之后')
+  const next=await restart()
+  const info=await next.fromThread({threadId,action:'open'})
+  assert(info.outsideTask)
+  assert.equal(next.current.url,url)
+  const v=next.resolveView(key), state=next.state(v)
+  assert.equal(state.text,'之前')
+  assert.equal(state.folder,'之后')
+  assert.equal(documentId,state.id)
+  assert.notEqual(state.listingId,listingId)
+  for (const token of [listingId,undefined]) {
+    await assert.rejects(next.pageRequest(v,key,'create',{documentId,listingId:token,name:'过期'}),{status:409})
+  }
+  assert.deepEqual(readdirSync(join(root,'之后')),['同名.md'])
+  const log=[]
+  next.bridge.setArchived=async id=>log.push(id)
+  await next.pageRequest(v,key,'sessionarchive',{documentId,listingId:state.listingId,currentId:threadId,threadId,archived:true})
+  assert.deepEqual(log,[threadId])
+  assert.deepEqual(created,[])
+  await assert.rejects(next.fromThread({threadId,action:'documents'}),/已归档/)
+})
+
+test('opening a shared review isolates the editor without losing decision metadata',async t=>{
+  const {app,restart}=await setup(t)
+  const original=await draft(app), previous=original.doc, other=original.key
+  const threadId=randomUUID()
+  app.library.bindSession(original.task,{kind:'ordinary',id:threadId,seen:[],createdAt:Date.now()})
+  const key=original.key
+  await app.fromThread({threadId,action:'open'})
+  const {scope}=await app.fromThread({threadId,action:'documents'})
+  const name='待审.md'
+  await app.fromThread({threadId,action:'batch',scope,documents:[{name,create:true,text:'建议',decision:'review'}],
+    spec:{feature:'审阅选篇',requests:['隔离选篇'],decisions:[{id:'review',title:'切换审阅稿'}]}})
+  const review=(instance,addr)=>{
+    const v=instance.resolveView(addr)
+    return instance.pageRequest(v,addr,'taskreview',{documentId:v.doc.id})
+  }
+  const {documents:[{id,version,items}]}=await review(app,key)
+  const state=await app.pageRequest(original,key,'taskopen',{documentId:previous.id,scope,id,name,version,suggestionId:items[0].id})
+  assert.equal(state.id,id)
+  assert.equal(state.session.pageId,threadId)
+  assert.equal(app.resolveView(other).doc,previous)
+  const next=await restart()
+  await next.fromThread({threadId,action:'open'})
+  assert.equal(next.current.doc.name,name)
+  assert.equal(next.resolveView(other).doc.id,previous.id)
+  const read=await next.fromThread({threadId,action:'read',scope,name})
+  assert.equal(read.pendingEdits[0].spec.decision,'review')
+  for (const addr of [key,other]) {
+    const result=await review(next,addr)
+    assert.equal(result.scope,scope)
+    assert.equal(result.documents[0].items[0].spec.group,items[0].spec.group)
+  }
+})

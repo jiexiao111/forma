@@ -390,31 +390,15 @@ export class CodexBridge {
     return active
   }
 
-  // Absence from the active list may mean deleted or not yet indexed.
-  // Require positive archive evidence for every ID before starting over.
-  async preferredThread(ids,justArchived) {
-    const ordered=[...new Set(ids)]
-    if (!ordered.length || !ordered.every(id=>uuid.test(id))) return
-    // A successful archive RPC can precede the list index update.
-    const confirmed=ordered[0]===justArchived
-    if (confirmed) ordered.shift()
-    if (!ordered.length) return {allArchived:true}
-    const client=await this.#readClient(confirmed)
-    const scope=confirmed ? visibleThreads : undefined
-    let allArchived=true
-    for (let i=0;i<ordered.length;i+=100) {
-      const batch=ordered.slice(i,i+100)
-      const archived=await listedThreads(client,batch,true,scope)
-      if (!confirmed && i===0 && !archived.has(ordered[0])) return
-      const remaining=batch.filter(id=>!archived.has(id))
-      if (!remaining.length) continue
-      allArchived=false
-      const active=await listedThreads(client,remaining,false,scope)
-      // Forma's open order takes precedence over Codex's last update time.
-      const id=remaining.find(id=>active.has(id))
-      if (id) return {id}
-    }
-    if (allArchived) return {allArchived:true}
+  // Only a positive match for this exact ID can close its binding. A
+  // missing or unindexed chat is not evidence of another chat to resume.
+  async isArchived(id,confirmActive=false) {
+    if (!uuid.test(id)) return
+    const client=await this.#readClient(true)
+    if ((await listedThreads(client,[id],true,visibleThreads)).has(id)) return true
+    // Missing from the archive index is insufficient to reopen a closed
+    // session, especially across restarts and account changes.
+    if (confirmActive && (await listedThreads(client,[id],false,visibleThreads)).has(id)) return false
   }
 
   async setArchived(threadId,archived) {

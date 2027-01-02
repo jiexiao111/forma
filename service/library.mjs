@@ -53,6 +53,7 @@ function withCurrent(data,session) {
   const previous=rest.findIndex(s=>s.id===data.current)
   if (previous>0) rest.unshift(...rest.splice(previous,1))
   const updated={...data,current:session.id,sessions:[session,...rest]}
+  delete updated.lastOrdinary
   delete updated.detached
   delete updated.initialProjectId
   return updated
@@ -456,9 +457,11 @@ export class Library {
     if (!id) return
     const task=this.index.find(entry=>entry.id===id)
     const data=readJson(path.join(this.home,'Records',id+'.json'),null)
-    if (!data?.sessions?.some(s=>s.id===threadId && s.kind!=='ordinary')) {
+    const binding=data?.sessions?.find(s=>s.id===threadId && s.kind!=='ordinary')
+    if (!binding) {
       throw new Failure('会话关联已变化，无法读取任务文件。',409)
     }
+    if (binding.archived) throw new Failure('会话已归档，请先取消归档。',409)
     return task
   }
   managedPending(threadId,version) {
@@ -569,7 +572,7 @@ export class Library {
     if (!this.#summaries.has(info)) {
       const data=readJson(path.join(this.home,'Records',info.id+'.json'),null)
       if (!data) return
-      this.#summaries.set(info,{count:data.pending.length,parts:data.decisionParts,
+      this.#summaries.set(info,{count:data.pending.length,parts:data.decisionParts,lastOrdinary:data.lastOrdinary,
         revisions:data.sources?.map(([key])=>key)})
     }
     return this.#summaries.get(info)
@@ -636,11 +639,12 @@ export class Library {
   }
   // Commit a transfer with one index replacement. Never expose a detached
   // intermediate state to an open workbench or lose an index entry's identity.
-  #saveBindings(changes) {
+  #saveBindings(changes,additions=[]) {
     this.requireCurrentIndex()
+    const records=additions.length ? this.index.concat(additions) : this.index
     const updates=new Map()
     for (const {task,data,workspace} of changes) {
-      const info=this.index.find(item=>item.id===task.id)
+      const info=records.find(item=>item.id===task.id)
       if (!info || this.opened.get(task.id)!==task || updates.has(info)) {
         throw new Failure('任务已变化，请重新选择会话。',409)
       }
@@ -662,7 +666,7 @@ export class Library {
       }
       updates.set(info,{task,data,apply})
     }
-    const index=this.index.map(item=>updates.get(item)?.apply({...item}) ?? item)
+    const index=records.map(item=>updates.get(item)?.apply({...item}) ?? item)
     const written=[]
     try {
       for (const {task,data} of changes) {
@@ -682,6 +686,7 @@ export class Library {
       if (errors.length>1) throw new AggregateError(errors,'未能恢复原会话关联，请检查本地存储。')
       throw error
     }
+    this.index=records
     for (const [info,{task,data,apply}] of updates) {
       task.data=data
       apply(task)
@@ -690,6 +695,33 @@ export class Library {
   }
   activateSession(task,verified,workspace) {
     this.#saveBindings([{task,data:withVerifiedCurrent(task.data,verified),workspace}])
+  }
+  // Keep each folder's membership, pending reviews and other sessions in
+  // place. Only the ordinary conversation that chose the folder moves.
+  switchOrdinaryFolder(previous,threadId,workspace,movePage,staged=[]) {
+    const session=previous.data.sessions.find(s=>s.id===threadId && s.kind==='ordinary')
+    if (!session || this.ordinaryOwner(threadId)?.id!==previous.id) throw new Failure('请核对原会话。',409)
+    const remaining=this.#withoutSession(previous,threadId)
+    if (!remaining.sessions.length) remaining.lastOrdinary=threadId
+    // Reuse only our own detached record, never another task's active file.
+    const parked=this.index.find(item=>item.threadIds?.length===0 && !item.workspace?.single &&
+      !item.workspace?.closed && item.workspace?.folder===workspace.folder &&
+      (this.opened.get(item.id)?.data ?? this.#unopened(item))?.lastOrdinary===threadId)
+    const entry=parked ?? {id:randomUUID(),workspace}
+    try {
+      const target=this.record(entry)
+      if (target.data.sessions.length || parked && target.data.lastOrdinary!==threadId) throw new Failure('任务已变化。',409)
+      const data=withCurrent(target.data,session)
+      if (parked) {
+        workspace.members=[...new Set([...parked.workspace.members,...workspace.members])]
+        if (parked.workspace.scopeOwner) workspace.scopeOwner ??= parked.workspace.scopeOwner
+      }
+      movePage(target,()=>this.#saveBindings([{task:previous,data:remaining},
+        {task:target,data,workspace}],parked ? staged : [entry,...staged]))
+    } catch (error) {
+      if (!parked) this.discardStaged([entry])
+      throw error
+    }
   }
   bindSession(task,session,{previousTask,workspace,replacement}={}) {
     const id=session?.id
@@ -931,6 +963,13 @@ class Document {
     return expected
   }
   // Refreshing a page must not select the chat or reorder its siblings.
+  rememberArchive(session,archived) {
+    if (!this.data.sessions.includes(session)) throw new Failure('会话已变化，请重新选择。',409)
+    if (!!session.archived===archived) return
+    const sessions=this.data.sessions.map(s=>s===session ? {...s,archived} : s)
+    atomicWrite(this.metadata,JSON.stringify({...this.data,sessions}))
+    session.archived=archived
+  }
   rememberProject(session,project) {
     if (!project) return
     if (!this.data.sessions.includes(session) || !session.project || session.project.id!==project.id) {

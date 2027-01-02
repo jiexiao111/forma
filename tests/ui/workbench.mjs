@@ -80,10 +80,9 @@ function mockService(t) {
     if (route === './sessionarchive') {
       if (doc.archiveError) return Response.json({error:doc.archiveError},{status:409})
       doc.labels.find(item=>item.id===body.threadId).archived=body.archived
-      if (body.archived && body.threadId===doc.session.currentId) {
-        if (!doc.archiveNext) return Response.json({archived:true,warning:'当前会话已归档，其他会话状态未知。'})
-        const {session,openUrl}=await activate(doc.archiveNext,true).json()
-        return Response.json({archived:true,session,openUrl,created:doc.archiveNext.created})
+      if (body.threadId===doc.session.currentId) {
+        doc.session={...doc.session,status:body.archived ? 'archived' : 'offline',url:undefined}
+        return Response.json({archived:body.archived,session:doc.session})
       }
       return Response.json({archived:body.archived})
     }
@@ -1553,16 +1552,14 @@ test('工作台离线交互', async t => {
     assert(requests.slice(start).every(r=>r.route==='./sessionlabels' && r.documentId===doc.id))
   })
 
-  for (const [kind,notice] of [[null,'最近使用的未归档会话'],['readonly','新建只读会话'],['ordinary','新建会话，权限沿用 Codex']]) {
-    const created=!!kind
-    await t.test('归档当前会话先保存文档，再提示'+notice, async t => {
+  for (const history of [true,false]) {
+    await t.test((history ? '有' : '没有')+'历史会话时，归档当前会话先保存文档，保留原页面供用户取消归档', async t => {
       const start=trackSessionChange(t)
       const currentId='01234567-89ab-cdef-0123-456789abcdef', id=currentId.slice(0,-1)+'1'
       const next={id,title:'继续写作'}
-      doc.session={status:'connected',currentId,history:created ? [] : [next],canReadLabels:true}
+      doc.session={status:'connected',currentId,history:history ? [next] : [],canReadLabels:true}
       doc.labels=[{id:currentId,archived:false},...doc.session.history.map(item=>({...item,archived:false}))]
-      doc.archiveNext={...next,created,kind}
-      t.after(()=>{delete doc.labels; delete doc.archiveNext})
+      t.after(()=>{delete doc.labels})
       await poll()
       append('未保存的句子')
       await click('#connection')
@@ -1577,12 +1574,19 @@ test('工作台离线交互', async t => {
       assert.deepEqual(requests.slice(start).map(r=>r.route).filter(r=>r!=='./sessionlabels'),['./save','./sessionarchive'])
       assert.equal(text(),initial+'未保存的句子')
       assert.equal(doc.text,text())
-      assert(q('#sessionPanel').hidden)
-      assert.equal(document.activeElement,q('#connection'))
-      assert.equal(q('#currentThread').href,'codex://threads/'+id)
-      assert.equal(q('#historyButtons a').href,'codex://threads/'+currentId)
-      assert.equal(location.href,'codex://threads/'+id+'?browserUrl=fixture')
-      assert(q('#notice').textContent.includes(notice))
+      assert(!q('#sessionPanel').hidden)
+      assert.equal(document.activeElement,q('#currentSession .session-more'))
+      assert.equal(q('#currentThread').href,'codex://threads/'+currentId)
+      if (history) assert.equal(q('#historyButtons a').href,'codex://threads/'+id)
+      assert.equal(location.href,window.location.href)
+      assert.equal(q('#connectionText').textContent,'会话已归档')
+      assert(q('#reconnect').hidden)
+      assert(!q('#newThread').disabled)
+      await click('#currentSession .session-more')
+      assert.equal(q('#currentSession .archive-thread').textContent,'取消归档')
+      await click('#currentSession .archive-thread')
+      assert.equal(requests.at(-1).archived,false)
+      assert.equal(location.href,window.location.href)
     })
   }
 
@@ -1632,8 +1636,8 @@ test('工作台离线交互', async t => {
     assert(q('#currentThread .session-archive').hidden)
     delete doc.archiveError
     await archive(current)
-    assert.match(q('#notice').textContent,/其他会话状态未知/)
-    assert(q('#notice.warning'))
+    assert.match(q('#notice').textContent,/会话已归档/)
+    assert(!q('#notice.warning'))
     assert(!q('#currentThread .session-archive').hidden)
     assert.equal(q('#currentThread').href,'codex://threads/'+currentId)
     assert.equal(text(),initial)
@@ -3710,6 +3714,13 @@ test('工作台离线交互', async t => {
     assert.equal(q('#openThread').href,chat)
     await click('#connection')
     assert(!q('#returnFolder').hidden && q('#newThread').hidden)
+    doc.session.selectedRoot=true
+    await poll()
+    assert(q('#returnFolder').hidden && q('#linkFolder').hidden)
+    assert.match(q('#sessionDesc').textContent,/保存到原处/)
+    assert(!q('#currentSession .session-more').hidden)
+    assert(q('#currentSession .unbind-thread').hidden)
+    delete doc.session.selectedRoot
     await click('#connection')
     delete doc.listingId
     delete doc.session.browsing

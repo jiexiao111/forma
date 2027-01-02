@@ -147,6 +147,7 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
     private let sessionBar = NSStackView()
     private var previewRequest: FileRequest?
     private var linked = false
+    private var needsSessionChoice = false
     private var sessionRequest: FileRequest? { didSet { updateCodex() } }
     var documentID: String? { editor.documentID }
     private let search = NSSearchField()
@@ -372,6 +373,7 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
     }
 
     private func displayTarget(_ target: FileSession?, fallback: String = "") {
+        needsSessionChoice = false
         sessionTitle.stringValue = target?.title ?? fallback
         sessionTitle.textColor = target == nil ? .secondaryLabelColor : .labelColor
         sessionTitle.toolTip = target.map {
@@ -399,7 +401,8 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
         guard !closing, requestedPath == nil, request.docId == documentID, request.path == activePath else { return }
         if response.docId == documentID, let bound = response.hasFileSessions {
             linked = bound
-            displayTarget(response.fileTarget, fallback: bound ? "将新建会话" : "")
+            displayTarget(response.fileTarget, fallback: bound ? "会话已归档" : "")
+            needsSessionChoice = bound && response.fileTarget == nil
         } else {
             displayTarget(nil, fallback: "暂时无法确认会话")
         }
@@ -410,9 +413,9 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
         let available = documentID != nil && activePath != nil && requestedPath == nil && !closing
         let launching = sessionRequest?.operation == .launch
         let creating = documentID != nil && !linked
-        codex.title = launching ? "正在打开…" : creating ? "新建 Codex 会话" : "在 Codex 中打开"
+        codex.title = launching ? "正在打开…" : needsSessionChoice ? "选择会话" : creating ? "新建 Codex 会话" : "在 Codex 中打开"
         codex.image = NSImage(systemSymbolName: creating ? "plus" : "arrow.up.right", accessibilityDescription: nil)
-        codex.toolTip = creating ? "新建会话，选择只读或沿用 Codex" : "优先沿用 Codex 当前会话，未关联此任务时打开最近使用的未归档会话"
+        codex.toolTip = creating ? "新建会话，选择只读或沿用 Codex" : needsSessionChoice ? history.toolTip : "优先沿用 Codex 当前会话，未关联此任务时打开最近使用的未归档会话"
         codex.isEnabled = available && sessionRequest == nil
         sessionTitle.isHidden = !linked || !available
         history.isHidden = !linked || documentID == nil
@@ -422,6 +425,7 @@ final class FilesWindow: NSWindow, NSWindowDelegate, NSSplitViewDelegate, NSOutl
     }
 
     @objc private func openCodex() {
+        if linked && needsSessionChoice { showSessions(); return }
         if linked { launch("recent"); return }
         guard let id = documentID, let path = activePath else { return }
         let menu = newSessionMenu(id: id, path: path, linked: false)

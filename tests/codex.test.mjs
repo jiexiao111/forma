@@ -291,57 +291,32 @@ test('automatic fallback only considers active bindings visible to this account,
   assert.deepEqual(await client.activeThreadIds([id]),new Set())
 })
 
-test('archive lookup is scoped to the bindings and respects Forma order across pages',async t=>{
+test('archive lookup checks only the named chat, including later index pages',async t=>{
   const {client,config,calls}=fixture(t)
-  const first=id.slice(0,-1)+'1',second=id.slice(0,-1)+'2'
-  config({archived:[{data:[{id}]}],active:[
-    {data:[{id:second}],nextCursor:'1'},{data:[{id:first}]}
-  ]})
-  assert.deepEqual(await client.preferredThread([id,first,second,first]),{id:first})
+  const other=id.slice(0,-1)+'1'
+  config({archived:[{data:[{id:other}],nextCursor:'1'},{data:[{id}]}]})
+  assert.equal(await client.isArchived(id),true)
   assert.deepEqual(calls().filter(c=>c.method.startsWith('thread/')).map(({method,p})=>
     [method,p.archived,p.includedThreadIds,p.cursor]),[
-    ['thread/list',true,[id,first,second],undefined],
-    ['thread/list',false,[first,second],undefined],
-    ['thread/list',false,[first,second],'1']
+    ['thread/list',true,[id],undefined],['thread/list',true,[id],'1']
   ])
-})
-
-test('a just-archived chat is excluded even before the index catches up, other archives require proof',async t=>{
-  const {client,config,calls}=fixture(t)
-  const older=id.slice(0,-1)+'1', recent=id.slice(0,-1)+'2'
-  assert.deepEqual(await client.preferredThread([id],id),{allArchived:true})
-  config({archived:[{data:[]}],active:[{data:[{id},{id:older},{id:recent}]}]})
-  assert.deepEqual(await client.preferredThread([id,recent,older],id),{id:recent})
-  config({archived:[{data:[{id:recent}]}],active:[{data:[{id}]}]})
-  assert.equal(await client.preferredThread([id,recent,older],id),undefined)
-  assert.deepEqual(await client.preferredThread([id,recent],id),{allArchived:true})
-  const lists=calls().filter(c=>c.method==='thread/list')
-  assert(lists.length && lists.every(({p})=>!p.includedThreadIds.includes(id) &&
+  assert(calls().filter(c=>c.method==='thread/list').every(({p})=>
     p.currentAccountOnly && p.includeAttachedThreads===false && p.useStateDbOnly))
 })
 
-test('missing or unindexed threads cannot count as confirmed archived',async t=>{
+test('missing, unindexed or unrelated threads cannot count as confirmed archived',async t=>{
   const {client,config,calls}=fixture(t)
   const other=id.slice(0,-1)+'1'
-  config({archived:[{data:[]}],active:[{data:[{id:other}]}]})
-  assert.equal(await client.preferredThread([id,other]),undefined)
+  config({archived:[{data:[{id:other}]}],active:[{data:[{id}]}]})
+  assert.equal(await client.isArchived(id),undefined)
+  assert.equal(await client.isArchived('invalid'),undefined)
   assert.equal(calls().filter(c=>c.method==='thread/list').length,1)
-  config({archived:[{data:[{id}]}],active:[{data:[]}]})
-  assert.equal(await client.preferredThread([id,other]),undefined)
-  assert.deepEqual(await client.preferredThread([id]),{allArchived:true})
-  config({archived:[{data:[{id}],nextCursor:'1'},{data:[{id:other}]}]})
-  assert.deepEqual(await client.preferredThread([id,other]),{allArchived:true})
+  assert.equal(await client.isArchived(id,true),false)
+  config({archived:[{data:[]}],active:[{data:[]}]})
+  assert.equal(await client.isArchived(id,true),undefined)
 })
 
-test('every batch must be archived before replacing a chat',async t=>{
-  const {client,config,calls}=fixture(t)
-  const ids=Array.from({length:101},(_,i)=>id.slice(0,-3)+String(i).padStart(3,'0'))
-  config({archived:[{data:ids.slice(0,100).map(id=>({id}))}],active:[{data:[{id:ids[100]}]}]})
-  assert.deepEqual(await client.preferredThread(ids),{id:ids[100]})
-  assert.deepEqual(calls().filter(c=>c.method==='thread/list').map(c=>c.p.includedThreadIds.length),[100,1,1])
-})
-
-test('opening a document with a single archived chat creates one read-only replacement and keeps its history',async t=>{
+test('opening a document with one archived chat keeps its URL, contents and history without a replacement',async t=>{
   const {client,config,calls,dir}=fixture(t)
   const app=new Workbench({home:join(dir,'profile'),bridge:client})
   app.origin='http://127.0.0.1:12345'
@@ -352,15 +327,13 @@ test('opening a document with a single archived chat creates one read-only repla
   config({thread:{cwd:doc.cwd},archived:[{data:[{id:old}]}],pages:[{data:[]}]})
   try {
     const opened=await app.command({action:'open',docId:doc.id})
-    assert.equal(new URL(opened.url).pathname,'/'+id)
+    assert.equal(opened.url,opened.browserUrl)
+    assert.equal(app.current.session.status,'archived')
     assert.equal((await app.command({action:'open',path})).url,opened.url)
-    assert.equal(doc.data.current,id)
-    assert.deepEqual(doc.data.sessions.map(s=>s.id),[id,old])
+    assert.equal(doc.data.current,old)
+    assert.deepEqual(doc.data.sessions.map(s=>s.id),[old])
     assert.equal(readFileSync(path,'utf8'),'原文')
-    const starts=calls().filter(r=>r.method==='thread/start')
-    assert.equal(starts.length,1)
-    assert.equal(starts[0].p.sandbox,'read-only')
-    assert.ok(!calls().some(r=>['thread/resume','thread/unarchive','turn/start'].includes(r.method)))
+    assert.ok(!calls().some(r=>['thread/start','thread/resume','thread/unarchive','turn/start'].includes(r.method)))
   } finally {await app.close()}
 })
 
@@ -1109,7 +1082,8 @@ test('native rebind waits for consent, preserves the same ordinary chat, then ob
   config({pages,thread:{...thread,cwd:root},turns:[turn(2),turn(1)]})
   assert.equal(await client.directoryStatus(session,v.task.cwd),'verified')
   assert.equal(events.length,5)
-  assert(calls().every(r=>['initialize','initialized','project/list','thread/read','thread/turns/list'].includes(r.method)))
+  assert(calls().every(r=>['initialize','initialized','project/list','thread/list','thread/read','thread/turns/list'].includes(r.method)))
+  assert(calls().filter(r=>r.method==='thread/list').every(r=>r.p.archived && r.p.includedThreadIds[0]===id))
   assert(calls().filter(r=>r.method==='thread/turns/list').every(r=>r.p.itemsView==='notLoaded' && r.p.limit===1))
   assert(calls().filter(r=>r.method==='thread/read').every(r=>r.p.includeTurns===false))
 })
