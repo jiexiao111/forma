@@ -35,7 +35,8 @@ export function materialScope({workspace,doc}) {
 // views sharing that exact root, even if another task encloses it.
 export function invalidateMaterials(app,{paths=[],roots=[]}) {
   const revision=randomUUID()
-  for (const view of [...app.views.values(),...app.access.values()]) {
+  const pages=[...app.views.values()].flatMap(v=>[v,...(v.browsers?.values() ?? [])])
+  for (const view of [...pages,...app.access.values()]) {
     const {workspace,doc}=view
     if (workspace.bound ? roots.includes(workspace.folder) || paths.some(file=>file?.startsWith(workspace.folder+path.sep)) :
         doc.path && paths.includes(doc.path)) view.materialRevision=revision

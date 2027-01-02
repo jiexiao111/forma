@@ -1,3 +1,4 @@
+import {folderChoice,linkFolder} from '../service/recent-folders.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -42,7 +43,7 @@ async function draft(app) {
 async function folders(app,v=app.current) {
   return (await app.request(v,'folders',{documentId:v.doc.id})).folders
 }
-const select=(app,v,item)=>app.request(v,'switchfolder',{documentId:v.doc.id,folderKey:item.key})
+const select=async(app,v,item)=>linkFolder(app,v,folderChoice(app,v,{documentId:v.doc.id,folderKey:item.key}).folder)
 const pick=(app,v,path)=>app.command({action:'bindFolder',docId:v.task.id,path})
 const post=(url,route,body)=>fetch(url+route,{method:'POST',headers:{
   Origin:new URL(url).origin,'Content-Type':'application/json'},body:JSON.stringify(body)})
@@ -276,7 +277,7 @@ test('only five distinct, explicitly opened folders appear, including drafts and
   assert.deepEqual(await folders(next,source),items)
 })
 
-test('a recent selection launches the preferred chat and its own last document, preserving the original view',async t=>{
+test('a recent selection waits for a manual chat choice, preserving the original view',async t=>{
   const {app,root,restart,events,created,checked}=await setup(t)
   const shared=join(root,'论文')
   mkdirSync(shared)
@@ -300,8 +301,14 @@ test('a recent selection launches the preferred chat and its own last document, 
   assert(!JSON.stringify(menu).includes(target.key))
   assert.equal(menu.folders.filter(f=>f.name==='论文').length,1)
   const folderKey=menu.folders.find(f=>f.name==='论文').key
+  events.length=0
   const result=await post(source.url,'switchfolder',{...payload,folderKey})
-  assert.deepEqual(await result.json(),{ok:true})
+  const {state}=await result.json()
+  assert.equal(state.id,source.doc.id)
+  assert.equal(state.session.currentId,source.task.data.current)
+  assert.equal(events.length,0)
+  const manual=await post(source.url,'session',{documentId:state.id,currentId:state.session.currentId,action:'restore',threadId:ordinary})
+  assert.equal(manual.status,200)
   const event=events.at(-1)
   assert.equal(event.event,'openWorkbench')
   assert.equal(new URL(event.url).pathname,'/'+ordinary)
@@ -408,7 +415,7 @@ test('offline folders stay in recent order without creating a chat, and duplicat
   assert.notEqual(menu[2].key,menu[3].key)
   const chat=source.task.data.current
   const original=source.workspace.folder
-  const result=await app.request(source,'switchfolder',{documentId:source.doc.id,folderKey:menu[1].key,decision:'rebind'})
+  const result=await select(app,source,menu[1])
   assert.deepEqual(result,{ok:true})
   assert.equal(events.at(-1).event,'confirmFolder')
   assert.equal(source.workspace.folder,original)
@@ -560,4 +567,105 @@ test('pending desktop verification survives a restart and ignores a result for a
   assert.equal(JSON.parse(readFileSync(view.task.metadata)).sessions[0].desktop.pending,undefined)
   next.poll()
   assert.equal(checks,2)
+})
+
+for (const connected of [true,false]) test('folder and document browsing preserves '+(connected?'A':'no conversation')+' until B is chosen',async t=>{
+  const {app,root,events,created,checked}=await setup(t)
+  const b=await draft(app), threadB=b.task.data.current
+  const linked=b.workspace.folder, loose=join(root,'未关联')
+  mkdirSync(loose)
+  writeFileSync(join(linked,'关联.md'),'乙的正文')
+  writeFileSync(join(loose,'独立.md'),'独立正文')
+  if (!connected) app.bridge.create=async()=>{throw Error('离线')}
+  const a=await draft(app)
+  const original=a.doc, originalB=b.doc, threadA=a.task.data.current ?? null
+  assert.equal(!!threadA,connected)
+  const url=a.url
+  const state=async()=> (await fetch(url+'state?visible=1')).json()
+  const call=async(route,body={})=>{
+    const res=await post(url,route,{documentId:(await state()).id,...body})
+    const data=await res.json()
+    assert.equal(res.status,200,JSON.stringify(data))
+    return data
+  }
+  const unchanged=async()=>{
+    assert.equal((await state()).session.currentId,threadA)
+    assert.equal(app.current,a)
+    assert.equal(a.doc,original)
+    assert.equal(b.doc,originalB)
+    assert.equal(created.length,connected ? 2 : 1)
+    assert.deepEqual(checked,[])
+    assert(!events.some(item=>item.event==='openWorkbench' || item.event==='confirmFolder'))
+  }
+  const pickLinked=async()=>{
+    const before=await state()
+    const {folders}=await call('tasks')
+    const folderKey=folders.find(item=>item.name===b.workspace.name).key
+    const result=await call('switchfolder',{folderKey})
+    assert.equal(result.state.session.currentId,threadA)
+    assert.equal(result.state.id,before.id)
+    assert.equal(result.state.text,before.text)
+    assert((await call('documents')).documents.some(d=>d.name==='关联.md'))
+    await unchanged()
+  }
+  const pickLoose=async()=>{
+    await call('choose')
+    const {event,docId}=events.at(-1)
+    assert.equal(event,'chooseFolder')
+    await app.command({action:'browseFolder',docId,path:loose})
+    assert.deepEqual((await call('documents')).documents.map(d=>d.name),['独立.md'])
+    await unchanged()
+  }
+  await pickLinked()
+  await pickLoose()
+  await pickLinked()
+  const linkedDoc=await call('select',{name:'关联.md'})
+  assert.equal(linkedDoc.text,'乙的正文')
+  await unchanged()
+  await pickLoose()
+  const unlinked=await call('select',{name:'独立.md'})
+  assert.equal(unlinked.text,'独立正文')
+  await unchanged()
+  assert(unlinked.session.history.some(item=>item.id===threadB))
+  await call('session',{action:'restore',currentId:threadA,threadId:threadB})
+  assert.equal(app.current,b)
+  assert.equal(events.at(-1).event,'openWorkbench')
+  assert.equal(events.at(-1).browserUrl,b.url)
+  assert.equal(b.doc,originalB)
+})
+
+test('returning to the source directory leaves the displayed document until an explicit selection and cancels a slow switch',async t=>{
+  const {app,events}=await setup(t)
+  const b=await draft(app), a=await draft(app)
+  const key=a.key, original=a.doc
+  const page=()=>app.resolveView(key)
+  const request=(op,body={})=>app.pageRequest(page(),key,op,{documentId:page().doc.id,...body})
+  const browse=async task=>{
+    const {folders}=await request('folders')
+    return request('switchfolder',{folderKey:folders.find(f=>f.name===task.workspace.name).key})
+  }
+  await browse(b)
+  await request('select',{name:b.doc.name})
+  const shown=page().doc
+  assert.equal(shown.id,b.doc.id)
+  const started=Promise.withResolvers(), finish=Promise.withResolvers()
+  app.bridge.verify=async()=>{started.resolve();await finish.promise}
+  const pending=request('session',{action:'restore',currentId:a.task.data.current,threadId:b.task.data.current})
+  await started.promise
+  const {state}=await browse(a)
+  finish.resolve()
+  await assert.rejects(pending,{status:409})
+  assert.equal(state.id,shown.id)
+  assert.equal(state.folder,a.workspace.name)
+  assert.equal(app.current,a)
+  assert.equal(events.length,0)
+  const restored=await request('returnfolder',{currentId:a.task.data.current})
+  assert.equal(restored.id,original.id)
+  assert.equal(page(),a)
+  await browse(b)
+  await browse(a)
+  const selected=await request('select',{name:original.name,directoryKey:'root'})
+  assert.equal(selected.id,original.id)
+  assert.equal(selected.session.browsing,undefined)
+  assert.equal(page(),a)
 })

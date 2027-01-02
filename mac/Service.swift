@@ -81,8 +81,10 @@ struct FileSession: Decodable {
 
 struct FileRequest: Encodable, Equatable {
     enum Operation: String, Encodable {
-        case open, sessions, preview, launch, rename, move, remove, trash
+        case open, openPicked, sessions, preview, launch, rename, move, remove, trash
         case ignore, restore, ignoreGlobal, restoreGlobal
+
+        var opensFile: Bool { self == .open || self == .openPicked }
     }
     let operation: Operation
     let path: String
@@ -125,7 +127,7 @@ enum Command: String, Encodable {
     case allFiles, manageFile
     case setDefaultSessionMode
     case resolveFolder, resolveTrash, resolveMove, resolveRename
-    case new, newDraft, showDrafts, open, browser, list, projects, setDefaultProject, bindFolder, quit
+    case new, newDraft, showDrafts, open, browser, list, projects, setDefaultProject, browseFolder, quit
 
     var opensDocument: Bool { self == .new || self == .newDraft || self == .open || self == .browser }
 }

@@ -58,7 +58,6 @@ const select=(app,name)=>app.request(app.current,'select',{name,documentId:app.c
 
 async function openInFiles(app,path) {
   const {url}=await app.command({action:'manageFile',file:{path,operation:'open',folder:false}})
-  await app.fileSelection.pending
   return app.resolveView(url.split('/').at(-2))
 }
 
@@ -394,7 +393,6 @@ test('Files hands a verified review to the catalog without repointing the source
   const open=docId=>app.command({action:'manageFile',file:{operation:'open',folder:false,path:event.path,docId}})
   await assert.rejects(open(documentId),{status:409})
   assert.equal((await open(id)).docId,id)
-  await app.fileSelection.pending
   await assert.rejects(app.request(file,'taskopen',body),{status:403})
 })
 

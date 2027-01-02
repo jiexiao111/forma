@@ -106,7 +106,7 @@ export async function listFolders(app,source,all=false) {
   const items=choices(app,source,all)
   return items.map(({key,recentKey,name,folder})=>({
     key,name,...(all && recentKey ? {recentKey} : {}),
-    current:source.workspace.bound && source.workspace.folder===folder,
+    current:source.listing ? source.listing.folder===folder : source.workspace.bound && source.workspace.folder===folder,
     canRename:canRenameFolder({folder,bound:true,library:app.library}),
     parent:folderParent(folder,roots,app.library)
   }))
@@ -117,9 +117,8 @@ export function folderChoice(app,source,body) {
   return resolveChoice(app,source,body,all)
 }
 
-export async function switchFolder(app,source,body) {
-  const choice=folderChoice(app,source,body)
-  const result=await openFolder(app,source,choice.folder)
+export async function linkFolder(app,source,folder) {
+  const result=await openFolder(app,source,folder)
   if (!result.confirmation) return result
   // Both entry points use the same native dialog. The browser cannot submit
   // a decision, change the selected path, or see the confirmation token.
@@ -168,6 +167,7 @@ async function rebind(app,source,folder,{project,changed},owner) {
       delete source.directoryCheck
       app.openOrder++
       app.current=source
+      source.browsers.clear()
     })
     return {ok:true}
   } catch (error) {

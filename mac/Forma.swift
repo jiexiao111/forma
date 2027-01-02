@@ -399,7 +399,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSM
                 alert("无法选择任务文件夹", "请重新打开工作台后再试。")
                 return
             }
-            chooseFolder(for: id, path: response.path, message: response.message)
+            chooseFolder(for: id, path: response.path)
             return
         }
         if response.event == "revealMaterials" {
@@ -417,7 +417,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSM
         // Opening from an existing Codex chat has no pending menu request.
         let fromChat = response.event == "openWorkbench"
         let command = response.event == nil ? response.id.flatMap { pending.removeValue(forKey: $0) } : nil
-        if let prompt = response.confirmation, command == .bindFolder || response.event == "confirmFolder" {
+        if let prompt = response.confirmation, response.event == "confirmFolder" {
             confirmFolder(prompt)
             return
         }
@@ -429,13 +429,15 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSM
             if let folders = response.folders {
                 filesWindow?.show(folders, ignored: response.ignoredPaths ?? [], docID: response.docId,
                                   path: response.path, linked: response.hasFileSessions)
+                // A picker can register a new file while the catalog is loading.
+                if response.docId != filesWindow?.documentID { refreshFiles() }
             }
             else { filesWindow?.showError(response.error ?? "无法读取文件列表，请刷新后重试。") }
             return
         }
         if command == .manageFile {
             guard let id = response.id, let file = fileActions.removeValue(forKey: id) else { return }
-            if file.operation == .open {
+            if file.operation.opensFile {
                 filesWindow?.openResult(response, for: file)
                 return
             }
@@ -487,7 +489,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSM
             else if command == .resolveMove { alert("无法移动到所选文件夹", text) }
             else if command == .resolveRename { alert("无法重命名任务文件夹", text) }
             else if command == .resolveTrash { alert("移到废纸篓时遇到问题", text) }
-            else if command == .bindFolder || command == .resolveFolder { alert("无法打开任务文件夹", text) }
+            else if command == .browseFolder || command == .resolveFolder { alert("无法打开任务文件夹", text) }
             else { alert("无法打开文档", text) }
             return
         }
@@ -577,7 +579,9 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSM
         if let window = filesWindow, window.isVisible { request(.allFiles, docId: window.documentID) }
     }
 
-    @objc private func showFiles() {
+    @objc private func showFiles() { displayFiles() }
+
+    private func displayFiles(opening path: String? = nil) {
         if let modal = NSApp.modalWindow {
             modal.makeKeyAndOrderFront(nil)
             return
@@ -591,7 +595,8 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSM
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         if let problem { window.showError(problem); return }
-        refreshFiles()
+        if let path { window.openPicked(path) }
+        else { refreshFiles() }
     }
 
     private func confirmTrash(_ prompt: TrashConfirmation) {
@@ -671,19 +676,18 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSM
         request(.resolveRename, decision: FolderDecision(token: prompt.token, choice: choice))
     }
 
-    private func chooseFolder(for docId: String, path: String?, message: String?) {
-        guard ready, !pending.values.contains(.bindFolder), !pending.values.contains(.resolveFolder) else { return }
+    private func chooseFolder(for docId: String, path: String?) {
+        guard ready, !pending.values.contains(.browseFolder), !pending.values.contains(.resolveFolder) else { return }
         let picker = directoryPicker()
         picker.title = "选择任务文件夹"
-        picker.message = "已关联的文件夹会恢复最近使用的会话和上次打开的文档。" +
-            (message ?? "首次打开没有 Markdown 文档的文件夹时，Forma 会新建一篇。")
+        picker.message = "仅浏览文件夹，不会打开或切换 Codex 会话。"
         picker.prompt = "打开"
         if let path, path.hasPrefix("/") {
             picker.directoryURL = URL(fileURLWithPath: path, isDirectory: true)
         }
         NSApp.activate(ignoringOtherApps: true)
         if picker.runModal() == .OK, let folder = picker.url, folder.isFileURL {
-            request(.bindFolder, path: folder.path, docId: docId)
+            request(.browseFolder, path: folder.path, docId: docId)
         }
     }
 
@@ -706,11 +710,11 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSM
         picker.prompt = "打开"
         picker.title = "打开 Markdown 文档"
         NSApp.activate(ignoringOtherApps: true)
-        if picker.runModal() == .OK, let path = picker.url?.path { request(.open, path: path) }
+        if picker.runModal() == .OK, let path = picker.url?.path { displayFiles(opening: path) }
     }
 
     @objc private func reopen(_ sender: NSMenuItem) {
-        if let path = sender.representedObject as? String { request(.open, path: path) }
+        if let path = sender.representedObject as? String { displayFiles(opening: path) }
     }
 
     @objc private func browser() { request(.browser, docId: currentId) }

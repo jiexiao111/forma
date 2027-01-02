@@ -113,7 +113,6 @@ test('Files revokes a pending nested upload when another document is selected',a
   const nestedDoc=workspace.select('A.md',false,workspace.list().directories[0].key)
   const open=path=>app.command({action:'manageFile',file:{operation:'open',folder:false,path}})
   const {url}=await open(nestedDoc.path)
-  await app.fileSelection.pending
   const before=await (await fetch(url+'state')).json()
   assert.equal(before.directory,'子目录')
   assert.equal(before.materialScope,state().materialScope)

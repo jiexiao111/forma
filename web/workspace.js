@@ -387,7 +387,7 @@ export function setupWorkspace({request, changeDocument, setPage, report}) {
   const list = get('fileList'), tip = get('fileTip')
   const up = get('upDirectory'), create = get('newFile')
   const form = get('newFileForm'), input = get('newFileName')
-  let token = 0, pending = false, current, scope, activeDirectory, directoryTarget
+  let token = 0, pending = false, current, scope, activeDirectory, listingId, directoryTarget
   const busy=()=>pending || list.hasAttribute('aria-busy')
   const actions=setupItemActions(list,busy)
   function message(text='',error=false) {
@@ -576,7 +576,8 @@ export function setupWorkspace({request, changeDocument, setPage, report}) {
     },
     show(state) {
       rename.show(state)
-      if (current!==state.id || scope!==state.materialScope || activeDirectory!==state.directory) { close(); folders.close() }
+      if (current!==state.id || listingId!==state.listingId || scope!==state.materialScope || activeDirectory!==state.directory) { close(); folders.close() }
+      listingId = state.listingId
       current = state.id
       scope = state.materialScope
       activeDirectory = state.directory

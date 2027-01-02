@@ -63,100 +63,42 @@ function bindings(app,doc) {
   return owners
 }
 
-// Files keeps its own document URL and limited actions. Only a deliberate
-// selection changes the task's active document, never a background poll.
+// The file URL is independent of the conversation. Only a live, current
+// task can follow a selection to a sibling. Its history is for launch only.
 export function restoreFileTask(app,doc,reload=false) {
   const owners=bindings(app,doc)
-  const ids=[...owners.keys()]
-  const primary=owners.get(ids[0])
-  // The URL of a single document must not let an old page take over another
-  // file's active context after a restart.
+  const primary=owners.values().next().value
+  // A stale window after a restart cannot take over another document.
   if (reload && (primary?.workspace?.activeId ?? primary?.id)!==doc.id) return
-  const previous=app.fileSelection
-  const selection=app.fileSelection={doc,owner:primary?.id}
-  if (!owners.size) return false
-  const order=reload ? app.openOrder : ++app.openOrder
-  const file=doc.path
-  const stillSelected=()=>app.fileSelection===selection && order===app.openOrder && doc.path===file
-
-  async function restore() {
-    const task=app.library.record(primary)
-    // A quick second click may have arrived during verification. Reuse the
-    // same connection, then publish only the most recently selected document.
-    if (previous?.pending && previous.owner===task.id) {
-      await previous.pending
-      if (!stillSelected()) return
-    }
-    const current=task.data.current
-    let chosen=current
-    const live=app.views.get(task.id)
-    const sameTask=previous?.owner===task.id && live?.session.status==='connected' && !previous.archived
-    if (reload) {
-      // Restoring the native editor is passive. Only check its existing
-      // binding, never choose a replacement or publish a newer selection.
-      if (!current) return
-      if ((await app.bridge.preferredThread?.([current]))?.allArchived) {
-        selection.archived=current
-        return
-      }
-    } else if (!sameTask) {
-      // Use the same archive and fallback rules as a normal task open,
-      // without the menu's option to create a replacement conversation.
-      const others=[...new Set(owners.values())].filter(item=>item.id!==task.id)
-      const preferred=app.bridge.preferredThread && await app.preferredSession(task,others)
-      if (preferred?.allArchived) {
-        selection.archived=ids[0]
-        return
-      }
-      if (preferred?.id) chosen=preferred.id
-      else if (!current) {
-        const active=await app.bridge.activeThreadIds(ids,{listedOnly:true})
-        chosen=ids.find(id=>active.has(id))
-      }
-    }
-    if (!chosen || !stillSelected() || task.data.current!==current || !regular(file)) return
-    const latest=bindings(app,doc)
-    if (latest.size!==ids.length || ids.some(id=>owners.get(id).id!==latest.get(id)?.id)) return
-    const owner=latest.get(chosen)
-    if (!owner) return
-    selection.owner=owner.id
-    const target=app.library.record(owner)
-    if (target.data.current!==chosen && !target.data.sessions.some(s=>s.id===chosen)) return
-    const view=app.selectDocument(doc,target)
-    if (!reload || !app.current) app.current=view
-    if (view.session.status!=='connected' || target.data.current!==chosen) {
-      await app.connect(view,'resume',{chosen})
-    }
-    if (!reload && stillSelected() && view.doc===doc) {
-      view.workspace.recordOpen(order,view.session.status==='connected')
+  const view=app.current, id=view?.task.data.current
+  const owner=owners.get(id) ?? primary
+  app.fileSelection={doc,owner:owner?.id}
+  if (!reload) {
+    // Supersede any older launch still waiting for Codex.
+    const order=++app.openOrder
+    if (id && owners.get(id)?.id===view.task.id && !view.connecting &&
+        view.session.status==='connected' && !view.task.data.detached) {
+      app.selectDocument(doc,view.task)
+      view.workspace.recordOpen(order)
     }
   }
-
-  // A slow or unavailable Codex must not block the editor.
-  selection.pending=restore().catch(()=>{ selection.failed=app.views.get(selection.owner)?.session })
-    .finally(()=>{ delete selection.pending })
-  return true
+  return owners.size>0
 }
 
 export function fileConnection(app,doc) {
   const selection=app.fileSelection
   const owners=bindings(app,doc)
-  const state={bound:owners.size>0,status:'offline',busy:false,history:[]}
-  if (!state.bound) return state
-  const [id,owner]=owners.entries().next().value
-  const selected=owner.id===selection?.owner
-  if (selected && selection.pending) return {...state,status:'connecting'}
-  const view=app.views.get(owner.id)
-  if (selected && selection.archived===id) return {...state,status:'archived'}
-  if (!view) return state
+  const bound=owners.size>0
+  const state={bound,status:bound ? 'idle' : 'offline',busy:false,history:[]}
+  const view=app.current, id=view?.task.data.current
+  if (!id || owners.get(id)?.id!==view.task.id || view.task.data.detached) return state
   if (view.doc===doc) view.workspace.mirror()
-  if (selected && selection.failed===view.session) return state
   const {status,busy,observing}=view.session
-  const binding=view.task.data.sessions.find(s=>s.id===view.task.data.current)
+  const binding=view.task.data.sessions.find(s=>s.id===id)
   // The title bar can suggest another chat. Comments always follow the
   // selected file's actual binding, without exposing its URL or thread ID.
-  if (selected && selection.doc===doc && view.doc===doc && !view.connecting &&
-      status==='connected' && binding?.id===id && !view.task.data.detached) {
+  if (selection?.owner===view.task.id && selection.doc===doc && view.doc===doc && !view.connecting &&
+      status==='connected' && binding) {
     if (selection.comment?.binding!==binding || selection.comment.path!==doc.path) {
       selection.comment={binding,path:doc.path,token:randomUUID(),sides:new Map()}
     }
@@ -170,7 +112,7 @@ export function fileCommentTarget(app,local,key,token) {
   if (!token || fileConnection(app,doc).commentToken!==token) throw stale()
   const {owner,comment}=app.fileSelection
   const view=app.views.get(owner), threadId=comment.binding.id
-  const stillSelected=()=>app.fileSelection?.comment===comment && app.fileSelection.owner===owner &&
+  const stillSelected=()=>app.current===view && app.fileSelection?.comment===comment && app.fileSelection.owner===owner &&
     app.access.get(key)===local && doc.path===comment.path && view.task.data.current===threadId &&
     !view.task.data.detached
   return {view,comment,threadId,stillSelected}
@@ -181,11 +123,6 @@ async function fileSession(app,{operation,docId,choice,hasFileSessions=false},ta
   const {library}=app, doc=library.opened.get(docId)
   const file=target()
   if (!doc || doc.path!==file) throw stale()
-  if (app.fileSelection?.doc===doc && app.fileSelection.pending) {
-    const selection=app.fileSelection
-    await selection.pending
-    if (app.fileSelection!==selection || doc.path!==target()) throw stale()
-  }
   const owners=bindings(app,doc)
   const preview=operation==='preview'
   const lookup=operation==='sessions' || preview
@@ -242,11 +179,10 @@ async function fileSession(app,{operation,docId,choice,hasFileSessions=false},ta
     startNew:!!kind && hasFileSessions,fileLaunch,kind})
   if (v.doc.id!==docId || order!==app.openOrder || selection!==app.fileSelection || doc.path!==file) throw stale()
   if (!app.link(v)) throw new Failure(v.session.message || '暂时无法打开 Codex，请稍后再试。',503)
-  if (selection?.doc===current) {
-    selection.owner=task.id
-    delete selection.archived
-    delete selection.failed
-  }
+  // A file browsed before restart may differ from the task's active
+  // document. Its explicit launch can now establish the Files selection.
+  if (!selection) app.fileSelection={doc:current,owner:task.id}
+  else if (selection.doc===current) selection.owner=task.id
   // The editor may have saved a sibling since this task last appeared in Codex.
   v.workspace.mirror()
   return {...app.present(v,false,order),fileTarget:selected}
@@ -408,6 +344,17 @@ export function manageFile(app,selection) {
   if (!path.isAbsolute(file)) throw stale()
   if (operation==='ignore' || operation==='ignoreGlobal' || operation==='restore') return changeVisibility(app,selection)
   const {library}=app, dir=folder ? file : path.dirname(file)
+  const openFile=path=>{
+    const doc=library.open({path})
+    if (selection.docId && selection.docId!==doc.id) throw stale()
+    const key=app.addresses.keyFor('file:'+doc.id)
+    return {docId:doc.id,url:app.origin+'/d/'+key+'/',hasFileSessions:restoreFileTask(app,doc)}
+  }
+  // A native picker may grant access to a single file outside the catalog.
+  if (operation==='openPicked' && !folder) {
+    if (selection.docId || !regular(file)) throw stale()
+    return openFile(file)
+  }
   // Discovery authorizes only the exact document shown in this window.
   // A project or intermediate folder never becomes a task implicitly.
   const lookup=()=>groups(library).get(dir) ??
@@ -436,10 +383,7 @@ export function manageFile(app,selection) {
   }
   if (operation==='open' && !folder) {
     if (selection.docId && !library.index.some(item=>item.id===selection.docId && item.path===file)) throw stale()
-    const doc=library.open({path:target()})
-    if (selection.docId && selection.docId!==doc.id) throw stale()
-    const key=app.addresses.keyFor('file:'+doc.id)
-    return {docId:doc.id,url:app.origin+'/d/'+key+'/',hasFileSessions:restoreFileTask(app,doc)}
+    return openFile(target())
   }
   if (!folder && (operation==='sessions' || operation==='preview' || operation==='launch')) {
     return fileSession(app,selection,target)

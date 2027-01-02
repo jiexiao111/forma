@@ -47,8 +47,7 @@ function exclusive(w,records) {
 function busy(app,id) {
   const view=app.views.get(id)
   return app.generating.has(id) || view?.connecting || view?.directoryCheck?.running ||
-    view?.checking.size || view?.session.busy || app.fileSelection?.pending &&
-    (app.fileSelection.owner===id || app.fileSelection.doc.id===id)
+    view?.checking.size || view?.session.busy
 }
 
 function plan(app,unregistered,previous) {

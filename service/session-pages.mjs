@@ -7,7 +7,7 @@ import { detectSidebar } from './sidebar-session.mjs'
 const obsolete=()=>new Failure('此页面对应的会话已解绑，请从 Forma 菜单重新打开文档。',410)
 const stale=()=>new Failure('此页面与所选会话不一致，请重新打开会话菜单。',409)
 const operations=new Set(['session','bindoptions','bindsession','reconnect','openincodex',
-  'sessionarchive','unbind','choose','switchfolder'])
+  'sessionarchive','unbind'])
 
 // Only the URL issued by the local service identifies a sidebar. Visibility
 // is a hint for polling, never authority to change the selected conversation.
@@ -79,6 +79,10 @@ async function checkPage(app,view,key,id) {
 export async function readPage(app,view,key,visible,displayed) {
   if (view.local) return app.state(view)
   const page=pageBinding(app,view,key), id=page.threadId
+  if (view.source) {
+    if (visible && id) view.source.seenPages.set(id,Date.now())
+    return app.state(view,page)
+  }
   if (visible) app.visible(view,id)
   // Let the existing visible page poll drive recovery. No timers, 'open'
   // or user-initiated 'reconnect' operations may select a different chat.
@@ -134,12 +138,18 @@ function checkTarget(view,page,op,body) {
 
 export async function requestFromPage(app,view,key,op,body) {
   if (op.startsWith('comment')) {
-    const page=view.local ? {} : pageBinding(app,view,key)
+    const page=view.local || view.source ? {} : pageBinding(app,view,key)
     if (op==='commentready') return commentReady(view,key,page,body)
     return commentRequest(app,view,key,page,op,body)
   }
   if (view.local) return app.request(view,op,body)
   const page=pageBinding(app,view,key)
+  if (view.source) {
+    if (op==='sessiondetect') throw stale()
+    const result=await app.request(view,op,body,key)
+    if (result?.session && op!=='returnfolder') result.session=app.sessionState(view.source.browsers.get(key) ?? view.source,page)
+    return result
+  }
   if (op==='sessiondetect') return detectSidebar(app,view,key,page,body)
   let restore=false
   if (operations.has(op)) {

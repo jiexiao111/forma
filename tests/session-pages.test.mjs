@@ -1133,7 +1133,6 @@ async function fileComments(t) {
   const {url}=await app.command({action:'manageFile',file:{
     operation:'open',folder:false,path:app.current.doc.path,docId
   }})
-  await app.fileSelection.pending
   const fileState=async()=> (await fetch(url+'state?visible=1')).json()
   const state=await fileState()
   const file={url,id:state.session.commentToken}
