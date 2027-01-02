@@ -2456,6 +2456,46 @@ test('工作台离线交互', async t => {
     assert.equal(rows()[3].cells[1].textContent,'')
     assert.equal(text(),body)
   })
+  await t.test('代码块逐块复制原文，保留缩进、空行及末尾换行', async t => {
+    const original = {...doc}
+    const code = '  a  \n\n\tb < c\n'
+    const body = '`inline`\n\n~~~js\nfirst\n~~~\n```txt\n' + code + '```\n\n    x\n      y'
+    Object.assign(doc,{text:body,version:'copy-test'})
+    await poll()
+    const write = t.mock.fn(async()=>{})
+    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:write}})
+    t.after(() => { delete navigator.clipboard })
+    for (const mode of ['edit','read','source']) {
+      await click('button[data-mode='+mode+']')
+      const buttons = document.querySelectorAll('#editor button.md-copy')
+      assert.equal(buttons.length,3)
+      const lines = [...view.contentDOM.querySelectorAll('.md-fence')]
+      const edges = lines.filter(line=>line.classList.contains('md-fence-edge'))
+      assert.deepEqual(edges.map(line=>lines.indexOf(line)),mode === 'source' ? [] : [0,2,3,7])
+      for (const index of [1,0,2]) {
+        const button = buttons[index]
+        assert.equal(button.textContent,'')
+        if (mode === 'edit') {
+          assert.equal(button.getAttribute('aria-label'),'复制')
+          assert(button.querySelector('svg[aria-hidden=true] rect'))
+        }
+        button.click()
+        await wait(0)
+        assert(!button.querySelector('rect'))
+        assert(button.querySelector('svg path'))
+        assert.equal(write.mock.calls.at(-1).arguments[0],['first\n',code,'x\n  y'][index])
+        assert.equal(button.getAttribute('aria-label'),'已复制')
+      }
+      assert.equal(text(),body)
+    }
+    write.mock.mockImplementationOnce(async()=>{throw new Error('denied')})
+    await click('.md-copy')
+    assert.equal(q('.md-copy').getAttribute('aria-label'),'复制失败')
+    assert(q('.md-copy svg circle'))
+    await click('button[data-mode=edit]')
+    Object.assign(doc,original)
+    await poll()
+  })
   await t.test('图片就地预览，点击编辑源码，移出恢复，加载失败仍可编辑', async () => {
     const original = {...doc}
     const path = 'docs/架构 图.svg'

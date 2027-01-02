@@ -450,7 +450,13 @@ kbd + kbd {margin-right:3px}
 :is(#editor,#fileReader) .md-quote {
   padding-left:10px;border-left:2px solid var(--online);font-size:var(--detail-size);color:var(--muted)
 }
-:is(#editor,#fileReader) .md-fence {background:var(--track);padding-inline:10px}
+:is(#editor,#fileReader) .md-fence {position:relative;background:var(--track);padding-inline:10px}
+.md-fence.md-fence-edge {font-size:.375rem;line-height:1}
+.md-copy {
+  position:absolute;top:2px;right:4px;z-index:1;width:24px;min-height:24px;padding:0;
+  color:var(--ink);background:var(--paper);border:1px solid var(--hair);opacity:.68
+}
+.md-copy:is(:hover,:focus-visible) {opacity:1}
 /* Keep adjacent line backgrounds continuous at fractional display scales. */
 .md-fence + .md-fence {box-shadow:0 -1px var(--track)}
 /* The live bullet and the editable Markdown marker take the same space. */

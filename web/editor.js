@@ -126,6 +126,56 @@ class ImagePreview extends WidgetType {
   }
 }
 
+function codeText(state, start) {
+  const {doc} = state
+  let block = syntaxTree(state).resolve(start, 1)
+  while (block && !['CodeBlock','FencedCode'].includes(block.name)) block = block.parent
+  if (!block) throw new Error('代码块已变化')
+  // CodeText excludes fences, language labels and Markdown container prefixes.
+  let text = '', end
+  for (let part = block.firstChild; part; part = part.nextSibling) {
+    if (part.name !== 'CodeText') continue
+    text += doc.sliceString(part.from, part.to)
+    end = part.to
+  }
+  // The parser normally leaves the newline before the closing fence out.
+  const close = block.lastChild
+  if (end != null && close.name === 'CodeMark' && end < doc.lineAt(close.from).from) text += '\n'
+  return text
+}
+
+class CopyCode extends WidgetType {
+  constructor(start) { super(); this.start = start }
+  eq(other) { return this.start === other.start }
+  toDOM(view) {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'md-copy'
+    button.setAttribute('aria-live', 'polite')
+    // Standalone Markdown previews don't load the workbench's SVG symbols.
+    const show = (label, icon) => {
+      button.title = label
+      button.setAttribute('aria-label', label)
+      button.innerHTML = '<svg aria-hidden="true" viewBox="0 0 20 20">' + icon + '</svg>'
+    }
+    const reset = () => show('复制', '<rect x="7" y="7" width="10.5" height="11" rx="2"/><path d="M4 13H3.5A1.5 1.5 0 0 1 2 11.5v-8A1.5 1.5 0 0 1 3.5 2h8A1.5 1.5 0 0 1 13 3.5V4"/>')
+    reset()
+    button.onmousedown = event => event.preventDefault()
+    let timer
+    button.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(codeText(view.state, this.start))
+        show('已复制', '<path d="m4 10 4 4 8-9"/>')
+      } catch {
+        show('复制失败', '<circle cx="10" cy="10" r="8"/><path d="M10 6v5m0 3v.1"/>')
+      }
+      clearTimeout(timer)
+      timer = setTimeout(reset, 1600)
+    }
+    return button
+  }
+}
+
 class ListMarker extends WidgetType {
   constructor(checked) { super(); this.checked = checked }
   eq(other) { return this.checked === other.checked }
@@ -204,6 +254,15 @@ function decorate(view, mode, images, editing, changedAt) {
         }
         // When a table is expanded, keep all of its Markdown editable.
         if (name === 'Table') return false
+        if (a >= from && a < to) {
+          points.push(Decoration.widget({widget: new CopyCode(a), side: -1}).range(a))
+        }
+      }
+      if (name === 'CodeMark' && !showMarkup && node.node.parent?.name === 'FencedCode') {
+        // Only shrink hidden delimiters. Empty blocks still need room for the copy button.
+        const block = node.node.parent
+        if (doc.lineAt(block.to).number > doc.lineAt(block.from).number + 1 &&
+            !doc.sliceString(row.from, a).trim()) line(row.from, 'fence-edge')
       }
       if (name === 'Link' && mode !== 'source') {
         const link = inlineTarget(node.node, (start, end) => doc.sliceString(start, end))
