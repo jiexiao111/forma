@@ -404,6 +404,53 @@ export function setupWorkspace({request, changeDocument, setPage, report}) {
     button.setAttribute('aria-expanded','false')
     if (restore) button.focus()
   }
+  const contents=get('directoryContents')
+  let contentsRequest=0, contentsKey
+  async function showContents(key) {
+    const serial=++contentsRequest
+    const target={id:current,scope}
+    get('startDocument').disabled=true
+    contents.hidden=false
+    contents.setAttribute('aria-busy','true')
+    contents.textContent='正在读取目录…'
+    try {
+      const data=await request('documents',{contents:true,directoryKey:key})
+      if (serial!==contentsRequest) return
+      contentsKey=data.directoryKey
+      get('startDocument').disabled=false
+      target.directoryKey=data.directoryKey
+      const rows=[]
+      function add(name,symbol,run) {
+        const row=document.createElement('button'), label=document.createElement('span')
+        row.title=name
+        showFolderPath(label,name)
+        const image=icon(symbol)
+        if (symbol==='next') image.classList.add('reverse')
+        row.append(image,label)
+        row.onclick=run
+        rows.push(row)
+      }
+      if (data.directory) add('返回上级 · '+data.directory,'next',()=>showContents(data.parentKey || 'root'))
+      for (const dir of data.directories ?? []) add(dir.name,'folderIcon',()=>showContents(dir.key))
+      for (const file of data.documents) add(file.name,'pageIcon',()=>act('select',file.name,target))
+      contents.replaceChildren(...rows)
+      if (!data.directories?.length && !data.documents.length) {
+        const empty=document.createElement('p')
+        empty.textContent='此目录暂无文档或文件夹'
+        contents.append(empty)
+      }
+      if (key) rows[0]?.focus()
+    } catch (error) {
+      if (serial!==contentsRequest) return
+      contents.textContent=error.message
+      const retry=document.createElement('button')
+      retry.textContent='重新读取'
+      retry.onclick=()=>showContents(key)
+      contents.append(retry)
+    } finally {
+      if (serial===contentsRequest) contents.removeAttribute('aria-busy')
+    }
+  }
   function directoryEntry(directory) {
     const row=document.createElement('button'), label=document.createElement('span')
     const arrow=icon('next')
@@ -520,7 +567,7 @@ export function setupWorkspace({request, changeDocument, setPage, report}) {
     if (rows.length) moveFocus(e,rows)
   }
   get('startDocument').onclick=async()=>{
-    if (await open() && !panel.hidden) create.click()
+    if (await open(contents.hidden ? undefined : contentsKey) && !panel.hidden) create.click()
   }
   create.onclick = () => {
     if (busy()) return
@@ -577,10 +624,16 @@ export function setupWorkspace({request, changeDocument, setPage, report}) {
     show(state) {
       rename.show(state)
       if (current!==state.id || listingId!==state.listingId || scope!==state.materialScope || activeDirectory!==state.directory) { close(); folders.close() }
+      const reloadContents = current!==state.id || scope!==state.materialScope || contents.hidden
       listingId = state.listingId
       current = state.id
       scope = state.materialScope
       activeDirectory = state.directory
+      if (!state.directoryView) {
+        if (!contents.hidden) contentsRequest++
+        contents.hidden=true
+        get('startDocument').disabled=false
+      } else if (reloadContents) void showContents('root')
       get('taskBar').hidden = false
       const folder = state.folder || '当前文件夹'
       const label=get('folderName'), trigger=get('chooseFolder')

@@ -773,7 +773,7 @@ function receive(state, cause = 'poll', reviewIndex = 0) {
   if (initial || changedFile) {
     const noFolder=state.empty && !state.folderBound
     const closed=noFolder && !state.canCreateDraft
-    if (noFolder && onMaterials) byId('writeTab').click()
+    if ((noFolder || state.directoryView) && onMaterials) byId('writeTab').click()
     byId('writingPane').hidden = footer.hidden = onMaterials || !!state.empty
     byId('noDocument').hidden = onMaterials || !state.empty
     byId('assetsTab').disabled = !!noFolder
@@ -782,6 +782,7 @@ function receive(state, cause = 'poll', reviewIndex = 0) {
     byId('startFolder').hidden = !noFolder
     if (state.empty) {
       byId('selectionTools').hidden=true
+      byId('noDocument').querySelector('p').hidden=!!state.directoryView
       updateText(byId('noDocument').querySelector('p'),closed ? '任务已关闭，选择文件夹继续。' : '当前未打开文档')
     } else if (!onMaterials) editor.measure()
   }

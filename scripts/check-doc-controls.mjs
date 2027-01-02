@@ -65,6 +65,7 @@ export function checkDocumentedControls(pages,read,report,html,buttons) {
       ...captures(files,/add\(row\.folder \? "([^"]+)" : "([^"]+)"|restore\.setAccessibilityLabel\("([^"]+)"\)/g)]],
     ['管理任务与文件/浏览所有文件',[...windowName,...modes,...pending,...nativeModes,...ids('closeFileViewer','backFile'),
       ...fileSessionButtons,
+      ...captures(files,/let (?:folder|document) = NSButton\(title: "([^"]+)"/g),
       ...captures(files,/let create = menu\.addItem\(withTitle: "([^"]+)"/g),
       ...captures(source('web/zoom.js'),/id="fitImage"[^>]*>([^<]+)/g),
       ...captures(mac,/add\(menu, "([^"]+)" \+ appName, "power"/g).map(prefix=>prefix+'Forma')]],

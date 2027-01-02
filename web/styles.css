@@ -292,6 +292,11 @@ button,header,footer,#reviewTop {user-select:none;-webkit-user-select:none}
 }
 #writingPane,#editor,.cm-editor,#review {height:100%;border-radius:inherit}
 #noDocument {display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;gap:10px;font-size:.8125rem;color:var(--muted)}
+#directoryContents {width:min(100% - 32px,640px);max-height:calc(100% - 86px);overflow:auto;overscroll-behavior:contain;text-align:center}
+#noDocument #directoryContents button {width:100%;min-height:38px;justify-content:flex-start;gap:10px;color:var(--ink);background:transparent}
+#noDocument #directoryContents button:hover {background:var(--tint)}
+#directoryContents svg {color:var(--accent);flex:none}
+#directoryContents button:focus-visible {outline-offset:-2px}
 #noDocument button {padding-inline:12px;color:var(--accent);background:var(--tint)}
 :is(#editor,#fileReader) .cm-editor,.context,.change p {
   font:400 var(--body-size)/var(--leading) var(--prose);font-kerning:normal

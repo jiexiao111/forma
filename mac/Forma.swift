@@ -446,6 +446,9 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSM
         }
         if command == .manageFile {
             guard let id = response.id, let file = fileActions.removeValue(forKey: id) else { return }
+            if file.operation == .createDocument, let path = response.path, response.ok != false {
+                filesWindow?.openCreated(path, for: file)
+            }
             if file.operation.opensFile {
                 filesWindow?.openResult(response, for: file)
                 return
